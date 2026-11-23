@@ -12,7 +12,7 @@ sudo bash deploy/setup-server.sh
 ```
 
 创建部署用户 `erpdeploy`（docker 组、仅密钥登录）、授权 Muse 的公钥、
-建 `/opt/chuhaidaren-erp`、检查/安装 Docker。脚本末尾会打印后续步骤。
+建 `/data/docker/chuhaidaren-erp`、检查/安装 Docker。脚本末尾会打印后续步骤。
 
 ## 2. GitHub Actions 部署密钥（在服务器上生成，私钥只进 GitHub Secret）
 
@@ -30,14 +30,14 @@ ssh-keyscan -p <SSH端口> <服务器地址>            # 输出填 GitHub Secre
 | `DEPLOY_HOST` | 服务器 IP/域名 |
 | `DEPLOY_PORT` | SSH 端口 |
 | `DEPLOY_USER` | `erpdeploy` |
-| `DEPLOY_PATH` | `/opt/chuhaidaren-erp` |
+| `DEPLOY_PATH` | `/data/docker/chuhaidaren-erp` |
 | `DEPLOY_SSH_KEY` | 第 2 步生成的私钥全文 |
 | `DEPLOY_KNOWN_HOSTS` | `ssh-keyscan` 的输出 |
 
 GHCR 拉取不需要额外 Secret：workflow 每次部署用当次 `GITHUB_TOKEN` 在服务器上
 `docker login ghcr.io` 后再 pull（镜像按 commit SHA 打 tag，同时更新 latest）。
 
-## 4. 服务器 .env（/opt/chuhaidaren-erp/.env，首次由 Muse SSH 搭建时生成骨架）
+## 4. 服务器 .env（/data/docker/chuhaidaren-erp/.env，首次由 Muse SSH 搭建时生成骨架）
 
 ```ini
 POSTGRES_PASSWORD=<随机长密码>

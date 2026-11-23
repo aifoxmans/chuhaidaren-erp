@@ -3,14 +3,14 @@
 # chuhaidaren-erp deployments:
 #   - creates the deploy user "erpdeploy" (docker group, key-only SSH)
 #   - authorizes Muse's public key for the initial setup session
-#   - creates /opt/chuhaidaren-erp (deploy target directory)
+#   - creates /data/docker/chuhaidaren-erp (deploy target directory)
 #   - checks Docker Engine + Compose plugin are present
 #
 # Usage:  sudo bash setup-server.sh
 set -euo pipefail
 
 DEPLOY_USER="erpdeploy"
-DEPLOY_PATH="/opt/chuhaidaren-erp"
+DEPLOY_PATH="/data/docker/chuhaidaren-erp"
 CLAUDE_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOn9nNpPRIDjtUROCvksXcs4zbDh8rQlfJxL0WKYTat6 hatch"
 
 if [ "$(id -u)" -ne 0 ]; then
