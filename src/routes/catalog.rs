@@ -99,10 +99,10 @@ pub async fn list_products(
     let size = q.page_size.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * size;
     let like = format!("%{}%", q.q.clone().unwrap_or_default());
-    let rows: Vec<(Uuid, String, String, String, String, Option<f64>, Option<f64>, i64, String, Option<String>, Option<String>, i64, chrono::DateTime<chrono::Utc>, i64)> =
+    let rows: Vec<(Uuid, String, String, String, String, Option<f64>, Option<f64>, i64, String, Option<String>, Option<String>, String, chrono::DateTime<chrono::Utc>, i64)> =
         sqlx::query_as(
             "SELECT p.id, p.title, p.main_image_url, p.currency, p.status, p.price_min::float8, p.price_max::float8, p.stock_total,
-                    p.source, p.ext_code, p.from_plat, COALESCE((SELECT shop_name FROM shops WHERE id = p.shop_id),''),
+                    p.source, p.ext_code, p.from_plat, COALESCE((SELECT shop_name FROM shops WHERE id = p.shop_id),'') AS shop_name,
                     p.updated_at, (SELECT COUNT(*) FROM product_skus WHERE product_id = p.id)
              FROM products p
              WHERE p.tenant_id = $1
