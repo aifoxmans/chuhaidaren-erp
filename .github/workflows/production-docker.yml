@@ -1,0 +1,161 @@
+name: Production Docker Build and Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      deploy_existing_ghcr_sha:
+        description: "Deploy an already-pushed GHCR image by full commit SHA; leave empty to build"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: production-docker
+  cancel-in-progress: true
+
+env:
+  GHCR_REGISTRY: ghcr.io
+  GHCR_IMAGE: ghcr.io/aifoxmans/chuhaidaren-erp
+
+jobs:
+  build-and-deploy:
+    name: Build, Push, and Deploy
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.GHCR_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        if: ${{ inputs.deploy_existing_ghcr_sha == '' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ env.GHCR_IMAGE }}:${{ github.sha }}
+            ${{ env.GHCR_IMAGE }}:latest
+          platforms: linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Configure SSH
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/erp_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
+          ssh-keygen -y -f "$HOME/.ssh/erp_deploy" >/dev/null
+
+      - name: Sync production compose file
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          scp -i "$HOME/.ssh/erp_deploy" -P "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            docker-compose.prod.yml \
+            "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/docker-compose.yml"
+
+      - name: Deploy via SSH
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ inputs.deploy_existing_ghcr_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "IMAGE_TAG must be a full commit SHA" >&2
+            exit 1
+          fi
+          {
+            printf '%s\n' "$DEPLOY_PATH"
+            printf '%s\n' "$IMAGE_TAG"
+            printf '%s\n' "$GHCR_USER"
+            printf '%s' "$GHCR_TOKEN"
+            printf '\n'
+            cat <<'REMOTE_SCRIPT'
+            set -eu
+            DEPLOY_PATH=$1
+            IMAGE_TAG=$2
+            GHCR_USER=$3
+            # The wrapper has already used the 4th stdin line (GHCR token) for
+            # `docker login ghcr.io` before exec'ing this script.
+            cd "$DEPLOY_PATH"
+            test -f docker-compose.yml
+            test -f .env
+
+            export IMAGE_TAG
+            docker compose config --quiet
+
+            for attempt in 1 2 3; do
+              if docker compose pull api; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              sleep $((attempt * 20))
+            done
+
+            docker compose up -d --remove-orphans
+
+            for attempt in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+                echo "chuhaidaren-erp is healthy (image tag: $IMAGE_TAG)"
+                docker compose ps
+                exit 0
+              fi
+              echo "Waiting for chuhaidaren-erp (attempt ${attempt}/30)"
+              sleep 5
+            done
+
+            docker compose ps -a
+            docker compose logs --tail 120 api || true
+            exit 1
+          REMOTE_SCRIPT
+          } | timeout 20m ssh \
+            -i "$HOME/.ssh/erp_deploy" \
+            -p "$DEPLOY_PORT" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=4 \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            'IFS= read -r deploy_path && IFS= read -r image_tag && IFS= read -r ghcr_user && IFS= read -r ghcr_token && printf "%s" "$ghcr_token" | docker login ghcr.io -u "$ghcr_user" --password-stdin >/dev/null && exec sh -s -- "$deploy_path" "$image_tag" "$ghcr_user"'
