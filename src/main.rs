@@ -12,7 +12,7 @@ use axum::{
 use config::Config;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
-use tower_http::{cors::CorsLayer, services::ServeDir};
+use tower_http::{cors::CorsLayer, services::{ServeDir, ServeFile}};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -84,7 +84,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/auth/tiktok/callback", get(routes::shops::tiktok_callback))
         .route("/webhooks/tiktok", post(routes::webhooks::tiktok_webhook))
         .nest("/api", api)
-        .fallback_service(ServeDir::new(&config.web_dist).append_index_html_on_directories(true))
+        .fallback_service(
+            ServeDir::new(&config.web_dist)
+                .append_index_html_on_directories(true)
+                // SPA fallback: client-side routes (e.g. the /shops?authorized=1
+                // redirect target after the TikTok OAuth callback) have no file
+                // on disk; serve the app shell instead of a 404.
+                .not_found_service(ServeFile::new(format!("{}/index.html", config.web_dist))),
+        )
         .layer(CorsLayer::permissive())
         .with_state(state);
 
