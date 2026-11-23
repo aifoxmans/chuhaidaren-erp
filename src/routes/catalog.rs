@@ -84,10 +84,26 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub status: Option<String>,
+    /// Official-style lifecycle tab over TikTok-synced products:
+    /// live | review | attention | deactivated | tikdraft | deleted | all
+    pub tab: Option<String>,
     pub shop_id: Option<Uuid>,
     pub q: Option<String>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+}
+
+/// Map an official lifecycle tab to the raw TikTok product statuses it covers.
+fn tab_statuses(tab: &str) -> Option<Vec<&'static str>> {
+    match tab {
+        "live" => Some(vec!["ACTIVATE"]),
+        "review" => Some(vec!["PENDING"]),
+        "attention" => Some(vec!["FAILED", "FREEZE"]),
+        "deactivated" => Some(vec!["SELLER_DEACTIVATED", "PLATFORM_DEACTIVATED"]),
+        "tikdraft" => Some(vec!["DRAFT"]),
+        "deleted" => Some(vec!["DELETED"]),
+        _ => None,
+    }
 }
 
 pub async fn list_products(
@@ -99,6 +115,111 @@ pub async fn list_products(
     let size = q.page_size.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * size;
     let like = format!("%{}%", q.q.clone().unwrap_or_default());
+
+    // Official-style tab mode: TikTok-synced site products by raw lifecycle status.
+    if let Some(tab) = q.tab.clone() {
+        let statuses = tab_statuses(&tab);
+        let rows: Vec<(Uuid, String, String, String, Option<String>, Option<String>, Option<f64>, Option<f64>, i64, String, chrono::DateTime<chrono::Utc>, Option<Value>, i64, i64, Option<f64>)> =
+            sqlx::query_as(
+                "SELECT p.id, p.title, p.main_image_url, p.currency, p.tiktok_product_id,
+                        p.raw_payload->>'status', p.price_min::float8, p.price_max::float8, p.stock_total,
+                        COALESCE((SELECT shop_name FROM shops WHERE id = p.shop_id),'') AS shop_name,
+                        p.updated_at, p.raw_payload,
+                        (SELECT COUNT(*) FROM product_skus WHERE product_id = p.id),
+                        COALESCE((SELECT SUM(oi.quantity)::bigint FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id)), 0),
+                        (SELECT SUM(oi.price::float8 * oi.quantity) FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id))
+                 FROM products p
+                 WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+                   AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
+                   AND ($3::uuid IS NULL OR p.shop_id = $3)
+                   AND p.title ILIKE $4
+                 ORDER BY p.updated_at DESC LIMIT $5 OFFSET $6",
+            )
+            .bind(user.tenant_id)
+            .bind(statuses)
+            .bind(q.shop_id)
+            .bind(&like)
+            .bind(size)
+            .bind(offset)
+            .fetch_all(&state.pool)
+            .await?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM products WHERE tenant_id = $1 AND source = 'tiktok_sync'
+               AND ($2::text[] IS NULL OR raw_payload->>'status' = ANY($2))
+               AND ($3::uuid IS NULL OR shop_id = $3) AND title ILIKE $4",
+        )
+        .bind(user.tenant_id)
+        .bind(tab_statuses(&tab))
+        .bind(q.shop_id)
+        .bind(&like)
+        .fetch_one(&state.pool)
+        .await?;
+        // tab counts across the tenant's synced products (shop filter applies)
+        let count_rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT COALESCE(raw_payload->>'status',''), COUNT(*) FROM products
+             WHERE tenant_id = $1 AND source = 'tiktok_sync' AND ($2::uuid IS NULL OR shop_id = $2)
+             GROUP BY 1",
+        )
+        .bind(user.tenant_id)
+        .bind(q.shop_id)
+        .fetch_all(&state.pool)
+        .await?;
+        let count_for = |names: &[&str]| -> i64 {
+            count_rows.iter().filter(|(st, _)| names.contains(&st.as_str())).map(|(_, c)| *c).sum()
+        };
+        let tab_counts = json!({
+            "live": count_for(&["ACTIVATE"]),
+            "review": count_for(&["PENDING"]),
+            "attention": count_for(&["FAILED", "FREEZE"]),
+            "deactivated": count_for(&["SELLER_DEACTIVATED", "PLATFORM_DEACTIVATED"]),
+            "tikdraft": count_for(&["DRAFT"]),
+            "deleted": count_for(&["DELETED"]),
+            "all": count_rows.iter().map(|(_, c)| *c).sum::<i64>(),
+        });
+        // SKUs for the page's products (expandable rows)
+        let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+        let sku_rows: Vec<(Uuid, String, Option<String>, Value, Option<f64>, i64, String)> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT product_id, sku_code, tiktok_sku_id, attr_vals, price_sale::float8, stock, image_url
+                 FROM product_skus WHERE product_id = ANY($1) ORDER BY created_at",
+            )
+            .bind(&ids)
+            .fetch_all(&state.pool)
+            .await?
+        };
+        let mut sku_map: std::collections::HashMap<Uuid, Vec<Value>> = std::collections::HashMap::new();
+        for sk in &sku_rows {
+            sku_map.entry(sk.0).or_default().push(json!({
+                "sku_code": sk.1, "tiktok_sku_id": sk.2, "attr_vals": sk.3,
+                "price_sale": sk.4, "stock": sk.5, "image_url": sk.6
+            }));
+        }
+        let items: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                // promotional price: min sku sale_price in the raw payload when below list price
+                let promo = r.11.as_ref().and_then(|raw| {
+                    raw.get("skus")?.as_array()?.iter().filter_map(|sk| {
+                        sk.get("price")?.get("sale_price")?.as_str()?.parse::<f64>().ok()
+                    }).fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a: f64| a.min(v))))
+                }).filter(|p| r.6.map_or(false, |min| *p < min));
+                json!({
+                    "id": r.0, "title": r.1, "main_image_url": r.2, "currency": r.3,
+                    "tiktok_product_id": r.4, "tiktok_status": r.5,
+                    "price_min": r.6, "price_max": r.7, "stock_total": r.8, "shop_name": r.9,
+                    "updated_at": r.10, "sku_count": r.12, "sold_count": r.13, "sales_amount": r.14,
+                    "promo_price": promo,
+                    "skus": sku_map.get(&r.0).cloned().unwrap_or_default()
+                })
+            })
+            .collect();
+        return Ok(ok(json!({
+            "total": total, "page": page, "page_size": size, "tab_counts": tab_counts, "items": items
+        })));
+    }
+
     let rows: Vec<(Uuid, String, String, String, String, Option<f64>, Option<f64>, i64, String, Option<String>, Option<String>, String, chrono::DateTime<chrono::Utc>, i64)> =
         sqlx::query_as(
             "SELECT p.id, p.title, p.main_image_url, p.currency, p.status, p.price_min::float8, p.price_max::float8, p.stock_total,
@@ -239,9 +360,100 @@ pub async fn publish_product(
 pub struct OrderQuery {
     pub shop_id: Option<Uuid>,
     pub status: Option<String>,
+    /// Official-style status tab: all | unpaid | awaiting_shipment | shipped | completed | cancelled
+    pub tab: Option<String>,
     pub q: Option<String>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+}
+
+fn order_tab(status: &str) -> &'static str {
+    match status {
+        "UNPAID" => "unpaid",
+        "AWAITING_SHIPMENT" | "AWAITING_COLLECTION" | "ON_HOLD" => "awaiting_shipment",
+        "PARTIALLY_SHIPPING" | "AWAITING_DELIVERY" | "IN_TRANSIT" => "shipped",
+        "DELIVERED" | "COMPLETED" => "completed",
+        "CANCELLED" => "cancelled",
+        _ => "all",
+    }
+}
+
+fn order_status_label(status: &str) -> &'static str {
+    match status {
+        "UNPAID" => "待支付",
+        "ON_HOLD" => "已搁置",
+        "AWAITING_SHIPMENT" => "待发货",
+        "AWAITING_COLLECTION" => "待揽收",
+        "PARTIALLY_SHIPPING" => "部分发货",
+        "AWAITING_DELIVERY" => "待收货",
+        "IN_TRANSIT" => "运输中",
+        "DELIVERED" => "已送达",
+        "COMPLETED" => "已完成",
+        "CANCELLED" => "已取消",
+        _ => "未知",
+    }
+}
+
+fn order_tab_statuses(tab: &str) -> Option<Vec<&'static str>> {
+    match tab {
+        "unpaid" => Some(vec!["UNPAID"]),
+        "awaiting_shipment" => Some(vec!["AWAITING_SHIPMENT", "AWAITING_COLLECTION", "ON_HOLD"]),
+        "shipped" => Some(vec!["PARTIALLY_SHIPPING", "AWAITING_DELIVERY", "IN_TRANSIT"]),
+        "completed" => Some(vec!["DELIVERED", "COMPLETED"]),
+        "cancelled" => Some(vec!["CANCELLED"]),
+        _ => None,
+    }
+}
+
+/// Pull logistics display fields out of the stored raw TikTok order payload.
+fn order_logistics(raw: &Option<Value>, fulfillment_type: &str) -> Value {
+    let raw = raw.clone().unwrap_or(Value::Null);
+    let get_str = |v: &Value, keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(x) = v.get(*k).and_then(|x| x.as_str()) {
+                if !x.is_empty() {
+                    return x.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+    let pkg = raw
+        .get("packages")
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let shipping_type = get_str(&raw, &["shipping_type"]);
+    let type_label = if shipping_type == "TIKTOK" || fulfillment_type.contains("TIKTOK") {
+        "TikTok 物流"
+    } else if shipping_type == "SELLER" {
+        "商家物流"
+    } else if !fulfillment_type.is_empty() {
+        fulfillment_type
+    } else {
+        ""
+    };
+    let provider = {
+        let a = get_str(&pkg, &["shipping_provider_name", "provider_name"]);
+        if a.is_empty() { get_str(&raw, &["shipping_provider_name", "provider_name"]) } else { a }
+    };
+    let tracking_number = {
+        let a = get_str(&pkg, &["tracking_number"]);
+        if a.is_empty() { get_str(&raw, &["tracking_number"]) } else { a }
+    };
+    let delivery_option = {
+        let a = get_str(&raw, &["delivery_option_name", "delivery_option"]);
+        if a.is_empty() && shipping_type == "TIKTOK" { "标准运输".to_string() } else { a }
+    };
+    let delivery_deadline = get_str(&raw, &["delivery_time", "must_deliver_before", "shipping_due_time"]);
+    json!({
+        "type_label": type_label,
+        "provider": provider,
+        "tracking_number": tracking_number,
+        "delivery_option": delivery_option,
+        "delivery_deadline": delivery_deadline,
+    })
 }
 
 pub async fn list_orders(
@@ -253,37 +465,71 @@ pub async fn list_orders(
     let size = q.page_size.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * size;
     let like = format!("%{}%", q.q.clone().unwrap_or_default());
-    let rows: Vec<(Uuid, String, String, String, Option<f64>, String, Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>, i64)> =
+    let tab_statuses: Option<Vec<&str>> = q.tab.as_deref().and_then(order_tab_statuses);
+    let status_filter: Option<String> = if tab_statuses.is_some() { None } else { q.status.clone() };
+
+    let rows: Vec<(Uuid, String, String, String, Option<f64>, String, String, Option<chrono::DateTime<chrono::Utc>>, String, Option<Value>, i64, i64, String, String)> =
         sqlx::query_as(
-            "SELECT o.id, o.tiktok_order_id, o.status, o.currency, o.total_amount::float8, o.buyer_name, o.platform_create_time, o.synced_at,
-                    (SELECT COUNT(*) FROM order_items WHERE order_id = o.id)
+            "SELECT o.id, o.tiktok_order_id, o.status, o.currency, o.total_amount::float8, o.buyer_name, o.buyer_uid,
+                    o.platform_create_time, o.fulfillment_type, o.raw_payload,
+                    (SELECT COUNT(*) FROM order_items WHERE order_id = o.id),
+                    (SELECT COALESCE(SUM(quantity),0)::bigint FROM order_items WHERE order_id = o.id),
+                    COALESCE((SELECT product_name FROM order_items WHERE order_id = o.id ORDER BY id LIMIT 1),''),
+                    COALESCE((SELECT image_url FROM order_items WHERE order_id = o.id ORDER BY id LIMIT 1),'')
              FROM orders o
              WHERE o.tenant_id = $1 AND ($2::uuid IS NULL OR o.shop_id = $2)
-               AND ($3::text IS NULL OR o.status = $3) AND o.tiktok_order_id ILIKE $4
-             ORDER BY o.platform_create_time DESC NULLS LAST LIMIT $5 OFFSET $6",
+               AND ($3::text[] IS NULL OR o.status = ANY($3))
+               AND ($4::text IS NULL OR o.status = $4) AND o.tiktok_order_id ILIKE $5
+             ORDER BY o.platform_create_time DESC NULLS LAST LIMIT $6 OFFSET $7",
         )
         .bind(user.tenant_id)
         .bind(q.shop_id)
-        .bind(q.status.clone())
+        .bind(tab_statuses)
+        .bind(status_filter)
         .bind(&like)
         .bind(size)
         .bind(offset)
         .fetch_all(&state.pool)
         .await?;
     let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM orders WHERE tenant_id = $1 AND ($2::uuid IS NULL OR shop_id = $2) AND ($3::text IS NULL OR status = $3) AND tiktok_order_id ILIKE $4",
+        "SELECT COUNT(*) FROM orders WHERE tenant_id = $1 AND ($2::uuid IS NULL OR shop_id = $2)
+           AND ($3::text[] IS NULL OR status = ANY($3)) AND ($4::text IS NULL OR status = $4) AND tiktok_order_id ILIKE $5",
     )
     .bind(user.tenant_id)
     .bind(q.shop_id)
-    .bind(q.status.clone())
+    .bind(q.tab.as_deref().and_then(order_tab_statuses))
+    .bind(if q.tab.as_deref().and_then(order_tab_statuses).is_some() { None } else { q.status.clone() })
     .bind(&like)
     .fetch_one(&state.pool)
     .await?;
+
+    // per-tab counts (shop filter applies, search text does not)
+    let count_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, COUNT(*) FROM orders WHERE tenant_id = $1 AND ($2::uuid IS NULL OR shop_id = $2) GROUP BY 1",
+    )
+    .bind(user.tenant_id)
+    .bind(q.shop_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut counts = json!({"all": 0, "unpaid": 0, "awaiting_shipment": 0, "shipped": 0, "completed": 0, "cancelled": 0});
+    for (st, c) in &count_rows {
+        let t = order_tab(st);
+        counts[t] = json!(counts[t].as_i64().unwrap_or(0) + c);
+        counts["all"] = json!(counts["all"].as_i64().unwrap_or(0) + c);
+    }
+    let awaiting = counts["awaiting_shipment"].as_i64().unwrap_or(0);
+
     Ok(ok(json!({
-        "total": total, "page": page, "page_size": size,
+        "total": total, "page": page, "page_size": size, "counts": counts,
+        "pending_stats": {"awaiting_shipment": awaiting},
         "items": rows.iter().map(|r| json!({
-            "id": r.0, "tiktok_order_id": r.1, "status": r.2, "currency": r.3, "total_amount": r.4,
-            "buyer_name": r.5, "platform_create_time": r.6, "synced_at": r.7, "item_count": r.8
+            "id": r.0, "tiktok_order_id": r.1, "status": r.2, "status_label": order_status_label(&r.2),
+            "tab": order_tab(&r.2),
+            "currency": r.3, "total_amount": r.4, "buyer_name": r.5, "buyer_uid": r.6,
+            "platform_create_time": r.7, "fulfillment_type": r.8,
+            "item_count": r.10, "total_qty": r.11,
+            "first_item": {"product_name": r.12, "image_url": r.13},
+            "logistics": order_logistics(&r.9, &r.8)
         })).collect::<Vec<_>>()
     })))
 }

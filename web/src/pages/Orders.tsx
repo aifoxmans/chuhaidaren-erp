@@ -1,16 +1,42 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, formatTime } from '../api';
-import type { OrderDetail as OrderDetailType, OrderListItem, Shop } from '../api';
+import { api, formatDateTime, formatMoney, formatTime } from '../api';
+import type {
+  OfficialOrderItem,
+  OrderDetail as OrderDetailType,
+  OrderTab,
+  OrderTabCounts,
+  Shop,
+} from '../api';
 import { ErrorBox, Loading, Pagination, StatusBadge } from '../components';
 
 const PAGE_SIZE = 20;
 
+const ORDER_TABS: { key: OrderTab; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'unpaid', label: '待支付' },
+  { key: 'awaiting_shipment', label: '待发货' },
+  { key: 'shipped', label: '已发货' },
+  { key: 'completed', label: '已完成' },
+  { key: 'cancelled', label: '已取消' },
+];
+
+const EMPTY_COUNTS: OrderTabCounts = {
+  all: 0,
+  unpaid: 0,
+  awaiting_shipment: 0,
+  shipped: 0,
+  completed: 0,
+  cancelled: 0,
+};
+
 export default function Orders() {
-  const [items, setItems] = useState<OrderListItem[]>([]);
+  const [items, setItems] = useState<OfficialOrderItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [tab, setTab] = useState<OrderTab>('all');
+  const [counts, setCounts] = useState<OrderTabCounts>(EMPTY_COUNTS);
+  const [pendingAwaiting, setPendingAwaiting] = useState(0);
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState('');
   const [shopId, setShopId] = useState('');
   const [shops, setShops] = useState<Shop[]>([]);
   const [error, setError] = useState('');
@@ -23,22 +49,24 @@ export default function Orders() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.orders({
+      const res = await api.ordersOfficial({
+        tab,
         shop_id: shopId || undefined,
-        status: status || undefined,
         q: q || undefined,
         page,
         page_size: PAGE_SIZE,
       });
       setItems(res.items);
       setTotal(res.total);
+      setCounts(res.counts);
+      setPendingAwaiting(res.pending_stats?.awaiting_shipment ?? 0);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载失败');
     } finally {
       setLoading(false);
     }
-  }, [shopId, status, q, page]);
+  }, [tab, shopId, q, page]);
 
   useEffect(() => {
     void load();
@@ -64,30 +92,68 @@ export default function Orders() {
     }
   }
 
+  function changeTab(key: OrderTab) {
+    setTab(key);
+    setPage(1);
+  }
+
   return (
     <div>
       <h1 className="page-title">订单列表</h1>
+
+      <div className="pending-bar">
+        <div className="pending-title">待处理</div>
+        <div className="pending-grid">
+          <div className="pending-item">
+            <div className="p-label">24 小时内发货</div>
+            <div className="p-num">{pendingAwaiting}</div>
+          </div>
+          <div className="pending-item">
+            <div className="p-label">24 小时内自动取消</div>
+            <div className="p-num">--</div>
+          </div>
+          <div className="pending-item">
+            <div className="p-label">备货超时</div>
+            <div className="p-num">--</div>
+          </div>
+          <div className="pending-item">
+            <div className="p-label">已申请取消</div>
+            <div className="p-num">--</div>
+          </div>
+          <div className="pending-item">
+            <div className="p-label">已申请退货/退款</div>
+            <div className="p-num">--</div>
+          </div>
+        </div>
+        <div className="pending-foot">履约表现：--</div>
+      </div>
+
+      <div className="tabs">
+        {ORDER_TABS.map((t) => (
+          <button
+            key={t.key}
+            className={tab === t.key ? 'active' : ''}
+            onClick={() => changeTab(t.key)}
+          >
+            {t.label}
+            {t.key !== 'all' && counts[t.key] > 0 ? (
+              <span className="tab-num">{counts[t.key]}</span>
+            ) : null}
+          </button>
+        ))}
+      </div>
+
       <ErrorBox message={error} />
       <div className="toolbar">
         <input
           className="input"
-          placeholder="搜索订单号 / 买家"
+          placeholder="搜索订单号"
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
             setPage(1);
           }}
           style={{ width: 260 }}
-        />
-        <input
-          className="input"
-          placeholder="订单状态（可选）"
-          value={status}
-          onChange={(e) => {
-            setStatus(e.target.value);
-            setPage(1);
-          }}
-          style={{ width: 180 }}
         />
         <select
           className="input"
@@ -104,10 +170,13 @@ export default function Orders() {
             </option>
           ))}
         </select>
+        <span className="muted">找到 {total} 个订单</span>
+        <span className="spacer" />
         <button className="btn" onClick={() => void load()}>
           刷新
         </button>
       </div>
+
       {loading ? (
         <Loading />
       ) : (
@@ -115,13 +184,13 @@ export default function Orders() {
           <table className="tbl">
             <thead>
               <tr>
-                <th>TikTok 订单号</th>
-                <th>状态</th>
-                <th>金额</th>
-                <th>商品件数</th>
-                <th>买家</th>
-                <th>下单时间</th>
-                <th>同步时间</th>
+                <th>订单</th>
+                <th>客户</th>
+                <th>商品</th>
+                <th>订单状态</th>
+                <th>物流方式</th>
+                <th>物流选项</th>
+                <th>合计</th>
               </tr>
             </thead>
             <tbody>
@@ -132,21 +201,44 @@ export default function Orders() {
                   </td>
                 </tr>
               )}
-              {items.map((o) => (
-                <tr key={o.id} className="clickable" onClick={() => void openDetail(o.id)}>
-                  <td className="mono">{o.tiktok_order_id}</td>
-                  <td>
-                    <StatusBadge status={o.status} />
-                  </td>
-                  <td>
-                    {o.currency} {o.total_amount}
-                  </td>
-                  <td>{o.item_count}</td>
-                  <td>{o.buyer_name ?? '-'}</td>
-                  <td>{formatTime(o.platform_create_time)}</td>
-                  <td>{formatTime(o.synced_at)}</td>
-                </tr>
-              ))}
+              {items.map((o) => {
+                const logisticsLine = [o.logistics.provider, o.logistics.tracking_number]
+                  .filter(Boolean)
+                  .join(', ');
+                return (
+                  <tr key={o.id} className="clickable" onClick={() => void openDetail(o.id)}>
+                    <td>
+                      <div className="mono">{o.tiktok_order_id}</div>
+                      <div className="sub-text">{formatDateTime(o.platform_create_time)}</div>
+                    </td>
+                    <td>{o.buyer_name || o.buyer_uid || '--'}</td>
+                    <td>
+                      <div className="cell-flex">
+                        {o.first_item.image_url ? (
+                          <img className="thumb" src={o.first_item.image_url} alt="" />
+                        ) : (
+                          <div className="thumb" />
+                        )}
+                        <span>{o.total_qty} 件商品</span>
+                      </div>
+                    </td>
+                    <td>{o.status_label}</td>
+                    <td>
+                      <div>{o.logistics.type_label || '--'}</div>
+                      {logisticsLine ? (
+                        <div className="sub-text truncate-line" title={logisticsLine}>
+                          {logisticsLine}
+                        </div>
+                      ) : null}
+                      {o.logistics.delivery_deadline ? (
+                        <div className="sub-text">送达截止：{o.logistics.delivery_deadline}</div>
+                      ) : null}
+                    </td>
+                    <td>{o.logistics.delivery_option || '--'}</td>
+                    <td>{formatMoney(o.currency, o.total_amount)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
@@ -197,7 +289,7 @@ export default function Orders() {
                     {detail.items.map((it, i) => (
                       <tr key={i}>
                         <td>
-                          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                          <div className="cell-flex">
                             {it.image_url ? (
                               <img className="thumb" src={it.image_url} alt="" />
                             ) : null}

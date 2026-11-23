@@ -265,6 +265,115 @@ export interface PageResult<T> {
   total: number;
 }
 
+// ---- 官方卖家中心风格：订单列表 ----
+export type OrderTab =
+  | 'all'
+  | 'unpaid'
+  | 'awaiting_shipment'
+  | 'shipped'
+  | 'completed'
+  | 'cancelled';
+
+export interface OrderTabCounts {
+  all: number;
+  unpaid: number;
+  awaiting_shipment: number;
+  shipped: number;
+  completed: number;
+  cancelled: number;
+}
+
+export interface OrderLogistics {
+  type_label: string;
+  provider: string;
+  tracking_number: string;
+  delivery_option: string;
+  delivery_deadline: string;
+}
+
+export interface OfficialOrderItem {
+  id: string;
+  tiktok_order_id: string;
+  status: string;
+  status_label: string;
+  tab: string;
+  currency: string;
+  total_amount: number | null;
+  buyer_name: string;
+  buyer_uid: string;
+  platform_create_time: string | null;
+  fulfillment_type: string;
+  item_count: number;
+  total_qty: number;
+  first_item: { product_name: string; image_url: string };
+  logistics: OrderLogistics;
+}
+
+export interface OfficialOrdersResult {
+  items: OfficialOrderItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  counts: OrderTabCounts;
+  pending_stats: { awaiting_shipment: number };
+}
+
+// ---- 官方卖家中心风格：站点商品列表 ----
+export type ProductTab =
+  | 'all'
+  | 'live'
+  | 'review'
+  | 'attention'
+  | 'deactivated'
+  | 'tikdraft'
+  | 'deleted';
+
+export interface ProductTabCounts {
+  all: number;
+  live: number;
+  review: number;
+  attention: number;
+  deactivated: number;
+  tikdraft: number;
+  deleted: number;
+}
+
+export interface SiteProductSku {
+  sku_code: string;
+  tiktok_sku_id: string | null;
+  attr_vals: unknown;
+  price_sale: number | null;
+  stock: number;
+  image_url: string | null;
+}
+
+export interface SiteProductItem {
+  id: string;
+  title: string;
+  main_image_url: string | null;
+  currency: string;
+  tiktok_product_id: string | null;
+  tiktok_status: string | null;
+  price_min: number | null;
+  price_max: number | null;
+  promo_price: number | null;
+  stock_total: number;
+  shop_name: string;
+  updated_at: string;
+  sku_count: number;
+  sold_count: number;
+  sales_amount: number | null;
+  skus: SiteProductSku[];
+}
+
+export interface SiteProductsResult {
+  items: SiteProductItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  tab_counts: ProductTabCounts;
+}
+
 export interface TenantMe {
   tenant: Tenant;
   users: User[];
@@ -398,6 +507,14 @@ export const api = {
     page?: number;
     page_size?: number;
   }) => request<PageResult<ProductListItem>>(`/api/products${qs(params)}`),
+  /** 官方卖家中心风格站点商品列表（按 TikTok 生命周期 tab） */
+  productsOfficial: (params: {
+    tab?: string;
+    shop_id?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  }) => request<SiteProductsResult>(`/api/products${qs(params)}`),
   product: (id: string) => request<ProductDetail>(`/api/products/${id}`),
   setProductStatus: (id: string, status: ProductStatus) =>
     api.patch<ProductDetail>(`/api/products/${id}/status`, { status }),
@@ -409,6 +526,14 @@ export const api = {
     page?: number;
     page_size?: number;
   }) => request<PageResult<OrderListItem>>(`/api/orders${qs(params)}`),
+  /** 官方卖家中心风格订单列表（带 tab / counts / pending_stats / 物流字段） */
+  ordersOfficial: (params: {
+    tab?: string;
+    shop_id?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  }) => request<OfficialOrdersResult>(`/api/orders${qs(params)}`),
   order: (id: string) => request<OrderDetail>(`/api/orders/${id}`),
 
   syncJobs: () => request<PageResult<SyncJob> | SyncJob[]>('/api/sync-jobs'),
@@ -458,6 +583,48 @@ export function formatPrice(
     return `${cur} ${min} ~ ${max}`;
   }
   return `${cur} ${min}`;
+}
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: '$',
+  CNY: '¥',
+  EUR: '€',
+  GBP: '£',
+  JPY: '¥',
+  KRW: '₩',
+  SGD: 'S$',
+  AUD: 'A$',
+  CAD: 'C$',
+  HKD: 'HK$',
+  THB: '฿',
+  VND: '₫',
+  MYR: 'RM',
+  IDR: 'Rp',
+  PHP: '₱',
+};
+
+/** 货币符号（未知币种回退为币种代码） */
+export function currencySymbol(currency: string | null | undefined): string {
+  if (!currency) return '';
+  return CURRENCY_SYMBOLS[currency.toUpperCase()] ?? `${currency} `;
+}
+
+/** 金额：货币符号 + 两位小数，如 $21.05 */
+export function formatMoney(
+  currency: string | null | undefined,
+  amount: number | null | undefined,
+): string {
+  if (amount === null || amount === undefined) return '-';
+  return `${currencySymbol(currency)}${amount.toFixed(2)}`;
+}
+
+/** 时间格式化为 YYYY-MM-DD HH:mm（官方列表风格） */
+export function formatDateTime(value: string | null | undefined): string {
+  if (!value) return '-';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** 把 attr_vals（可能是对象/字符串）渲染为可读文本 */

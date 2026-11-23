@@ -142,13 +142,37 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                     .map(|a| a.iter().map(|iv| iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0)).sum())
                     .unwrap_or(0);
                 let price = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+                // Sales attributes (color/size/...) + per-SKU image, shown in
+                // the expandable SKU rows of the official-style product list.
+                let mut attr_vals: Vec<Value> = Vec::new();
+                let mut sku_img = String::new();
+                if let Some(attrs) = sk.get("sales_attributes").and_then(|v| v.as_array()) {
+                    for at in attrs {
+                        attr_vals.push(json!({
+                            "attrName": at.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
+                            "attrVal": at.get("value_name").and_then(|v| v.as_str()).unwrap_or_default(),
+                        }));
+                        if sku_img.is_empty() {
+                            if let Some(u) = at.get("sku_img")
+                                .and_then(|v| v.get("urls"))
+                                .and_then(|v| v.as_array())
+                                .and_then(|a| a.first())
+                                .and_then(|v| v.as_str())
+                            {
+                                sku_img = u.to_string();
+                            }
+                        }
+                    }
+                }
                 sqlx::query(
-                    "INSERT INTO product_skus (product_id, sku_code, tiktok_sku_id, attr_vals, currency, price_sale, stock)
-                     VALUES ($1,$2,$3,'[]'::jsonb,$4,$5,$6)",
+                    "INSERT INTO product_skus (product_id, sku_code, tiktok_sku_id, attr_vals, image_url, currency, price_sale, stock)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
                 )
                 .bind(id)
                 .bind(sk.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
                 .bind(sk.get("id").and_then(|v| v.as_str()).unwrap_or_default())
+                .bind(json!(attr_vals))
+                .bind(&sku_img)
                 .bind(&currency)
                 .bind(price)
                 .bind(q)
