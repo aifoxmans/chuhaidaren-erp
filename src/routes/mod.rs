@@ -116,6 +116,7 @@ pub async fn tenant_me(State(state): State<AppState>, user: AuthUser) -> ApiResu
 }
 
 pub async fn rotate_plugin_key(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let key = auth::new_plugin_api_key();
     let hash = auth::sha256_hex(&key);
     let prefix = key[..12].to_string();
@@ -130,7 +131,8 @@ pub async fn rotate_plugin_key(State(state): State<AppState>, user: AuthUser) ->
 
 // ---------- platforms ----------
 
-pub async fn list_platforms(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
+pub async fn list_platforms(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let rows: Vec<(Uuid, String, String, bool, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as("SELECT id, code, name, enabled, created_at FROM platforms ORDER BY created_at")
             .fetch_all(&state.pool)
@@ -147,7 +149,8 @@ pub struct PlatformReq {
     pub name: String,
 }
 
-pub async fn create_platform(State(state): State<AppState>, _user: AuthUser, Json(req): Json<PlatformReq>) -> ApiResult<Json<Value>> {
+pub async fn create_platform(State(state): State<AppState>, user: AuthUser, Json(req): Json<PlatformReq>) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let id: Uuid = sqlx::query_scalar("INSERT INTO platforms (code, name) VALUES ($1,$2) RETURNING id")
         .bind(&req.code)
         .bind(&req.name)
@@ -157,7 +160,8 @@ pub async fn create_platform(State(state): State<AppState>, _user: AuthUser, Jso
     Ok(ok(json!({"id": id, "code": req.code, "name": req.name, "enabled": true})))
 }
 
-pub async fn list_platform_apps(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
+pub async fn list_platform_apps(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let rows: Vec<(Uuid, Uuid, String, String, String, String, String, String, String)> = sqlx::query_as(
         "SELECT id, platform_id, region, app_key, service_id, api_base_url, auth_base_url, redirect_url, status FROM platform_apps ORDER BY created_at",
     )
@@ -184,7 +188,8 @@ pub struct PlatformAppReq {
     pub redirect_url: String,
 }
 
-pub async fn create_platform_app(State(state): State<AppState>, _user: AuthUser, Json(req): Json<PlatformAppReq>) -> ApiResult<Json<Value>> {
+pub async fn create_platform_app(State(state): State<AppState>, user: AuthUser, Json(req): Json<PlatformAppReq>) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let platform_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM platforms WHERE code = $1")
         .bind(&req.platform_code)
         .fetch_optional(&state.pool)
@@ -210,6 +215,7 @@ pub async fn create_platform_app(State(state): State<AppState>, _user: AuthUser,
 // ---------- sync jobs ----------
 
 pub async fn list_sync_jobs(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let rows: Vec<(Uuid, Option<Uuid>, String, String, String, i64, i64, Option<String>, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as(
             "SELECT id, shop_id, kind, trigger_source, status, fetched_count, upserted_count, error, created_at FROM sync_jobs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50",
@@ -230,6 +236,7 @@ pub async fn list_api_logs(
     user: AuthUser,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let success: Option<bool> = q.get("success").and_then(|v| match v.as_str() {
         "true" => Some(true),
         "false" => Some(false),
@@ -255,6 +262,7 @@ pub async fn list_webhook_events(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
     let rows: Vec<admin::WebhookRow> = sqlx::query_as(
         "SELECT w.id, NULL::text, w.event_type, w.shop_id_external, w.signature_valid, w.processed, w.payload, w.created_at
          FROM webhook_events w WHERE w.tenant_id = $1 ORDER BY w.created_at DESC LIMIT 200",

@@ -322,6 +322,32 @@ pub fn spawn(state: AppState) {
         }
     });
 
+    // OAuth completion retry: callbacks that failed mid-flow (tokens may
+    // already be stored) are re-driven server-side, so an authorization
+    // completes without the user re-clicking through the browser flow.
+    let s4 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let pending: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM oauth_callbacks
+                 WHERE status = 'failed' AND attempts < 5
+                   AND created_at > now() - interval '24 hours'
+                 ORDER BY updated_at LIMIT 5",
+            )
+            .fetch_all(&s4.pool)
+            .await
+            .unwrap_or_default();
+            for cb_id in pending {
+                match shops::process_oauth_callback(&s4, cb_id).await {
+                    Ok(()) => tracing::info!("oauth callback {cb_id} completed on retry"),
+                    Err(e) => tracing::warn!("oauth callback {cb_id} retry failed: {e}"),
+                }
+            }
+        }
+    });
+
     // Scheduler: enqueue incremental sync jobs for authorized shops whose last
     // successful sync is older than the configured interval. Webhooks cover
     // real-time changes; this loop is the safety net that backfills anything

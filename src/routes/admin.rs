@@ -159,7 +159,7 @@ pub(super) type ApiLogRow = (
     String,
     String,
     String,
-    Option<i64>,
+    Option<i32>,
     Option<i32>,
     bool,
     Option<String>,
@@ -263,4 +263,29 @@ pub async fn scheduler(State(state): State<AppState>, user: AuthUser) -> ApiResu
         "shop_id": r.0, "tenant_name": r.1, "shop_name": r.2, "status": r.3,
         "last_product_sync_at": r.4, "last_order_sync_at": r.5, "pending_jobs": r.6
     })).collect::<Vec<_>>()})))
+}
+
+/// Rotate a tenant's plugin API key (super admin hands the new key to the
+/// tenant for their collection plugin). The plaintext key is returned once.
+pub async fn rotate_tenant_plugin_key(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(tenant_id): axum::extract::Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    user.require_platform_admin()?;
+    let key = crate::auth::new_plugin_api_key();
+    let hash = crate::auth::sha256_hex(&key);
+    let prefix = key[..12].to_string();
+    let updated = sqlx::query(
+        "UPDATE tenants SET plugin_api_key_hash = $1, plugin_api_key_prefix = $2, updated_at = now() WHERE id = $3",
+    )
+    .bind(&hash)
+    .bind(&prefix)
+    .bind(tenant_id)
+    .execute(&state.pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(crate::error::ApiError::not_found("tenant not found"));
+    }
+    Ok(ok(json!({"plugin_api_key": key, "plugin_api_key_prefix": prefix})))
 }

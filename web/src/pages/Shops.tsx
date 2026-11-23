@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatTime } from '../api';
-import type { PlatformApp, Shop } from '../api';
+import type { AuthorizeApp, Shop } from '../api';
 import { ErrorBox, Loading, StatusBadge } from '../components';
 
 export default function Shops() {
   const [shops, setShops] = useState<Shop[]>([]);
-  const [apps, setApps] = useState<PlatformApp[]>([]);
+  const [apps, setApps] = useState<AuthorizeApp[]>([]);
   const [appId, setAppId] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -13,7 +13,7 @@ export default function Shops() {
   const [busyId, setBusyId] = useState<string>('');
 
   const load = useCallback(async () => {
-    const [s, a] = await Promise.all([api.shops(), api.platformApps()]);
+    const [s, a] = await Promise.all([api.shops(), api.authorizeApps()]);
     setShops(s);
     setApps(a);
     if (a.length > 0) setAppId((prev) => prev || a[0].id);
@@ -90,7 +90,7 @@ export default function Shops() {
             {apps.length === 0 && <option value="">暂无可用平台应用</option>}
             {apps.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.region} · App Key {a.app_key} · {a.status}
+                {a.region} · {a.platform_code}
               </option>
             ))}
           </select>

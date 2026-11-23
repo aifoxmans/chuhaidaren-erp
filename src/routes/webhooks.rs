@@ -76,9 +76,9 @@ pub async fn tiktok_webhook(
         if app_secret.is_empty() {
             continue;
         }
-        let expected = tiktok::sign(app_secret, "", &[], &format!("{app_key}{raw}"));
-        // sign() prepends the path ("" here) and sorted query (none), so the
-        // input is exactly app_key + raw body, as TikTok computes it.
+        // Webhook signatures are a different scheme from API request
+        // signing: plain HMAC-SHA256(key=app_secret, msg=app_key + raw body).
+        let expected = tiktok::hmac_hex(app_secret, &format!("{app_key}{raw}"));
         if !provided.is_empty() && provided == expected {
             matched_app = Some(*id);
             break;

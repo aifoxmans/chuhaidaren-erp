@@ -42,6 +42,13 @@ export interface PlatformApp {
   status: string;
 }
 
+/** 授权店铺时可选的平台应用（租户可见，不含敏感信息） */
+export interface AuthorizeApp {
+  id: string;
+  region: string;
+  platform_code: string;
+}
+
 export interface Shop {
   id: string;
   platform_code: string;
@@ -373,6 +380,7 @@ export const api = {
   platformApps: () => request<PlatformApp[]>('/api/platform-apps'),
 
   shops: () => request<Shop[]>('/api/shops'),
+  authorizeApps: () => request<AuthorizeApp[]>('/api/shops/tiktok/apps'),
   tiktokAuthorizeUrl: (platformAppId: string) =>
     api.post<{ url: string }>('/api/shops/tiktok/authorize-url', {
       platform_app_id: platformAppId,
@@ -412,6 +420,10 @@ export const api = {
   // 平台超管（仅 is_platform_admin 的 JWT 可用）
   adminOverview: () => request<AdminOverview>('/api/admin/overview'),
   adminTenants: () => request<AdminTenant[]>('/api/admin/tenants'),
+  adminRotateTenantPluginKey: (tenantId: string) =>
+    api.post<{ plugin_api_key: string; plugin_api_key_prefix: string }>(
+      `/api/admin/tenants/${tenantId}/plugin-key/rotate`,
+    ),
   adminShops: () => request<AdminShop[]>('/api/admin/shops'),
   adminProducts: (params: { status?: string; q?: string }) =>
     request<PageResult<AdminProduct>>(`/api/admin/products${qs(params)}`),

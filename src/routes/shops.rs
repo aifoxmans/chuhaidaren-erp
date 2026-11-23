@@ -96,74 +96,192 @@ pub struct CallbackQuery {
 
 /// Public OAuth callback — must match the Redirect URL registered in Partner Center:
 /// https://erp.kuaxixing.com/auth/tiktok/callback
+///
+/// The callback is durable: the code is persisted first, tokens are stored
+/// the moment they are exchanged, and completion is retried by a background
+/// worker if any step fails — the user's browser only ever sees a redirect
+/// back to the shops page, never a raw error, and a mid-flow failure no
+/// longer loses the authorization.
 pub async fn tiktok_callback(
     State(state): State<AppState>,
     Query(q): Query<CallbackQuery>,
-) -> ApiResult<Redirect> {
-    let code = q.code.or(q.auth_code).ok_or_else(|| ApiError::bad("missing authorization code"))?;
-    let raw_state = q.state.ok_or_else(|| ApiError::bad("missing state"))?;
-    let mut it = raw_state.splitn(2, ':');
-    let tenant_id: Uuid = it
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ApiError::bad("bad state"))?;
-    let app_id: Uuid = it
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ApiError::bad("bad state"))?;
-
-    let app = load_app(&state, app_id).await?;
-    let log = tiktok::ApiLogCtx {
-        pool: state.pool.clone(),
-        tenant_id: Some(tenant_id),
-        shop_id: None,
-        platform_app_id: Some(app_id),
-        trigger: "auth",
+) -> Redirect {
+    let Some(code) = q.code.or(q.auth_code) else {
+        return Redirect::to("/shops?authorized=0");
     };
-    let tokens = tiktok::exchange_auth_code(&state.http, &app, &code, Some(&log))
+    let Some(raw_state) = q.state else {
+        return Redirect::to("/shops?authorized=0");
+    };
+    let mut it = raw_state.splitn(2, ':');
+    let (Some(tenant_id), Some(app_id)) = (
+        it.next().and_then(|x| x.parse::<Uuid>().ok()),
+        it.next().and_then(|x| x.parse::<Uuid>().ok()),
+    ) else {
+        return Redirect::to("/shops?authorized=0");
+    };
+    let cb_id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO oauth_callbacks (tenant_id, platform_app_id, auth_code) VALUES ($1,$2,$3) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(app_id)
+    .bind(&code)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(cb_id) = cb_id else {
+        return Redirect::to("/shops?authorized=0");
+    };
+    // Inline attempt; failures stay recorded and the worker keeps retrying.
+    let _ = process_oauth_callback(&state, cb_id).await;
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM oauth_callbacks WHERE id = $1")
+        .bind(cb_id)
+        .fetch_optional(&state.pool)
         .await
-        .map_err(ApiError::from)?;
-    let shops = tiktok::get_authorized_shops(&state.http, &app, &tokens.access_token, Some(&log))
-        .await
-        .map_err(ApiError::from)?;
-
-    let platform_id: Uuid = sqlx::query_scalar("SELECT platform_id FROM platform_apps WHERE id = $1")
-        .bind(app_id)
-        .fetch_one(&state.pool)
-        .await?;
-
-    for s in &shops {
-        let ext_id = s.get("id").and_then(|v| v.as_i64()).map(|i| i.to_string())
-            .or_else(|| s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
-            .unwrap_or_default();
-        if ext_id.is_empty() {
-            continue;
-        }
-        let shop_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO shops (tenant_id, platform_id, platform_app_id, shop_id_external, shop_cipher, shop_name, shop_code, region, seller_type, status, authorized_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'authorized', now())
-             ON CONFLICT (tenant_id, platform_id, shop_id_external) DO UPDATE SET
-               shop_cipher = EXCLUDED.shop_cipher, shop_name = EXCLUDED.shop_name,
-               shop_code = EXCLUDED.shop_code, region = EXCLUDED.region,
-               seller_type = EXCLUDED.seller_type, status = 'authorized',
-               authorized_at = now(), updated_at = now()
-             RETURNING id",
-        )
-        .bind(tenant_id)
-        .bind(platform_id)
-        .bind(app_id)
-        .bind(&ext_id)
-        .bind(s.get("cipher").and_then(|v| v.as_str()).unwrap_or_default())
-        .bind(s.get("name").and_then(|v| v.as_str()).unwrap_or_default())
-        .bind(s.get("code").and_then(|v| v.as_str()).unwrap_or_default())
-        .bind(s.get("region").and_then(|v| v.as_str()).unwrap_or_default())
-        .bind(s.get("seller_type").and_then(|v| v.as_str()).unwrap_or_default())
-        .fetch_one(&state.pool)
-        .await?;
-        save_tokens(&state, shop_id, &tokens).await?;
+        .ok()
+        .flatten();
+    if status.as_deref() == Some("succeeded") {
+        Redirect::to("/shops?authorized=1")
+    } else {
+        Redirect::to("/shops?authorized=0")
     }
+}
 
-    Ok(Redirect::to("/shops?authorized=1"))
+/// Drive one persisted callback to completion. Resumes from stored tokens
+/// when the exchange already happened, so a retry never needs a fresh code.
+pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(), String> {
+    let row: Option<(
+        Uuid, Uuid, String, String, Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>, Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>, String,
+    )> = sqlx::query_as(
+        "SELECT tenant_id, platform_app_id, auth_code, status, access_token, access_token_expires_at,
+                refresh_token, refresh_token_expires_at, granted_scopes
+         FROM oauth_callbacks WHERE id = $1",
+    )
+    .bind(cb_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((tenant_id, app_id, code, status, at, at_exp, rt, rt_exp, scopes)) = row else {
+        return Err("callback not found".into());
+    };
+    if status == "succeeded" {
+        return Ok(());
+    }
+    let _ = sqlx::query(
+        "UPDATE oauth_callbacks SET status = 'processing', attempts = attempts + 1, updated_at = now() WHERE id = $1",
+    )
+    .bind(cb_id)
+    .execute(&state.pool)
+    .await;
+
+    let outcome: Result<(), String> = async {
+        let app = load_app(state, app_id).await.map_err(|e| e.msg.clone())?;
+        let log = tiktok::ApiLogCtx {
+            pool: state.pool.clone(),
+            tenant_id: Some(tenant_id),
+            shop_id: None,
+            platform_app_id: Some(app_id),
+            trigger: "auth",
+        };
+        // Step 1: tokens — exchange once, then persist immediately.
+        let tokens = if let (Some(at), Some(rt)) = (at.clone(), rt.clone()) {
+            let now = chrono::Utc::now();
+            tiktok::TokenSet {
+                access_token: at,
+                access_token_expire_in: at_exp.map(|t| (t - now).num_seconds()).unwrap_or(0),
+                refresh_token: rt,
+                refresh_token_expire_in: rt_exp.map(|t| (t - now).num_seconds()).unwrap_or(0),
+                granted_scopes: scopes.clone(),
+                seller_name: String::new(),
+                seller_base_region: String::new(),
+            }
+        } else {
+            let t = tiktok::exchange_auth_code(&state.http, &app, &code, Some(&log))
+                .await
+                .map_err(|e| e.to_string())?;
+            let now = chrono::Utc::now();
+            let _ = sqlx::query(
+                "UPDATE oauth_callbacks SET access_token = $1, access_token_expires_at = $2,
+                        refresh_token = $3, refresh_token_expires_at = $4, granted_scopes = $5, updated_at = now()
+                 WHERE id = $6",
+            )
+            .bind(&t.access_token)
+            .bind(now + chrono::Duration::seconds(t.access_token_expire_in))
+            .bind(&t.refresh_token)
+            .bind(now + chrono::Duration::seconds(t.refresh_token_expire_in))
+            .bind(&t.granted_scopes)
+            .bind(cb_id)
+            .execute(&state.pool)
+            .await;
+            t
+        };
+        // Step 2: authorized shops -> upsert + save tokens per shop.
+        let shops = tiktok::get_authorized_shops(&state.http, &app, &tokens.access_token, Some(&log))
+            .await
+            .map_err(|e| e.to_string())?;
+        let platform_id: Uuid = sqlx::query_scalar("SELECT platform_id FROM platform_apps WHERE id = $1")
+            .bind(app_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        for s in &shops {
+            let ext_id = s.get("id").and_then(|v| v.as_i64()).map(|i| i.to_string())
+                .or_else(|| s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
+                .unwrap_or_default();
+            if ext_id.is_empty() {
+                continue;
+            }
+            let shop_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO shops (tenant_id, platform_id, platform_app_id, shop_id_external, shop_cipher, shop_name, shop_code, region, seller_type, status, authorized_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'authorized', now())
+                 ON CONFLICT (tenant_id, platform_id, shop_id_external) DO UPDATE SET
+                   shop_cipher = EXCLUDED.shop_cipher, shop_name = EXCLUDED.shop_name,
+                   shop_code = EXCLUDED.shop_code, region = EXCLUDED.region,
+                   seller_type = EXCLUDED.seller_type, status = 'authorized',
+                   authorized_at = now(), updated_at = now()
+                 RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(platform_id)
+            .bind(app_id)
+            .bind(&ext_id)
+            .bind(s.get("cipher").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(s.get("name").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(s.get("code").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(s.get("region").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(s.get("seller_type").and_then(|v| v.as_str()).unwrap_or_default())
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            save_tokens(state, shop_id, &tokens).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    .await;
+
+    match outcome {
+        Ok(()) => {
+            let _ = sqlx::query(
+                "UPDATE oauth_callbacks SET status = 'succeeded', error = NULL, updated_at = now() WHERE id = $1",
+            )
+            .bind(cb_id)
+            .execute(&state.pool)
+            .await;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = sqlx::query(
+                "UPDATE oauth_callbacks SET status = 'failed', error = $1, updated_at = now() WHERE id = $2",
+            )
+            .bind(&e)
+            .bind(cb_id)
+            .execute(&state.pool)
+            .await;
+            Err(e)
+        }
+    }
 }
 
 // ---------- shops ----------
@@ -239,4 +357,21 @@ pub async fn sync_orders(
     Path(shop_id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     enqueue_sync(&state, user.tenant_id, shop_id, "orders").await
+}
+
+/// Tenant-safe app picker for the authorize button: ids and regions only,
+/// no credentials or config (the full platform-app list is admin-only).
+pub async fn list_authorize_apps(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT pa.id, pa.region, p.code FROM platform_apps pa JOIN platforms p ON p.id = pa.platform_id WHERE pa.status = 'active' ORDER BY pa.created_at",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(ok(rows
+        .iter()
+        .map(|r| json!({"id": r.0, "region": r.1, "platform_code": r.2}))
+        .collect::<Vec<_>>()))
 }

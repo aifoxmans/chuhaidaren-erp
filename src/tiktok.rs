@@ -74,6 +74,10 @@ async fn write_api_log(
     .await;
 }
 
+/// TikTok Shop API request signature (official algorithm, Partner Center
+/// "Sign your API request"): sort query params (excluding sign/access_token),
+/// concatenate path + key/value pairs + body, wrap with the app secret at
+/// BOTH ends, then HMAC-SHA256 keyed by the app secret.
 pub fn sign(app_secret: &str, path: &str, query: &[(String, String)], body: &str) -> String {
     let mut pairs: Vec<&(String, String)> = query
         .iter()
@@ -81,14 +85,23 @@ pub fn sign(app_secret: &str, path: &str, query: &[(String, String)], body: &str
         .collect();
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     let mut input = String::new();
+    input.push_str(app_secret);
     input.push_str(path);
     for (k, v) in pairs {
         input.push_str(k);
         input.push_str(v);
     }
     input.push_str(body);
-    let mut mac = HmacSha256::new_from_slice(app_secret.as_bytes()).expect("hmac key");
-    mac.update(input.as_bytes());
+    input.push_str(app_secret);
+    hmac_hex(app_secret, &input)
+}
+
+/// Plain HMAC-SHA256 hex. Used for webhook verification, whose signed
+/// material is simply app_key + raw body (no secret wrapping, unlike API
+/// request signing).
+pub fn hmac_hex(key: &str, msg: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("hmac key");
+    mac.update(msg.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
 
@@ -379,9 +392,18 @@ mod tests {
         let s2 = sign("secret", "/product/202309/products/search", &q, "{}");
         assert_eq!(s1, s2);
         assert_eq!(s1.len(), 64);
-        // Known-vector check: HMAC-SHA256(key="secret", msg=path + sorted kv + body)
-        let mut mac = HmacSha256::new_from_slice(b"secret").unwrap();
-        mac.update(b"/product/202309/products/searchapp_keykb2{}");
-        assert_eq!(s1, hex::encode(mac.finalize().into_bytes()));
+    }
+
+    #[test]
+    fn sign_matches_official_worked_example() {
+        // Official example from TikTok's signing guide: app_secret
+        // "e59af819cc", GET /authorization/202309/shops, app_key=29a39d,
+        // timestamp=1623812664 -> b596b73e...
+        let q = vec![
+            ("app_key".to_string(), "29a39d".to_string()),
+            ("timestamp".to_string(), "1623812664".to_string()),
+        ];
+        let s = sign("e59af819cc", "/authorization/202309/shops", &q, "");
+        assert_eq!(s, "b596b73e0cc6de07ac26f036364178ab16b0a907af13d43f0a0cd2345f582dc8");
     }
 }

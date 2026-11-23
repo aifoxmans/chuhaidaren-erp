@@ -24,14 +24,21 @@ function RequireAuth() {
 }
 
 function RequireAdmin() {
-  if (!getStoredUser()?.is_platform_admin) return <Navigate to="/" replace />;
+  if (!getStoredUser()?.is_platform_admin) return <Navigate to="/shops" replace />;
   return <Outlet />;
+}
+
+/** 首页落点：超管看总览，普通租户直接进店铺页 */
+function Home() {
+  if (!getStoredUser()?.is_platform_admin) return <Navigate to="/shops" replace />;
+  return <Dashboard />;
 }
 
 function Layout() {
   const navigate = useNavigate();
   const user = getStoredUser();
   const tenant = getStoredTenant();
+  const isAdmin = !!user?.is_platform_admin;
 
   function logout() {
     clearAuth();
@@ -45,12 +52,16 @@ function Layout() {
       <aside className="sidebar">
         <div className="brand">跨西行 ERP</div>
         <nav>
-          <NavLink to="/" end className={navClass}>
-            概览
-          </NavLink>
-          <NavLink to="/platforms" className={navClass}>
-            平台管理
-          </NavLink>
+          {isAdmin && (
+            <>
+              <NavLink to="/" end className={navClass}>
+                概览
+              </NavLink>
+              <NavLink to="/platforms" className={navClass}>
+                平台管理
+              </NavLink>
+            </>
+          )}
           <NavLink to="/shops" className={navClass}>
             店铺授权
           </NavLink>
@@ -60,20 +71,20 @@ function Layout() {
           <NavLink to="/orders" className={navClass}>
             订单列表
           </NavLink>
-          <NavLink to="/sync-jobs" className={navClass}>
-            同步任务
-          </NavLink>
-          <NavLink to="/api-logs" className={navClass}>
-            API 日志
-          </NavLink>
-          <NavLink to="/webhooks" className={navClass}>
-            Webhook 事件
-          </NavLink>
-          <NavLink to="/tenant" className={navClass}>
-            租户设置
-          </NavLink>
-          {user?.is_platform_admin && (
+          {isAdmin && (
             <>
+              <NavLink to="/sync-jobs" className={navClass}>
+                同步任务
+              </NavLink>
+              <NavLink to="/api-logs" className={navClass}>
+                API 日志
+              </NavLink>
+              <NavLink to="/webhooks" className={navClass}>
+                Webhook 事件
+              </NavLink>
+              <NavLink to="/tenant" className={navClass}>
+                租户设置
+              </NavLink>
               <div className="nav-group">平台管理</div>
               <NavLink to="/admin" end className={navClass}>
                 平台总览
@@ -131,16 +142,18 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route element={<RequireAuth />}>
         <Route element={<Layout />}>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/platforms" element={<Platforms />} />
+          <Route path="/" element={<Home />} />
           <Route path="/shops" element={<Shops />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/orders" element={<Orders />} />
-          <Route path="/sync-jobs" element={<SyncJobs />} />
-          <Route path="/api-logs" element={<ApiLogs />} />
-          <Route path="/webhooks" element={<WebhookEvents />} />
-          <Route path="/tenant" element={<TenantPage />} />
+          <Route element={<RequireAdmin />}>
+            <Route path="/platforms" element={<Platforms />} />
+            <Route path="/sync-jobs" element={<SyncJobs />} />
+            <Route path="/api-logs" element={<ApiLogs />} />
+            <Route path="/webhooks" element={<WebhookEvents />} />
+            <Route path="/tenant" element={<TenantPage />} />
+          </Route>
           <Route element={<RequireAdmin />}>
             <Route path="/admin" element={<AdminOverview />} />
             <Route path="/admin/tenants" element={<AdminTenants />} />
