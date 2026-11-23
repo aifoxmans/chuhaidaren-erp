@@ -79,17 +79,48 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                 continue;
             }
             let title = p.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            // The search payload carries no usable images / sales attributes
+            // for this shop (verified in production: main_image_url stored
+            // empty). Enrich from the product detail endpoint, best-effort.
+            let full: Value = match tiktok::get_product_detail(&state.http, &app, &token, &cipher, &pid, Some(&log)).await {
+                Ok(d) => {
+                    let obj = d.get("product").cloned().unwrap_or(d);
+                    if obj.get("id").and_then(|v| v.as_str()) == Some(pid.as_str()) { obj } else { p.clone() }
+                }
+                Err(e) => {
+                    tracing::warn!("product detail {pid} failed: {e:#}");
+                    p.clone()
+                }
+            };
+            fn img_url(im: &Value) -> String {
+                if let Some(u) = im.as_str() {
+                    return u.to_string();
+                }
+                for key in ["urls", "thumb_urls", "url_list"] {
+                    if let Some(u) = im.get(key).and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                        return u.to_string();
+                    }
+                }
+                im.get("url").and_then(|v| v.as_str()).unwrap_or_default().to_string()
+            }
             let mut images: Vec<String> = Vec::new();
-            if let Some(imgs) = p.get("main_images").and_then(|v| v.as_array()) {
-                for im in imgs {
-                    if let Some(urls) = im.get("urls").and_then(|v| v.as_array()) {
-                        if let Some(u) = urls.first().and_then(|v| v.as_str()) {
-                            images.push(u.to_string());
+            for key in ["main_images", "images"] {
+                if let Some(imgs) = full.get(key).and_then(|v| v.as_array()) {
+                    for im in imgs {
+                        let u = img_url(im);
+                        if !u.is_empty() {
+                            images.push(u);
                         }
                     }
                 }
+                if !images.is_empty() {
+                    break;
+                }
             }
-            let skus = p.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let mut skus = full.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            if skus.is_empty() {
+                skus = p.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            }
             let mut stock: i64 = 0;
             let mut prices: Vec<f64> = Vec::new();
             for sk in &skus {
@@ -144,7 +175,7 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
             .bind(stock)
             .bind(images.first().cloned().unwrap_or_default())
             .bind(json!(images))
-            .bind(p)
+            .bind(&full)
             .bind(raw_promo)
             .fetch_one(&state.pool)
             .await?;
@@ -167,15 +198,31 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                             "attrVal": at.get("value_name").and_then(|v| v.as_str()).unwrap_or_default(),
                         }));
                         if sku_img.is_empty() {
-                            if let Some(u) = at.get("sku_img")
-                                .and_then(|v| v.get("urls"))
-                                .and_then(|v| v.as_array())
-                                .and_then(|a| a.first())
-                                .and_then(|v| v.as_str())
-                            {
-                                sku_img = u.to_string();
+                            if let Some(si) = at.get("sku_img") {
+                                sku_img = si
+                                    .get("urls")
+                                    .and_then(|v| v.as_array())
+                                    .and_then(|a| a.first())
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| si.get("url").and_then(|v| v.as_str()))
+                                    .or_else(|| si.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
                             }
                         }
+                    }
+                }
+                if sku_img.is_empty() {
+                    if let Some(si) = sk.get("image").or_else(|| sk.get("sku_image")) {
+                        sku_img = si
+                            .get("urls")
+                            .and_then(|v| v.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|v| v.as_str())
+                            .or_else(|| si.get("url").and_then(|v| v.as_str()))
+                            .or_else(|| si.as_str())
+                            .unwrap_or_default()
+                            .to_string();
                     }
                 }
                 sqlx::query(

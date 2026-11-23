@@ -46,6 +46,7 @@ struct ProductRow {
     category_name: Option<String>,
     variants: Value,
     shop_name: String,
+    raw_payload: Option<Value>,
 }
 
 async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<Value> {
@@ -53,7 +54,8 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
         "SELECT id, shop_id, source, status, title, description, desc_html, currency,
                 price_min::float8 AS price_min, price_max::float8 AS price_max, stock_total,
                 main_image_url, images, video_url, category_id, category_code, category_name, variants,
-                COALESCE((SELECT shop_name FROM shops WHERE id = products.shop_id),'') AS shop_name
+                COALESCE((SELECT shop_name FROM shops WHERE id = products.shop_id),'') AS shop_name,
+                raw_payload
          FROM products WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
@@ -72,6 +74,7 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
         "description": r.description, "desc_html": r.desc_html, "currency": r.currency, "price_min": r.price_min, "price_max": r.price_max,
         "stock_total": r.stock_total, "main_image_url": r.main_image_url, "images": r.images, "video_url": r.video_url,
         "category_id": r.category_id, "category_code": r.category_code, "category_name": r.category_name, "variants": r.variants, "shop_name": r.shop_name,
+        "raw_payload": r.raw_payload,
         "skus": skus.iter().map(|k| json!({
             "id": k.0, "sku_code": k.1, "attr_vals": k.2, "image_url": k.3,
             "price_cost": k.4, "price_buy": k.5, "price_sale": k.6, "stock": k.7

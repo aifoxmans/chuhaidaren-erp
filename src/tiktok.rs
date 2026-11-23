@@ -521,3 +521,26 @@ pub async fn get_shipping_document(
     )
     .await
 }
+
+/// Get one product's full detail. The search/list payload omits images and
+/// sales attributes for this shop, so sync enriches from here.
+pub async fn get_product_detail(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    shop_cipher: &str,
+    product_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "GET",
+        &format!("/product/202309/products/{product_id}"),
+        &[("shop_cipher".to_string(), shop_cipher.to_string())],
+        None,
+        log,
+    )
+    .await
+}
