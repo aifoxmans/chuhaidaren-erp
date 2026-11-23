@@ -63,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/products/:id/publish", post(routes::catalog::publish_product))
         .route("/orders", get(routes::catalog::list_orders))
         .route("/orders/:id", get(routes::catalog::get_order))
+        .route("/orders/:id/recipient/refresh", post(routes::catalog::refresh_order_recipient))
         .route("/sync-jobs", get(routes::list_sync_jobs))
         .route("/api-logs", get(routes::list_api_logs))
         .route("/webhook-events", get(routes::list_webhook_events))

@@ -450,3 +450,74 @@ pub async fn get_activity(
     )
     .await
 }
+
+/// Get order detail (packages + recipient as the platform exposes them).
+pub async fn get_order_detail(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    shop_cipher: &str,
+    order_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "GET",
+        &format!("/order/202309/orders/{order_id}"),
+        &[("shop_cipher".to_string(), shop_cipher.to_string())],
+        None,
+        log,
+    )
+    .await
+}
+
+/// Get a fulfillment package (carries the recipient block used for shipping).
+pub async fn get_package(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    shop_cipher: &str,
+    package_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "GET",
+        &format!("/fulfillment/202309/packages/{package_id}"),
+        &[("shop_cipher".to_string(), shop_cipher.to_string())],
+        None,
+        log,
+    )
+    .await
+}
+
+/// Get the shipping label document for a package (PDF URL; the printed label
+/// carries the full recipient name/address/phone).
+pub async fn get_shipping_document(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    shop_cipher: &str,
+    package_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "GET",
+        &format!("/fulfillment/202309/packages/{package_id}/shipping_documents"),
+        &[
+            ("shop_cipher".to_string(), shop_cipher.to_string()),
+            ("document_type".to_string(), "SHIPPING_LABEL".to_string()),
+            ("document_size".to_string(), "A6".to_string()),
+        ],
+        None,
+        log,
+    )
+    .await
+}

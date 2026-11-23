@@ -132,8 +132,18 @@ export interface OrderRecipient {
   [key: string]: unknown;
 }
 
+export interface RecipientInfo {
+  recipient: OrderRecipient | null;
+  label_url: string;
+  package_id: string;
+  sources: string[];
+  still_masked: boolean;
+  fetched_at: string;
+}
+
 export interface OrderDetail extends OrderListItem {
   recipient?: OrderRecipient | null;
+  recipient_info?: RecipientInfo | null;
   items: OrderItem[];
 }
 
@@ -550,6 +560,8 @@ export const api = {
     page_size?: number;
   }) => request<OfficialOrdersResult>(`/api/orders${qs(params)}`),
   order: (id: string) => request<OrderDetail>(`/api/orders/${id}`),
+  refreshRecipient: (id: string) =>
+    request<RecipientInfo>(`/api/orders/${id}/recipient/refresh`, { method: 'POST' }),
 
   syncJobs: () => request<PageResult<SyncJob> | SyncJob[]>('/api/sync-jobs'),
 

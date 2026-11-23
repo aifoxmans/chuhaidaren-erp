@@ -1,0 +1,2 @@
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS recipient_info JSONB;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS recipient_fetched_at TIMESTAMPTZ;

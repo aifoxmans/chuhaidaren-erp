@@ -547,9 +547,9 @@ pub async fn get_order(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let row: Option<(Uuid, Uuid, String, String, String, Option<f64>, Option<f64>, String, Option<chrono::DateTime<chrono::Utc>>, Option<Value>)> =
+    let row: Option<(Uuid, Uuid, String, String, String, Option<f64>, Option<f64>, String, Option<chrono::DateTime<chrono::Utc>>, Option<Value>, Option<Value>)> =
         sqlx::query_as(
-            "SELECT id, shop_id, tiktok_order_id, status, currency, total_amount::float8, payment_amount::float8, buyer_name, platform_create_time, raw_payload
+            "SELECT id, shop_id, tiktok_order_id, status, currency, total_amount::float8, payment_amount::float8, buyer_name, platform_create_time, raw_payload, recipient_info
              FROM orders WHERE id = $1 AND tenant_id = $2",
         )
         .bind(id)
@@ -567,12 +567,188 @@ pub async fn get_order(
         "id": r.0, "shop_id": r.1, "tiktok_order_id": r.2, "status": r.3, "currency": r.4,
         "total_amount": r.5, "payment_amount": r.6, "buyer_name": r.7, "platform_create_time": r.8,
         "recipient": r.9.as_ref().and_then(|raw| raw.get("recipient_address").cloned()).unwrap_or(Value::Null),
+        "recipient_info": r.10.clone().unwrap_or(Value::Null),
         "raw_payload": r.9,
         "items": items.iter().map(|it| json!({
             "product_name": it.0, "seller_sku": it.1, "tiktok_product_id": it.2,
             "image_url": it.3, "quantity": it.4, "price": it.5
         })).collect::<Vec<_>>()
     })))
+}
+
+
+// ---------- recipient completion via fulfillment APIs ----------
+
+/// Find recipient-like objects (name + phone/address) anywhere in a payload,
+/// scoring by how little masking they contain.
+fn find_recipients(v: &Value, out: &mut Vec<(usize, Value)>) {
+    match v {
+        Value::Object(map) => {
+            let name = map.get("name").and_then(|x| x.as_str()).unwrap_or_default();
+            let phone = map.get("phone_number").and_then(|x| x.as_str()).unwrap_or_default();
+            let has_addr = map.contains_key("address_detail")
+                || map.contains_key("address_line1")
+                || map.contains_key("full_address");
+            if !name.is_empty() && (!phone.is_empty() || has_addr) {
+                let masked = name.matches('*').count() + phone.matches('*').count();
+                out.push((masked, Value::Object(map.clone())));
+            }
+            for val in map.values() {
+                find_recipients(val, out);
+            }
+        }
+        Value::Array(arr) => {
+            for val in arr {
+                find_recipients(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn first_package_id(v: &Value) -> String {
+    if let Some(pkgs) = v.get("packages").and_then(|x| x.as_array()) {
+        for p in pkgs {
+            let id = p.get("id").and_then(|x| x.as_str()).unwrap_or_default();
+            if !id.is_empty() {
+                return id.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn find_doc_url(v: &Value) -> String {
+    match v {
+        Value::Object(map) => {
+            for key in ["doc_url", "document_url", "url", "file_url"] {
+                if let Some(u) = map.get(key).and_then(|x| x.as_str()) {
+                    if u.starts_with("http") {
+                        return u.to_string();
+                    }
+                }
+            }
+            for val in map.values() {
+                let u = find_doc_url(val);
+                if !u.is_empty() {
+                    return u;
+                }
+            }
+            String::new()
+        }
+        Value::Array(arr) => {
+            for val in arr {
+                let u = find_doc_url(val);
+                if !u.is_empty() {
+                    return u;
+                }
+            }
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+/// Pull the fullest recipient block the platform exposes for this order:
+/// order detail -> fulfillment package -> shipping label document. The plain
+/// order APIs only return masked recipient data; the fulfillment side is
+/// where the platform releases what shipping needs.
+pub async fn refresh_order_recipient(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let row: Option<(Uuid, String, Option<Value>)> = sqlx::query_as(
+        "SELECT shop_id, tiktok_order_id, raw_payload FROM orders WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(user.tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (shop_id, order_id, raw) = row.ok_or_else(|| ApiError::not_found("order not found"))?;
+    let raw = raw.unwrap_or(Value::Null);
+
+    let app_row: Option<(Option<Uuid>,)> = sqlx::query_as("SELECT platform_app_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let app_id = app_row.and_then(|r| r.0).ok_or_else(|| ApiError::bad("shop has no platform app"))?;
+    let app = super::shops::load_app(&state, app_id).await?;
+    let (token, cipher) = super::shops::shop_token(&state, shop_id).await?;
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(user.tenant_id),
+        shop_id: Some(shop_id),
+        platform_app_id: Some(app_id),
+        trigger: "manual",
+    };
+
+    let mut candidates: Vec<(usize, Value)> = Vec::new();
+    let mut sources: Vec<&str> = Vec::new();
+
+    // 1) order detail (may carry fuller recipient + the package id)
+    let mut package_id = first_package_id(&raw);
+    match tiktok::get_order_detail(&state.http, &app, &token, &cipher, &order_id, Some(&log)).await {
+        Ok(detail) => {
+            let order_obj = detail
+                .get("orders")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .cloned()
+                .unwrap_or(detail);
+            if package_id.is_empty() {
+                package_id = first_package_id(&order_obj);
+            }
+            let before = candidates.len();
+            find_recipients(&order_obj, &mut candidates);
+            if candidates.len() > before {
+                sources.push("order_detail");
+            }
+        }
+        Err(e) => tracing::warn!("order detail for recipient failed: {e:#}"),
+    }
+
+    // 2) fulfillment package + 3) shipping label document
+    let mut label_url = String::new();
+    if !package_id.is_empty() {
+        match tiktok::get_package(&state.http, &app, &token, &cipher, &package_id, Some(&log)).await {
+            Ok(pkg) => {
+                let before = candidates.len();
+                find_recipients(&pkg, &mut candidates);
+                if candidates.len() > before {
+                    sources.push("fulfillment_package");
+                }
+            }
+            Err(e) => tracing::warn!("package detail for recipient failed: {e:#}"),
+        }
+        match tiktok::get_shipping_document(&state.http, &app, &token, &cipher, &package_id, Some(&log)).await {
+            Ok(doc) => {
+                label_url = find_doc_url(&doc);
+                if !label_url.is_empty() {
+                    sources.push("shipping_label");
+                }
+            }
+            Err(e) => tracing::warn!("shipping document failed: {e:#}"),
+        }
+    }
+
+    candidates.sort_by_key(|(masked, _)| *masked);
+    let best = candidates.first().map(|(_, v)| v.clone()).unwrap_or(Value::Null);
+    let still_masked = candidates.first().map(|(m, _)| *m > 0).unwrap_or(true);
+    let info = json!({
+        "recipient": best,
+        "label_url": label_url,
+        "package_id": package_id,
+        "sources": sources,
+        "still_masked": still_masked,
+        "fetched_at": chrono::Utc::now(),
+    });
+    sqlx::query("UPDATE orders SET recipient_info = $1, recipient_fetched_at = now() WHERE id = $2")
+        .bind(&info)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    Ok(ok(info))
 }
 
 // ---------- plugin ingestion ----------

@@ -45,6 +45,7 @@ export default function Orders() {
   const [detail, setDetail] = useState<OrderDetailType | null>(null);
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
+  const [recipientBusy, setRecipientBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -79,12 +80,28 @@ export default function Orders() {
       .catch(() => setShops([]));
   }, []);
 
+  async function refreshRecipient(id: string) {
+    setRecipientBusy(true);
+    try {
+      const info = await api.refreshRecipient(id);
+      setDetail((d) => (d && d.id === id ? { ...d, recipient_info: info } : d));
+    } catch {
+      /* best-effort: the masked block stays visible */
+    } finally {
+      setRecipientBusy(false);
+    }
+  }
+
   async function openDetail(id: string) {
     setDetail(null);
     setDetailError('');
     setDetailLoading(true);
     try {
-      setDetail(await api.order(id));
+      const d = await api.order(id);
+      setDetail(d);
+      if (!d.recipient_info) {
+        void refreshRecipient(id);
+      }
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : '加载订单详情失败');
     } finally {
@@ -271,6 +288,50 @@ export default function Orders() {
                   </dd>
                   <dt>买家</dt>
                   <dd>{detail.buyer_name ?? '-'}</dd>
+                  {detail.recipient_info && detail.recipient_info.recipient ? (
+                    <>
+                      <dt>收件信息（履约侧）</dt>
+                      <dd>
+                        {detail.recipient_info.recipient.name ?? '-'}
+                        {detail.recipient_info.recipient.phone_number
+                          ? ` · ${detail.recipient_info.recipient.phone_number}`
+                          : ''}
+                        <div className="sub-text">
+                          {[
+                            detail.recipient_info.recipient.address_detail ||
+                              detail.recipient_info.recipient.address_line1,
+                            detail.recipient_info.recipient.address_line2,
+                            detail.recipient_info.recipient.city,
+                            detail.recipient_info.recipient.state,
+                            detail.recipient_info.recipient.zipcode,
+                          ]
+                            .filter(Boolean)
+                            .join(', ') || '-'}
+                        </div>
+                        <div className="sub-text">
+                          {detail.recipient_info.still_masked
+                            ? '平台在履约侧仍返回脱敏值（多为 TikTok 物流订单）'
+                            : '已获取完整收件信息'}
+                          {' · '}
+                          <button
+                            className="link-btn"
+                            disabled={recipientBusy}
+                            onClick={() => void refreshRecipient(detail.id)}
+                          >
+                            {recipientBusy ? '拉取中…' : '重新拉取'}
+                          </button>
+                          {detail.recipient_info.label_url ? (
+                            <>
+                              {' · '}
+                              <a href={detail.recipient_info.label_url} target="_blank" rel="noreferrer">
+                                查看面单
+                              </a>
+                            </>
+                          ) : null}
+                        </div>
+                      </dd>
+                    </>
+                  ) : null}
                   {detail.recipient ? (
                     <>
                       <dt>收件人（平台脱敏）</dt>
