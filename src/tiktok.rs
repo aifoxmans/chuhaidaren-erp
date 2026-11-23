@@ -407,3 +407,46 @@ mod tests {
         assert_eq!(s, "b596b73e0cc6de07ac26f036364178ab16b0a907af13d43f0a0cd2345f582dc8");
     }
 }
+
+/// Search promotion activities (discounts / flash sales) for a shop.
+pub async fn search_activities(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    shop_cipher: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "POST",
+        "/promotion/202309/activities/search",
+        &[("shop_cipher".to_string(), shop_cipher.to_string())],
+        Some(json!({ "page_size": 50 })),
+        log,
+    )
+    .await
+}
+
+/// Get one activity's detail (includes its product discount rules).
+pub async fn get_activity(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    shop_cipher: &str,
+    activity_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "GET",
+        &format!("/promotion/202309/activities/{activity_id}"),
+        &[("shop_cipher".to_string(), shop_cipher.to_string())],
+        None,
+        log,
+    )
+    .await
+}

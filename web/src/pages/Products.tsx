@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, attrValsText, currencySymbol, formatDateTime, formatPrice, formatTime } from '../api';
+import { api, attrValsText, currencySymbol, formatDateTime, formatPrice, formatTime, imgSrc } from '../api';
 import type {
   ProductListItem,
   ProductStatus,
@@ -12,7 +12,7 @@ import type {
 } from '../api';
 import { ErrorBox, Loading, Pagination, StatusBadge } from '../components';
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 100;
 
 export default function Products() {
   const [searchParams] = useSearchParams();
@@ -116,7 +116,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
   const [items, setItems] = useState<SiteProductItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [tab, setTab] = useState<ProductTab>('all');
+  const [tab, setTab] = useState<ProductTab>('live');
   const [tabCounts, setTabCounts] = useState<ProductTabCounts>(EMPTY_TAB_COUNTS);
   const [q, setQ] = useState('');
   const [shopId, setShopId] = useState('');
@@ -223,14 +223,13 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                 <th>状态</th>
                 <th>库存</th>
                 <th>价格</th>
-                <th>商品成长状态</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={6}>
                     <div className="empty">暂无商品</div>
                   </td>
                 </tr>
@@ -247,12 +246,12 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                       <td>
                         <div className="cell-flex">
                           {p.main_image_url ? (
-                            <img className="thumb" src={p.main_image_url} alt="" />
+                            <img className="thumb" src={imgSrc(p.main_image_url)} alt="" />
                           ) : (
                             <div className="thumb" />
                           )}
-                          <div>
-                            <div className="clamp2">{p.title}</div>
+                          <div className="title-cell">
+                            <div className="truncate-line" title={p.title}>{p.title}</div>
                             <div className="sub-text">ID:{p.tiktok_product_id ?? '--'}</div>
                           </div>
                         </div>
@@ -265,7 +264,6 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                             ? `${currencySymbol(p.currency)}${p.sales_amount.toFixed(2)}`
                             : '--'}
                         </div>
-                        <div className="sub-text">浏览次数：--</div>
                       </td>
                       <td>
                         <div>
@@ -284,7 +282,6 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                           </div>
                         ) : null}
                       </td>
-                      <td className="muted">--</td>
                       <td>
                         <button
                           className="btn small"
@@ -296,7 +293,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                     </tr>
                     {p.sku_count > 0 && (
                       <tr className="sku-toggle-row">
-                        <td colSpan={7}>
+                        <td colSpan={6}>
                           <div className="sku-toggle-bar">
                             <span className="muted">{p.sku_count} 个库存单位</span>
                             <button
@@ -311,7 +308,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                     )}
                     {p.sku_count > 0 && isExpanded && (
                       <tr className="sku-sub-row">
-                        <td colSpan={7}>
+                        <td colSpan={6}>
                           <table className="tbl sub">
                             <thead>
                               <tr>
@@ -326,7 +323,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                                 <tr key={sku.tiktok_sku_id ?? sku.sku_code ?? i}>
                                   <td>
                                     {sku.image_url ? (
-                                      <img className="thumb small" src={sku.image_url} alt="" />
+                                      <img className="thumb small" src={imgSrc(sku.image_url)} alt="" />
                                     ) : (
                                       <div className="thumb small" />
                                     )}
@@ -486,7 +483,7 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
                   <td>
                     <div className="cell-flex">
                       {p.main_image_url ? (
-                        <img className="thumb" src={p.main_image_url} alt="" />
+                        <img className="thumb" src={imgSrc(p.main_image_url)} alt="" />
                       ) : (
                         <div className="thumb" />
                       )}

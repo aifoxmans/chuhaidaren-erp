@@ -272,3 +272,54 @@ pub async fn list_webhook_events(
     .await?;
     Ok(ok(json!({"items": rows.iter().map(|r| admin::webhook_json(r, false)).collect::<Vec<_>>()})))
 }
+
+// ---------- image proxy ----------
+
+#[derive(Deserialize)]
+pub struct ImgProxyQuery {
+    pub u: String,
+}
+
+/// TikTok's image CDN rejects hotlinking from other domains (ERP pages showed
+/// broken thumbnails), so product/order images are fetched server-side with a
+/// seller-center referer and streamed back. Host-allowlisted to TikTok CDNs.
+pub async fn img_proxy(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ImgProxyQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let url = reqwest::Url::parse(&q.u).map_err(|_| ApiError::bad("bad image url"))?;
+    let host = url.host_str().unwrap_or_default().to_string();
+    let allowed = ["ibyteimg.com", "byteimg.com", "tiktokcdn.com", "tiktokcdn-us.com", "snssdk.com", "muscdn.com"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+    if url.scheme() != "https" || !allowed {
+        return Err(ApiError::bad("image host not allowed"));
+    }
+    let resp = state
+        .http
+        .get(url.clone())
+        .header("referer", "https://seller.tiktokshop.com/")
+        .header("user-agent", "Mozilla/5.0")
+        .send()
+        .await
+        .map_err(|e| ApiError::internal(format!("image fetch failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::bad(format!("image upstream {}", resp.status())));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp.bytes().await.map_err(|e| ApiError::internal(format!("image read failed: {e}")))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, content_type),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}

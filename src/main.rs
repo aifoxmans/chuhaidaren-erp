@@ -83,6 +83,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(|| async { "ok" }))
         .route("/auth/tiktok/callback", get(routes::shops::tiktok_callback))
         .route("/webhooks/tiktok", post(routes::webhooks::tiktok_webhook))
+        .route("/img-proxy", get(routes::img_proxy))
         .nest("/api", api)
         .fallback_service(
             ServeDir::new(&config.web_dist)

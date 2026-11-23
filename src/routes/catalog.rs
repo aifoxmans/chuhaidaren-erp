@@ -112,14 +112,14 @@ pub async fn list_products(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     let page = q.page.unwrap_or(1).max(1);
-    let size = q.page_size.unwrap_or(20).clamp(1, 100);
+    let size = q.page_size.unwrap_or(100).clamp(1, 100);
     let offset = (page - 1) * size;
     let like = format!("%{}%", q.q.clone().unwrap_or_default());
 
     // Official-style tab mode: TikTok-synced site products by raw lifecycle status.
     if let Some(tab) = q.tab.clone() {
         let statuses = tab_statuses(&tab);
-        let rows: Vec<(Uuid, String, String, String, Option<String>, Option<String>, Option<f64>, Option<f64>, i64, String, chrono::DateTime<chrono::Utc>, Option<Value>, i64, i64, Option<f64>)> =
+        let rows: Vec<(Uuid, String, String, String, Option<String>, Option<String>, Option<f64>, Option<f64>, i64, String, chrono::DateTime<chrono::Utc>, Option<Value>, i64, i64, Option<f64>, Option<f64>)> =
             sqlx::query_as(
                 "SELECT p.id, p.title, p.main_image_url, p.currency, p.tiktok_product_id,
                         p.raw_payload->>'status', p.price_min::float8, p.price_max::float8, p.stock_total,
@@ -127,7 +127,7 @@ pub async fn list_products(
                         p.updated_at, p.raw_payload,
                         (SELECT COUNT(*) FROM product_skus WHERE product_id = p.id),
                         COALESCE((SELECT SUM(oi.quantity)::bigint FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id)), 0),
-                        (SELECT SUM(oi.price::float8 * oi.quantity) FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id))
+                        (SELECT SUM(oi.price::float8 * oi.quantity) FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id)), p.promo_price::float8
                  FROM products p
                  WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
                    AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
@@ -199,12 +199,13 @@ pub async fn list_products(
         let items: Vec<Value> = rows
             .iter()
             .map(|r| {
-                // promotional price: min sku sale_price in the raw payload when below list price
-                let promo = r.11.as_ref().and_then(|raw| {
+                // promotional price: synced activity price wins; otherwise
+                // min sku sale_price in the raw payload when below list price
+                let promo = r.15.or_else(|| r.11.as_ref().and_then(|raw| {
                     raw.get("skus")?.as_array()?.iter().filter_map(|sk| {
                         sk.get("price")?.get("sale_price")?.as_str()?.parse::<f64>().ok()
                     }).fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a: f64| a.min(v))))
-                }).filter(|p| r.6.map_or(false, |min| *p < min));
+                })).filter(|p| r.6.map_or(false, |min| *p < min));
                 json!({
                     "id": r.0, "title": r.1, "main_image_url": r.2, "currency": r.3,
                     "tiktok_product_id": r.4, "tiktok_status": r.5,
@@ -462,7 +463,7 @@ pub async fn list_orders(
     Query(q): Query<OrderQuery>,
 ) -> ApiResult<Json<Value>> {
     let page = q.page.unwrap_or(1).max(1);
-    let size = q.page_size.unwrap_or(20).clamp(1, 100);
+    let size = q.page_size.unwrap_or(100).clamp(1, 100);
     let offset = (page - 1) * size;
     let like = format!("%{}%", q.q.clone().unwrap_or_default());
     let tab_statuses: Option<Vec<&str>> = q.tab.as_deref().and_then(order_tab_statuses);
@@ -525,7 +526,14 @@ pub async fn list_orders(
         "items": rows.iter().map(|r| json!({
             "id": r.0, "tiktok_order_id": r.1, "status": r.2, "status_label": order_status_label(&r.2),
             "tab": order_tab(&r.2),
-            "currency": r.3, "total_amount": r.4, "buyer_name": r.5, "buyer_uid": r.6,
+            "currency": r.3, "total_amount": r.4,
+            "buyer_name": r.9.as_ref().and_then(|raw| {
+                ["buyer_nickname", "buyer_username", "user_name", "buyer_name"].iter()
+                    .filter_map(|k| raw.get(*k).and_then(|v| v.as_str()))
+                    .find(|v| !v.is_empty())
+                    .map(|v| v.to_string())
+            }).unwrap_or_else(|| r.5.clone()),
+            "buyer_uid": r.6,
             "platform_create_time": r.7, "fulfillment_type": r.8,
             "item_count": r.10, "total_qty": r.11,
             "first_item": {"product_name": r.12, "image_url": r.13},
@@ -558,6 +566,7 @@ pub async fn get_order(
     Ok(ok(json!({
         "id": r.0, "shop_id": r.1, "tiktok_order_id": r.2, "status": r.3, "currency": r.4,
         "total_amount": r.5, "payment_amount": r.6, "buyer_name": r.7, "platform_create_time": r.8,
+        "recipient": r.9.as_ref().and_then(|raw| raw.get("recipient_address").cloned()).unwrap_or(Value::Null),
         "raw_payload": r.9,
         "items": items.iter().map(|it| json!({
             "product_name": it.0, "seller_sku": it.1, "tiktok_product_id": it.2,

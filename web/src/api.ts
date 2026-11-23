@@ -118,7 +118,22 @@ export interface OrderItem {
   image_url: string | null;
 }
 
+export interface OrderRecipient {
+  name?: string;
+  phone_number?: string;
+  address_detail?: string;
+  address_line1?: string;
+  address_line2?: string;
+  city?: string;
+  state?: string;
+  district?: string;
+  zipcode?: string;
+  region_code?: string;
+  [key: string]: unknown;
+}
+
 export interface OrderDetail extends OrderListItem {
+  recipient?: OrderRecipient | null;
   items: OrderItem[];
 }
 
@@ -638,4 +653,20 @@ export function attrValsText(value: unknown): string {
       .join('，');
   }
   return String(value);
+}
+
+/** TikTok's image CDN blocks hotlinking from other domains; route those
+ *  images through the ERP's own /img-proxy. Other URLs pass through. */
+export function imgSrc(u: string | null | undefined): string {
+  if (!u) return '';
+  try {
+    const url = new URL(u);
+    const cdn = /(^|\.)(ibyteimg\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|snssdk\.com|muscdn\.com)$/;
+    if (url.protocol === 'https:' && cdn.test(url.hostname)) {
+      return `/img-proxy?u=${encodeURIComponent(u)}`;
+    }
+  } catch {
+    /* not an absolute URL: pass through */
+  }
+  return u;
 }

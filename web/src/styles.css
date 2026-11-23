@@ -172,3 +172,7 @@ table.tbl.sub th { background: #f3f4f6; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
   max-width: 560px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all;
 }
+
+/* product title: single line, same width as the ID line under it */
+.title-cell { width: 230px; min-width: 0; }
+.title-cell .truncate-line { max-width: 230px; }

@@ -104,6 +104,18 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                     }
                 }
             }
+            let mut raw_promo: Option<f64> = None;
+            for sk in &skus {
+                if let Some(pr) = sk.get("price") {
+                    let sale = pr.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+                    let list = pr.get("tax_exclusive_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+                    if let (Some(sale), Some(list)) = (sale, list) {
+                        if sale < list {
+                            raw_promo = Some(raw_promo.map_or(sale, |a: f64| a.min(sale)));
+                        }
+                    }
+                }
+            }
             let currency = skus
                 .first()
                 .and_then(|sk| sk.get("price"))
@@ -113,12 +125,13 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                 .to_string();
             let id: Uuid = sqlx::query_scalar(
                 "INSERT INTO products (tenant_id, shop_id, source, status, tiktok_product_id, title, currency,
-                                       price_min, price_max, stock_total, main_image_url, images, raw_payload)
-                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                                       price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price)
+                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
                  ON CONFLICT (shop_id, tiktok_product_id) WHERE tiktok_product_id IS NOT NULL
                  DO UPDATE SET title = EXCLUDED.title, price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max,
                                stock_total = EXCLUDED.stock_total, main_image_url = EXCLUDED.main_image_url,
-                               images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload, updated_at = now()
+                               images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload,
+                               promo_price = COALESCE(EXCLUDED.promo_price, products.promo_price), updated_at = now()
                  RETURNING id",
             )
             .bind(tenant_id)
@@ -132,6 +145,7 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
             .bind(images.first().cloned().unwrap_or_default())
             .bind(json!(images))
             .bind(p)
+            .bind(raw_promo)
             .fetch_one(&state.pool)
             .await?;
             sqlx::query("DELETE FROM product_skus WHERE product_id = $1").bind(id).execute(&state.pool).await?;
@@ -186,7 +200,130 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
             break;
         }
     }
+    sync_promo_prices(state, shop_id, trigger).await;
     Ok((fetched, upserted))
+}
+
+/// Best-effort: pull ongoing promotion activities and store each product's
+/// lowest activity price into products.promo_price. Seller Center's promo
+/// price comes from these activities, not from the product payload. Failures
+/// are logged and never fail the product sync itself.
+async fn sync_promo_prices(state: &AppState, shop_id: Uuid, trigger: &str) {
+    let (app, token, cipher, tenant_id, app_id) = match shop_ctx(state, shop_id).await {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let log = log_ctx(state, tenant_id, shop_id, app_id, trigger);
+    let data = match tiktok::search_activities(&state.http, &app, &token, &cipher, Some(&log)).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("promo activities search failed: {e:#}");
+            return;
+        }
+    };
+    let activities = data.get("activities").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let price_rows: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT tiktok_product_id, price_min::float8 FROM products
+         WHERE shop_id = $1 AND source = 'tiktok_sync' AND tiktok_product_id IS NOT NULL AND price_min IS NOT NULL",
+    )
+    .bind(shop_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let list_price: std::collections::HashMap<String, f64> = price_rows.into_iter().collect();
+    if list_price.is_empty() {
+        return;
+    }
+    fn num(v: &Value) -> Option<f64> {
+        v.as_f64().or_else(|| v.as_str().and_then(|x| x.parse::<f64>().ok()))
+    }
+    fn walk(
+        v: &Value,
+        product: &mut Option<String>,
+        list_price: &std::collections::HashMap<String, f64>,
+        out: &mut Vec<(String, f64)>,
+    ) {
+        match v {
+            Value::Object(map) => {
+                let mut cur = product.clone();
+                if let Some(id) = map.get("id").and_then(|x| x.as_str()) {
+                    if list_price.contains_key(id) {
+                        cur = Some(id.to_string());
+                    }
+                }
+                if let Some(pid) = &cur {
+                    let base = list_price[pid];
+                    for key in ["discount_price", "activity_price", "promotion_price", "promo_price"] {
+                        if let Some(p) = map.get(key).and_then(num) {
+                            if p > 0.0 && p < base {
+                                out.push((pid.clone(), p));
+                            }
+                        }
+                    }
+                    for key in ["discount_percent", "discount_rate", "discount_percentage"] {
+                        if let Some(p) = map.get(key).and_then(num) {
+                            let frac = if p > 1.0 { p / 100.0 } else { p };
+                            if frac > 0.0 && frac < 1.0 {
+                                out.push((pid.clone(), (base * (1.0 - frac) * 100.0).round() / 100.0));
+                            }
+                        }
+                    }
+                    if !map.contains_key("discount_percent") && !map.contains_key("discount_rate") {
+                        if let Some(a) = map.get("discount_amount").and_then(num) {
+                            if a > 0.0 && a < base {
+                                out.push((pid.clone(), base - a));
+                            }
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, &mut cur, list_price, out);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    walk(val, product, list_price, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut best: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for act in &activities {
+        let status = act.get("status").and_then(|v| v.as_str()).unwrap_or_default();
+        if !status.is_empty() && !["ONGOING", "ACTIVE", "IN_PROGRESS", "RUNNING"].contains(&status) {
+            continue;
+        }
+        let aid = act.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if aid.is_empty() {
+            continue;
+        }
+        match tiktok::get_activity(&state.http, &app, &token, &cipher, &aid, Some(&log)).await {
+            Ok(detail) => {
+                let mut found: Vec<(String, f64)> = Vec::new();
+                let mut start: Option<String> = None;
+                walk(&detail, &mut start, &list_price, &mut found);
+                for (pid, price) in found {
+                    let e = best.entry(pid).or_insert(f64::INFINITY);
+                    if price < *e {
+                        *e = price;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("promo activity {aid} detail failed: {e:#}"),
+        }
+    }
+    for (pid, price) in &best {
+        let _ = sqlx::query("UPDATE products SET promo_price = $1 WHERE shop_id = $2 AND tiktok_product_id = $3")
+            .bind(price)
+            .bind(shop_id)
+            .bind(pid)
+            .execute(&state.pool)
+            .await;
+    }
+    if !best.is_empty() {
+        tracing::info!("promo prices updated for {} products", best.len());
+    }
 }
 
 async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &str) -> Result<(i64, i64)> {
@@ -216,12 +353,18 @@ async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &st
             let payment = o.get("payment").cloned().unwrap_or(json!({}));
             let total = payment.get("total_amount").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
             let currency = payment.get("currency").and_then(|v| v.as_str()).unwrap_or("USD").to_string();
-            let buyer = o
-                .get("recipient_address")
-                .and_then(|v| v.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
+            let buyer = ["buyer_nickname", "buyer_username", "user_name", "buyer_name"]
+                .iter()
+                .filter_map(|k| o.get(*k).and_then(|v| v.as_str()))
+                .find(|v| !v.is_empty())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| {
+                    o.get("recipient_address")
+                        .and_then(|v| v.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                });
             let id: Uuid = sqlx::query_scalar(
                 "INSERT INTO orders (tenant_id, shop_id, tiktok_order_id, status, fulfillment_type, currency,
                                      total_amount, payment_amount, buyer_uid, buyer_name,

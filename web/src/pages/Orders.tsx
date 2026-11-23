@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, formatDateTime, formatMoney, formatTime } from '../api';
+import { api, formatDateTime, formatMoney, formatTime, imgSrc } from '../api';
 import type {
   OfficialOrderItem,
   OrderDetail as OrderDetailType,
@@ -9,7 +9,7 @@ import type {
 } from '../api';
 import { ErrorBox, Loading, Pagination, StatusBadge } from '../components';
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 100;
 
 const ORDER_TABS: { key: OrderTab; label: string }[] = [
   { key: 'all', label: '全部' },
@@ -33,7 +33,7 @@ export default function Orders() {
   const [items, setItems] = useState<OfficialOrderItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [tab, setTab] = useState<OrderTab>('all');
+  const [tab, setTab] = useState<OrderTab>('awaiting_shipment');
   const [counts, setCounts] = useState<OrderTabCounts>(EMPTY_COUNTS);
   const [pendingAwaiting, setPendingAwaiting] = useState(0);
   const [q, setQ] = useState('');
@@ -215,7 +215,7 @@ export default function Orders() {
                     <td>
                       <div className="cell-flex">
                         {o.first_item.image_url ? (
-                          <img className="thumb" src={o.first_item.image_url} alt="" />
+                          <img className="thumb" src={imgSrc(o.first_item.image_url)} alt="" />
                         ) : (
                           <div className="thumb" />
                         )}
@@ -271,6 +271,20 @@ export default function Orders() {
                   </dd>
                   <dt>买家</dt>
                   <dd>{detail.buyer_name ?? '-'}</dd>
+                  {detail.recipient ? (
+                    <>
+                      <dt>收件人（平台脱敏）</dt>
+                      <dd>
+                        {detail.recipient.name ?? '-'}
+                        {detail.recipient.phone_number ? ` · ${detail.recipient.phone_number}` : ''}
+                        <div className="sub-text">
+                          {[detail.recipient.address_detail || detail.recipient.address_line1, detail.recipient.city, detail.recipient.state, detail.recipient.zipcode]
+                            .filter(Boolean)
+                            .join(', ') || '-'}
+                        </div>
+                      </dd>
+                    </>
+                  ) : null}
                   <dt>下单时间</dt>
                   <dd>{formatTime(detail.platform_create_time)}</dd>
                   <dt>同步时间</dt>
@@ -291,7 +305,7 @@ export default function Orders() {
                         <td>
                           <div className="cell-flex">
                             {it.image_url ? (
-                              <img className="thumb" src={it.image_url} alt="" />
+                              <img className="thumb" src={imgSrc(it.image_url)} alt="" />
                             ) : null}
                             <span>{it.product_name}</span>
                           </div>

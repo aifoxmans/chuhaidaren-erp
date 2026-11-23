@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, attrValsText, formatPrice, formatTime } from '../api';
+import { api, attrValsText, formatPrice, formatTime, imgSrc } from '../api';
 import type { ProductDetail as ProductDetailType, ProductStatus } from '../api';
 import { ErrorBox, Loading, StatusBadge } from '../components';
 
@@ -130,7 +130,7 @@ export default function ProductDetail() {
           <h3>商品图片</h3>
           <div className="img-grid">
             {images.map((src, i) => (
-              <img key={i} src={src} alt={`商品图 ${i + 1}`} />
+              <img key={i} src={imgSrc(src)} alt={`商品图 ${i + 1}`} />
             ))}
           </div>
         </div>
@@ -163,7 +163,7 @@ export default function ProductDetail() {
               {product.skus.map((sku, i) => (
                 <tr key={`${sku.sku_code}-${i}`}>
                   <td>
-                    {sku.image_url ? <img className="thumb" src={sku.image_url} alt="" /> : '-'}
+                    {sku.image_url ? <img className="thumb" src={imgSrc(sku.image_url)} alt="" /> : '-'}
                   </td>
                   <td className="mono">{sku.sku_code}</td>
                   <td>{attrValsText(sku.attr_vals)}</td>
