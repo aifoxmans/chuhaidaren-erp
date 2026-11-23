@@ -18,6 +18,62 @@ pub struct TikTokApp {
     pub auth_base_url: String,
 }
 
+/// Context for writing one row per outbound platform call into
+/// platform_api_logs (audit). Best-effort: logging never fails the call.
+#[derive(Clone)]
+pub struct ApiLogCtx {
+    pub pool: sqlx::PgPool,
+    pub tenant_id: Option<uuid::Uuid>,
+    pub shop_id: Option<uuid::Uuid>,
+    pub platform_app_id: Option<uuid::Uuid>,
+    pub trigger: &'static str,
+}
+
+fn truncate_value(v: &Value) -> Value {
+    let s = v.to_string();
+    if s.len() <= 8000 {
+        v.clone()
+    } else {
+        json!({ "truncated_body": &s[..8000] })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_api_log(
+    ctx: &ApiLogCtx,
+    endpoint: &str,
+    method: &str,
+    request_body: Option<&Value>,
+    response_body: Option<&Value>,
+    platform_code: Option<i64>,
+    http_status: Option<i32>,
+    success: bool,
+    duration_ms: i64,
+    error: Option<String>,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO platform_api_logs (tenant_id, shop_id, platform_app_id, direction, endpoint, method,
+                                        trigger_source, platform_code, http_status, success, duration_ms,
+                                        request_body, response_body, error)
+         VALUES ($1,$2,$3,'outbound',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+    )
+    .bind(ctx.tenant_id)
+    .bind(ctx.shop_id)
+    .bind(ctx.platform_app_id)
+    .bind(endpoint)
+    .bind(method)
+    .bind(ctx.trigger)
+    .bind(platform_code)
+    .bind(http_status)
+    .bind(success)
+    .bind(duration_ms)
+    .bind(request_body.map(truncate_value))
+    .bind(response_body.map(truncate_value))
+    .bind(error)
+    .execute(&ctx.pool)
+    .await;
+}
+
 pub fn sign(app_secret: &str, path: &str, query: &[(String, String)], body: &str) -> String {
     let mut pairs: Vec<&(String, String)> = query
         .iter()
@@ -75,45 +131,119 @@ fn parse_token_response(v: &Value) -> Result<TokenSet> {
     })
 }
 
-pub async fn exchange_auth_code(http: &reqwest::Client, app: &TikTokApp, auth_code: &str) -> Result<TokenSet> {
+pub async fn exchange_auth_code(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    auth_code: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<TokenSet> {
+    let started = std::time::Instant::now();
     let url = format!("{}/api/v2/token/get", app.auth_base_url.trim_end_matches('/'));
-    let resp: Value = http
-        .get(&url)
-        .query(&[
-            ("app_key", app.app_key.as_str()),
-            ("app_secret", app.app_secret.as_str()),
-            ("auth_code", auth_code),
-            ("grant_type", "authorized_code"),
-        ])
-        .send()
-        .await
-        .context("token/get request failed")?
-        .json()
-        .await
-        .context("token/get response not json")?;
-    parse_token_response(&resp)
+    let resp: Result<Value> = async {
+        Ok(http
+            .get(&url)
+            .query(&[
+                ("app_key", app.app_key.as_str()),
+                ("app_secret", app.app_secret.as_str()),
+                ("auth_code", auth_code),
+                ("grant_type", "authorized_code"),
+            ])
+            .send()
+            .await
+            .context("token/get request failed")?
+            .json()
+            .await
+            .context("token/get response not json")?)
+    }
+    .await;
+    // Never log credentials: request body is intentionally omitted here.
+    match resp {
+        Ok(resp) => {
+            let parsed = parse_token_response(&resp);
+            if let Some(ctx) = log {
+                write_api_log(
+                    ctx,
+                    "/api/v2/token/get",
+                    "GET",
+                    None,
+                    Some(&resp),
+                    resp.get("code").and_then(|c| c.as_i64()),
+                    None,
+                    parsed.is_ok(),
+                    started.elapsed().as_millis() as i64,
+                    parsed.as_ref().err().map(|e| e.to_string()),
+                )
+                .await;
+            }
+            parsed
+        }
+        Err(e) => {
+            if let Some(ctx) = log {
+                write_api_log(ctx, "/api/v2/token/get", "GET", None, None, None, None, false,
+                    started.elapsed().as_millis() as i64, Some(e.to_string())).await;
+            }
+            Err(e)
+        }
+    }
 }
 
-pub async fn refresh_token(http: &reqwest::Client, app: &TikTokApp, refresh_token: &str) -> Result<TokenSet> {
+pub async fn refresh_token(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    refresh_token: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<TokenSet> {
+    let started = std::time::Instant::now();
     let url = format!("{}/api/v2/token/refresh", app.auth_base_url.trim_end_matches('/'));
-    let resp: Value = http
-        .get(&url)
-        .query(&[
-            ("app_key", app.app_key.as_str()),
-            ("app_secret", app.app_secret.as_str()),
-            ("refresh_token", refresh_token),
-            ("grant_type", "refresh_token"),
-        ])
-        .send()
-        .await
-        .context("token/refresh request failed")?
-        .json()
-        .await
-        .context("token/refresh response not json")?;
-    parse_token_response(&resp)
+    let resp: Result<Value> = async {
+        Ok(http
+            .get(&url)
+            .query(&[
+                ("app_key", app.app_key.as_str()),
+                ("app_secret", app.app_secret.as_str()),
+                ("refresh_token", refresh_token),
+                ("grant_type", "refresh_token"),
+            ])
+            .send()
+            .await
+            .context("token/refresh request failed")?
+            .json()
+            .await
+            .context("token/refresh response not json")?)
+    }
+    .await;
+    match resp {
+        Ok(resp) => {
+            let parsed = parse_token_response(&resp);
+            if let Some(ctx) = log {
+                write_api_log(
+                    ctx,
+                    "/api/v2/token/refresh",
+                    "GET",
+                    None,
+                    Some(&resp),
+                    resp.get("code").and_then(|c| c.as_i64()),
+                    None,
+                    parsed.is_ok(),
+                    started.elapsed().as_millis() as i64,
+                    parsed.as_ref().err().map(|e| e.to_string()),
+                )
+                .await;
+            }
+            parsed
+        }
+        Err(e) => {
+            if let Some(ctx) = log {
+                write_api_log(ctx, "/api/v2/token/refresh", "GET", None, None, None, None, false,
+                    started.elapsed().as_millis() as i64, Some(e.to_string())).await;
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Signed Open API call. `query` must include app_key & timestamp; shop_cipher when shop-scoped.
+/// When `log` is given, exactly one audit row is written for the call.
 pub async fn api_call(
     http: &reqwest::Client,
     app: &TikTokApp,
@@ -122,7 +252,9 @@ pub async fn api_call(
     path: &str,
     extra_query: &[(String, String)],
     body: Option<Value>,
+    log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
+    let started = std::time::Instant::now();
     let timestamp = chrono::Utc::now().timestamp().to_string();
     let mut query: Vec<(String, String)> = vec![
         ("app_key".into(), app.app_key.clone()),
@@ -140,21 +272,48 @@ pub async fn api_call(
         _ => http.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), &url),
     };
     req = req.query(&query).header("x-tts-access-token", access_token);
-    if let Some(b) = body {
-        req = req.header("content-type", "application/json").json(&b);
+    if let Some(b) = &body {
+        req = req.header("content-type", "application/json").json(b);
     }
-    let resp = req.send().await.context("tiktok api request failed")?;
-    let value: Value = resp.json().await.context("tiktok api response not json")?;
-    let code = value.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
-    if code != 0 {
-        let msg = value.get("message").and_then(|m| m.as_str()).unwrap_or_default();
-        return Err(anyhow!("tiktok api {path} code={code} message={msg} raw={value}"));
+    let sent = req.send().await;
+    let (http_status, value): (Option<i32>, Result<Value>) = match sent {
+        Ok(resp) => {
+            let status = resp.status().as_u16() as i32;
+            (Some(status), resp.json().await.context("tiktok api response not json"))
+        }
+        Err(e) => (None, Err(e).context("tiktok api request failed")),
+    };
+    let duration = started.elapsed().as_millis() as i64;
+    match value {
+        Ok(value) => {
+            let code = value.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+            if code != 0 {
+                let msg = value.get("message").and_then(|m| m.as_str()).unwrap_or_default();
+                let err = anyhow!("tiktok api {path} code={code} message={msg} raw={value}");
+                if let Some(ctx) = log {
+                    write_api_log(ctx, path, method, body.as_ref(), Some(&value), Some(code),
+                        http_status, false, duration, Some(err.to_string())).await;
+                }
+                return Err(err);
+            }
+            if let Some(ctx) = log {
+                write_api_log(ctx, path, method, body.as_ref(), Some(&value), Some(code),
+                    http_status, true, duration, None).await;
+            }
+            Ok(value.get("data").cloned().unwrap_or(Value::Null))
+        }
+        Err(e) => {
+            if let Some(ctx) = log {
+                write_api_log(ctx, path, method, body.as_ref(), None, None,
+                    http_status, false, duration, Some(e.to_string())).await;
+            }
+            Err(e)
+        }
     }
-    Ok(value.get("data").cloned().unwrap_or(Value::Null))
 }
 
-pub async fn get_authorized_shops(http: &reqwest::Client, app: &TikTokApp, access_token: &str) -> Result<Vec<Value>> {
-    let data = api_call(http, app, access_token, "GET", "/authorization/202309/shops", &[], None).await?;
+pub async fn get_authorized_shops(http: &reqwest::Client, app: &TikTokApp, access_token: &str, log: Option<&ApiLogCtx>) -> Result<Vec<Value>> {
+    let data = api_call(http, app, access_token, "GET", "/authorization/202309/shops", &[], None, log).await?;
     Ok(data.get("shops").and_then(|s| s.as_array()).cloned().unwrap_or_default())
 }
 
@@ -164,12 +323,13 @@ pub async fn search_products(
     access_token: &str,
     shop_cipher: &str,
     page_token: &str,
+    log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
     let mut q = vec![("shop_cipher".to_string(), shop_cipher.to_string()), ("page_size".to_string(), "50".to_string())];
     if !page_token.is_empty() {
         q.push(("page_token".to_string(), page_token.to_string()));
     }
-    api_call(http, app, access_token, "POST", "/product/202309/products/search", &q, Some(json!({}))).await
+    api_call(http, app, access_token, "POST", "/product/202309/products/search", &q, Some(json!({})), log).await
 }
 
 pub async fn search_orders(
@@ -179,6 +339,7 @@ pub async fn search_orders(
     shop_cipher: &str,
     update_time_from: i64,
     page_token: &str,
+    log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
     let mut q = vec![("shop_cipher".to_string(), shop_cipher.to_string()), ("page_size".to_string(), "50".to_string())];
     if !page_token.is_empty() {
@@ -188,7 +349,7 @@ pub async fn search_orders(
         "create_time_from": update_time_from,
         "sort_order": "ASC"
     });
-    api_call(http, app, access_token, "POST", "/order/202309/orders/search", &q, Some(body)).await
+    api_call(http, app, access_token, "POST", "/order/202309/orders/search", &q, Some(body), log).await
 }
 
 pub async fn create_product(
@@ -197,9 +358,10 @@ pub async fn create_product(
     access_token: &str,
     shop_cipher: &str,
     payload: Value,
+    log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
     let q = vec![("shop_cipher".to_string(), shop_cipher.to_string())];
-    api_call(http, app, access_token, "POST", "/product/202309/products", &q, Some(payload)).await
+    api_call(http, app, access_token, "POST", "/product/202309/products", &q, Some(payload), log).await
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatTime } from '../api';
 import type { SyncJob } from '../api';
-import { ErrorBox, Loading, StatusBadge } from '../components';
+import { ErrorBox, Loading, StatusBadge, triggerLabel } from '../components';
 
 interface Stats {
   shops: number;
@@ -91,6 +91,7 @@ export default function Dashboard() {
               <tr>
                 <th>任务 ID</th>
                 <th>类型</th>
+                <th>触发</th>
                 <th>店铺</th>
                 <th>状态</th>
                 <th>创建时间</th>
@@ -102,6 +103,7 @@ export default function Dashboard() {
                 <tr key={job.id ?? job.job_id ?? i}>
                   <td className="mono">{job.id ?? job.job_id ?? '-'}</td>
                   <td>{job.type ?? job.job_type ?? job.kind ?? '-'}</td>
+                  <td>{triggerLabel(job.trigger)}</td>
                   <td>{job.shop_name ?? job.shop_id ?? '-'}</td>
                   <td>
                     <StatusBadge status={job.status} />

@@ -1,5 +1,7 @@
+pub mod admin;
 pub mod catalog;
 pub mod shops;
+pub mod webhooks;
 
 use crate::{
     auth::{self, AuthUser},
@@ -42,10 +44,10 @@ pub async fn register(State(state): State<AppState>, Json(req): Json<RegisterReq
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    let token = auth::make_jwt(&state, user_id, tenant_id, &req.email, "admin")?;
+    let token = auth::make_jwt(&state, user_id, tenant_id, &req.email, "admin", false)?;
     Ok(ok(json!({
         "token": token,
-        "user": {"id": user_id, "email": req.email, "role": "admin", "tenant_id": tenant_id},
+        "user": {"id": user_id, "email": req.email, "role": "admin", "tenant_id": tenant_id, "is_platform_admin": false},
         "tenant": {"id": tenant_id, "name": req.tenant_name, "slug": slug}
     })))
 }
@@ -57,21 +59,21 @@ pub struct LoginReq {
 }
 
 pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> ApiResult<Json<Value>> {
-    let row: Option<(Uuid, Uuid, String, String, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.tenant_id, u.password_hash, u.role, t.name, t.slug FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.email = $1 ORDER BY u.created_at LIMIT 1",
+    let row: Option<(Uuid, Uuid, String, String, String, String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.tenant_id, u.password_hash, u.role, t.name, t.slug, u.is_platform_admin FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.email = $1 ORDER BY u.created_at LIMIT 1",
     )
     .bind(&req.email)
     .fetch_optional(&state.pool)
     .await?;
-    let (user_id, tenant_id, hash, role, tname, slug) =
+    let (user_id, tenant_id, hash, role, tname, slug, is_platform_admin) =
         row.ok_or_else(|| ApiError::unauthorized("email or password incorrect"))?;
     if !auth::verify_password(&req.password, &hash) {
         return Err(ApiError::unauthorized("email or password incorrect"));
     }
-    let token = auth::make_jwt(&state, user_id, tenant_id, &req.email, &role)?;
+    let token = auth::make_jwt(&state, user_id, tenant_id, &req.email, &role, is_platform_admin)?;
     Ok(ok(json!({
         "token": token,
-        "user": {"id": user_id, "email": req.email, "role": role, "tenant_id": tenant_id},
+        "user": {"id": user_id, "email": req.email, "role": role, "tenant_id": tenant_id, "is_platform_admin": is_platform_admin},
         "tenant": {"id": tenant_id, "name": tname, "slug": slug}
     })))
 }
@@ -208,15 +210,57 @@ pub async fn create_platform_app(State(state): State<AppState>, _user: AuthUser,
 // ---------- sync jobs ----------
 
 pub async fn list_sync_jobs(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Option<Uuid>, String, String, i64, i64, Option<String>, chrono::DateTime<chrono::Utc>)> =
+    let rows: Vec<(Uuid, Option<Uuid>, String, String, String, i64, i64, Option<String>, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as(
-            "SELECT id, shop_id, kind, status, fetched_count, upserted_count, error, created_at FROM sync_jobs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50",
+            "SELECT id, shop_id, kind, trigger_source, status, fetched_count, upserted_count, error, created_at FROM sync_jobs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50",
         )
         .bind(user.tenant_id)
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(json!({"items": rows.iter().map(|r| json!({
-        "id": r.0, "shop_id": r.1, "kind": r.2, "status": r.3,
-        "fetched_count": r.4, "upserted_count": r.5, "error": r.6, "created_at": r.7
+        "id": r.0, "shop_id": r.1, "kind": r.2, "trigger": r.3, "status": r.4,
+        "fetched_count": r.5, "upserted_count": r.6, "error": r.7, "created_at": r.8
     })).collect::<Vec<_>>()})))
+}
+
+// ---------- audit: platform API logs & webhook events (tenant-scoped) ----------
+
+pub async fn list_api_logs(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let success: Option<bool> = q.get("success").and_then(|v| match v.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    });
+    let search = format!("%{}%", q.get("q").cloned().unwrap_or_default());
+    let rows: Vec<admin::ApiLogRow> = sqlx::query_as(
+        "SELECT l.id, NULL::text, l.shop_id, l.direction, l.endpoint, l.method, l.trigger_source,
+                l.platform_code, l.http_status, l.success, l.error, l.duration_ms, l.created_at
+         FROM platform_api_logs l
+         WHERE l.tenant_id = $1 AND ($2::boolean IS NULL OR l.success = $2) AND l.endpoint ILIKE $3
+         ORDER BY l.created_at DESC LIMIT 200",
+    )
+    .bind(user.tenant_id)
+    .bind(success)
+    .bind(&search)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(ok(json!({"items": rows.iter().map(|r| admin::api_log_json(r, false)).collect::<Vec<_>>()})))
+}
+
+pub async fn list_webhook_events(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let rows: Vec<admin::WebhookRow> = sqlx::query_as(
+        "SELECT w.id, NULL::text, w.event_type, w.shop_id_external, w.signature_valid, w.processed, w.payload, w.created_at
+         FROM webhook_events w WHERE w.tenant_id = $1 ORDER BY w.created_at DESC LIMIT 200",
+    )
+    .bind(user.tenant_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(ok(json!({"items": rows.iter().map(|r| admin::webhook_json(r, false)).collect::<Vec<_>>()})))
 }

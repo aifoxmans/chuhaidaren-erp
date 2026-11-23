@@ -11,6 +11,7 @@ use axum::{
 };
 use config::Config;
 use sqlx::postgres::PgPoolOptions;
+use uuid::Uuid;
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
 #[derive(Clone)]
@@ -40,6 +41,7 @@ async fn main() -> anyhow::Result<()> {
         http: reqwest::Client::new(),
     };
     seed_platform_app(&state).await;
+    seed_platform_admin(&state).await;
     worker::spawn(state.clone());
 
     let api = Router::new()
@@ -61,12 +63,24 @@ async fn main() -> anyhow::Result<()> {
         .route("/orders", get(routes::catalog::list_orders))
         .route("/orders/:id", get(routes::catalog::get_order))
         .route("/sync-jobs", get(routes::list_sync_jobs))
+        .route("/api-logs", get(routes::list_api_logs))
+        .route("/webhook-events", get(routes::list_webhook_events))
+        .route("/admin/overview", get(routes::admin::overview))
+        .route("/admin/tenants", get(routes::admin::tenants))
+        .route("/admin/shops", get(routes::admin::shops))
+        .route("/admin/products", get(routes::admin::products))
+        .route("/admin/orders", get(routes::admin::orders))
+        .route("/admin/api-logs", get(routes::admin::api_logs))
+        .route("/admin/webhook-events", get(routes::admin::webhook_events))
+        .route("/admin/sync-jobs", get(routes::admin::sync_jobs))
+        .route("/admin/scheduler", get(routes::admin::scheduler))
         .route("/plugin/v1/shops", get(routes::catalog::plugin_list_shops))
         .route("/plugin/v1/products", post(routes::catalog::plugin_create_product));
 
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/auth/tiktok/callback", get(routes::shops::tiktok_callback))
+        .route("/webhooks/tiktok", post(routes::webhooks::tiktok_webhook))
         .nest("/api", api)
         .fallback_service(ServeDir::new(&config.web_dist).append_index_html_on_directories(true))
         .layer(CorsLayer::permissive())
@@ -129,4 +143,54 @@ async fn seed_platform_app(state: &AppState) {
     .execute(&state.pool)
     .await;
     tracing::info!("seeded TikTok platform app from env");
+}
+
+/// Seed the platform super admin from PLATFORM_ADMIN_EMAIL /
+/// PLATFORM_ADMIN_PASSWORD. The admin belongs to a dedicated `platform`
+/// tenant; its JWT carries the platform-admin flag and bypasses tenant
+/// scoping in the /admin views. Re-running only ensures the flag is set —
+/// the password is never overwritten after first creation.
+async fn seed_platform_admin(state: &AppState) {
+    let email = state.config.platform_admin_email.trim().to_lowercase();
+    let password = &state.config.platform_admin_password;
+    if email.is_empty() || password.is_empty() {
+        return;
+    }
+    let tenant_id: Uuid = match sqlx::query_scalar(
+        "INSERT INTO tenants (name, slug) VALUES ('平台管理', 'platform') ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .fetch_one(&state.pool)
+    .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!("seed platform admin tenant failed: {e}");
+            return;
+        }
+    };
+    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE tenant_id = $1 AND email = $2")
+        .bind(tenant_id)
+        .bind(&email)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    if existing.is_some() {
+        let _ = sqlx::query("UPDATE users SET is_platform_admin = TRUE, role = 'platform_admin' WHERE tenant_id = $1 AND email = $2")
+            .bind(tenant_id)
+            .bind(&email)
+            .execute(&state.pool)
+            .await;
+        return;
+    }
+    let Ok(hash) = auth::hash_password(password) else { return };
+    let _ = sqlx::query(
+        "INSERT INTO users (tenant_id, email, password_hash, role, is_platform_admin) VALUES ($1,$2,$3,'platform_admin',TRUE)",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .bind(&hash)
+    .execute(&state.pool)
+    .await;
+    tracing::info!("seeded platform admin {email}");
 }

@@ -15,7 +15,14 @@ pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> R
     let (platform_app_id, refresh) = row.ok_or_else(|| anyhow!("shop/token not found"))?;
     let platform_app_id = platform_app_id.ok_or_else(|| anyhow!("shop has no platform app"))?;
     let app = shops::load_app(state, platform_app_id).await.map_err(|e| anyhow!(e.msg))?;
-    let tokens = tiktok::refresh_token(&state.http, &app, &refresh).await?;
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(tenant_id),
+        shop_id: Some(shop_id),
+        platform_app_id: Some(platform_app_id),
+        trigger: "token_refresh",
+    };
+    let tokens = tiktok::refresh_token(&state.http, &app, &refresh, Some(&log)).await?;
     shops::save_tokens(state, shop_id, &tokens).await?;
     sqlx::query("UPDATE shops SET status = 'authorized', updated_at = now() WHERE id = $1")
         .bind(shop_id)
@@ -24,17 +31,31 @@ pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> R
     Ok(())
 }
 
-async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp, String, String, Uuid)> {
+async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp, String, String, Uuid, Uuid)> {
     let row: Option<(Option<Uuid>, Uuid)> = sqlx::query_as("SELECT platform_app_id, tenant_id FROM shops WHERE id = $1")
         .bind(shop_id)
         .fetch_optional(&state.pool)
         .await?;
     let (app_id, tenant_id) = row.ok_or_else(|| anyhow!("shop not found"))?;
-    let app = shops::load_app(state, app_id.ok_or_else(|| anyhow!("shop has no platform app"))?)
-        .await
-        .map_err(|e| anyhow!(e.msg))?;
+    let app_id = app_id.ok_or_else(|| anyhow!("shop has no platform app"))?;
+    let app = shops::load_app(state, app_id).await.map_err(|e| anyhow!(e.msg))?;
     let (access_token, cipher) = shops::shop_token(state, shop_id).await.map_err(|e| anyhow!(e.msg))?;
-    Ok((app, access_token, cipher, tenant_id))
+    Ok((app, access_token, cipher, tenant_id, app_id))
+}
+
+fn log_ctx(state: &AppState, tenant_id: Uuid, shop_id: Uuid, app_id: Uuid, trigger: &str) -> tiktok::ApiLogCtx {
+    let trigger: &'static str = match trigger {
+        "scheduled" => "scheduled",
+        "webhook" => "webhook",
+        _ => "manual",
+    };
+    tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(tenant_id),
+        shop_id: Some(shop_id),
+        platform_app_id: Some(app_id),
+        trigger,
+    }
 }
 
 fn ts(v: &Value, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -43,12 +64,13 @@ fn ts(v: &Value, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
 }
 
-async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid) -> Result<(i64, i64)> {
-    let (app, token, cipher, tenant_id) = shop_ctx(state, shop_id).await?;
+async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: &str) -> Result<(i64, i64)> {
+    let (app, token, cipher, tenant_id, app_id) = shop_ctx(state, shop_id).await?;
+    let log = log_ctx(state, tenant_id, shop_id, app_id, trigger);
     let mut page_token = String::new();
     let (mut fetched, mut upserted) = (0i64, 0i64);
     loop {
-        let data = tiktok::search_products(&state.http, &app, &token, &cipher, &page_token).await?;
+        let data = tiktok::search_products(&state.http, &app, &token, &cipher, &page_token, Some(&log)).await?;
         let items = data.get("products").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         for p in &items {
             fetched += 1;
@@ -143,9 +165,10 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid) -> Result
     Ok((fetched, upserted))
 }
 
-async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid) -> Result<(i64, i64)> {
+async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &str) -> Result<(i64, i64)> {
     let _ = job_id;
-    let (app, token, cipher, tenant_id) = shop_ctx(state, shop_id).await?;
+    let (app, token, cipher, tenant_id, app_id) = shop_ctx(state, shop_id).await?;
+    let log = log_ctx(state, tenant_id, shop_id, app_id, trigger);
     // incremental from last synced platform_update_time, else 90 days back
     let from: i64 = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
         "SELECT MAX(platform_update_time) FROM orders WHERE shop_id = $1",
@@ -158,7 +181,7 @@ async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid) -> Result<(i
     let mut page_token = String::new();
     let (mut fetched, mut upserted) = (0i64, 0i64);
     loop {
-        let data = tiktok::search_orders(&state.http, &app, &token, &cipher, from, &page_token).await?;
+        let data = tiktok::search_orders(&state.http, &app, &token, &cipher, from, &page_token, Some(&log)).await?;
         let items = data.get("orders").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         for o in &items {
             fetched += 1;
@@ -234,9 +257,14 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
         .bind(job_id)
         .execute(&state.pool)
         .await?;
+    let trigger: String = sqlx::query_scalar("SELECT trigger_source FROM sync_jobs WHERE id = $1")
+        .bind(job_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or_else(|_| "manual".to_string());
     let result = match kind {
-        "products" => sync_products(state, job_id, shop_id).await,
-        "orders" => sync_orders(state, job_id, shop_id).await,
+        "products" => sync_products(state, job_id, shop_id, &trigger).await,
+        "orders" => sync_orders(state, job_id, shop_id, &trigger).await,
         other => Err(anyhow!("unknown job kind {other}")),
     };
     match result {
@@ -247,6 +275,17 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
                 .bind(job_id)
                 .execute(&state.pool)
                 .await?;
+            let col = match kind {
+                "products" => "last_product_sync_at",
+                "orders" => "last_order_sync_at",
+                _ => "",
+            };
+            if !col.is_empty() {
+                let _ = sqlx::query(&format!("UPDATE shops SET {col} = now(), updated_at = now() WHERE id = $1"))
+                    .bind(shop_id)
+                    .execute(&state.pool)
+                    .await;
+            }
             Ok(())
         }
         Err(e) => {
@@ -260,7 +299,8 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
     }
 }
 
-/// Background loops: pending sync jobs every 15s; token refresh scan every hour.
+/// Background loops: pending sync jobs every 15s; token refresh scan every hour;
+/// scheduled incremental sync enqueue every minute.
 pub fn spawn(state: AppState) {
     let s1 = state.clone();
     tokio::spawn(async move {
@@ -277,6 +317,46 @@ pub fn spawn(state: AppState) {
             if let Some((job_id, Some(shop_id), kind)) = job {
                 if let Err(e) = run_job(&s1, job_id, shop_id, &kind).await {
                     tracing::warn!("sync job {job_id} failed: {e}");
+                }
+            }
+        }
+    });
+
+    // Scheduler: enqueue incremental sync jobs for authorized shops whose last
+    // successful sync is older than the configured interval. Webhooks cover
+    // real-time changes; this loop is the safety net that backfills anything
+    // missed. A shop is skipped while a job of the same kind is pending/running.
+    let s3 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            for (kind, col, interval_min) in [
+                ("orders", "last_order_sync_at", s3.config.sync_orders_interval_min),
+                ("products", "last_product_sync_at", s3.config.sync_products_interval_min),
+            ] {
+                let sql = format!(
+                    "SELECT s.id, s.tenant_id FROM shops s
+                     WHERE s.status = 'authorized'
+                       AND (s.{col} IS NULL OR s.{col} < now() - make_interval(mins => $1))
+                       AND NOT EXISTS (SELECT 1 FROM sync_jobs j WHERE j.shop_id = s.id AND j.kind = $2 AND j.status IN ('pending','running'))"
+                );
+                let due: Vec<(Uuid, Uuid)> = sqlx::query_as(&sql)
+                    .bind(interval_min as i32)
+                    .bind(kind)
+                    .fetch_all(&s3.pool)
+                    .await
+                    .unwrap_or_default();
+                for (shop_id, tenant_id) in due {
+                    let _ = sqlx::query(
+                        "INSERT INTO sync_jobs (tenant_id, shop_id, kind, trigger_source) VALUES ($1,$2,$3,'scheduled')",
+                    )
+                    .bind(tenant_id)
+                    .bind(shop_id)
+                    .bind(kind)
+                    .execute(&s3.pool)
+                    .await;
+                    tracing::info!("scheduler enqueued {kind} sync for shop {shop_id}");
                 }
             }
         }

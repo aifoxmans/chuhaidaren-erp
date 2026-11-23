@@ -113,10 +113,17 @@ pub async fn tiktok_callback(
         .ok_or_else(|| ApiError::bad("bad state"))?;
 
     let app = load_app(&state, app_id).await?;
-    let tokens = tiktok::exchange_auth_code(&state.http, &app, &code)
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(tenant_id),
+        shop_id: None,
+        platform_app_id: Some(app_id),
+        trigger: "auth",
+    };
+    let tokens = tiktok::exchange_auth_code(&state.http, &app, &code, Some(&log))
         .await
         .map_err(ApiError::from)?;
-    let shops = tiktok::get_authorized_shops(&state.http, &app, &tokens.access_token)
+    let shops = tiktok::get_authorized_shops(&state.http, &app, &tokens.access_token, Some(&log))
         .await
         .map_err(ApiError::from)?;
 

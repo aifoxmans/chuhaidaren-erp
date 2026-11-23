@@ -5,6 +5,7 @@ export interface User {
   email: string;
   role: string;
   tenant_id: string;
+  is_platform_admin?: boolean;
 }
 
 export interface Tenant {
@@ -122,11 +123,134 @@ export interface SyncJob {
   type?: string;
   job_type?: string;
   kind?: string;
+  trigger?: string | null;
   status: string;
+  fetched_count?: number;
+  upserted_count?: number;
+  error?: string | null;
   message?: string | null;
   created_at?: string;
   started_at?: string | null;
   finished_at?: string | null;
+}
+
+export type SyncTrigger = 'manual' | 'scheduled' | 'webhook' | 'auth' | 'token_refresh';
+
+export interface ApiLog {
+  id: string;
+  shop_id: string | null;
+  direction: string;
+  endpoint: string;
+  method: string;
+  trigger: string;
+  platform_code: string;
+  http_status: number | null;
+  success: boolean;
+  error: string | null;
+  duration_ms: number | null;
+  created_at: string;
+}
+
+export interface AdminApiLog extends ApiLog {
+  tenant_name: string;
+}
+
+export interface WebhookEvent {
+  id: string;
+  event_type: string;
+  shop_id_external: string | null;
+  signature_valid: boolean;
+  processed: boolean;
+  payload: unknown;
+  created_at: string;
+}
+
+export interface AdminWebhookEvent extends WebhookEvent {
+  tenant_name: string;
+}
+
+export interface AdminSyncJob {
+  id: string;
+  tenant_name: string;
+  shop_id: string | null;
+  kind: string;
+  trigger: string;
+  status: string;
+  fetched_count: number;
+  upserted_count: number;
+  error: string | null;
+  created_at: string;
+}
+
+export interface AdminOverview {
+  tenants: number;
+  shops: number;
+  products: number;
+  orders: number;
+  api_logs_24h: number;
+  api_log_failures_24h: number;
+  webhook_events_24h: number;
+  pending_jobs: number;
+  failed_jobs_24h: number;
+}
+
+export interface AdminTenant {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+  created_at: string;
+  user_count: number;
+  shop_count: number;
+}
+
+export interface AdminShop {
+  id: string;
+  tenant_name: string;
+  platform_code: string;
+  shop_id_external: string;
+  shop_name: string;
+  region: string;
+  status: string;
+  last_product_sync_at: string | null;
+  last_order_sync_at: string | null;
+  token_expires_at: string | null;
+}
+
+export interface AdminProduct {
+  id: string;
+  tenant_name: string;
+  shop_name: string;
+  title: string;
+  status: ProductStatus;
+  source: string;
+  price_min: number | null;
+  price_max: number | null;
+  stock_total: number;
+  main_image_url: string | null;
+  updated_at: string;
+}
+
+export interface AdminOrder {
+  id: string;
+  tenant_name: string;
+  shop_name: string;
+  tiktok_order_id: string;
+  status: string;
+  currency: string;
+  total_amount: number;
+  platform_create_time: string | null;
+  platform_update_time: string | null;
+}
+
+export interface SchedulerItem {
+  shop_id: string;
+  tenant_name: string;
+  shop_name: string;
+  status: string;
+  last_product_sync_at: string | null;
+  last_order_sync_at: string | null;
+  pending_jobs: number;
 }
 
 export interface PageResult<T> {
@@ -280,6 +404,24 @@ export const api = {
   order: (id: string) => request<OrderDetail>(`/api/orders/${id}`),
 
   syncJobs: () => request<PageResult<SyncJob> | SyncJob[]>('/api/sync-jobs'),
+
+  apiLogs: (params: { success?: string; q?: string }) =>
+    request<PageResult<ApiLog>>(`/api/api-logs${qs(params)}`),
+  webhookEvents: () => request<PageResult<WebhookEvent>>('/api/webhook-events'),
+
+  // 平台超管（仅 is_platform_admin 的 JWT 可用）
+  adminOverview: () => request<AdminOverview>('/api/admin/overview'),
+  adminTenants: () => request<AdminTenant[]>('/api/admin/tenants'),
+  adminShops: () => request<AdminShop[]>('/api/admin/shops'),
+  adminProducts: (params: { status?: string; q?: string }) =>
+    request<PageResult<AdminProduct>>(`/api/admin/products${qs(params)}`),
+  adminOrders: (params: { q?: string }) =>
+    request<PageResult<AdminOrder>>(`/api/admin/orders${qs(params)}`),
+  adminApiLogs: (params: { success?: string; q?: string }) =>
+    request<PageResult<AdminApiLog>>(`/api/admin/api-logs${qs(params)}`),
+  adminWebhookEvents: () => request<PageResult<AdminWebhookEvent>>('/api/admin/webhook-events'),
+  adminSyncJobs: () => request<PageResult<AdminSyncJob>>('/api/admin/sync-jobs'),
+  adminScheduler: () => request<PageResult<SchedulerItem>>('/api/admin/scheduler'),
 
   tenantMe: () => request<TenantMe>('/api/tenant/me'),
   rotatePluginKey: () =>

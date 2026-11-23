@@ -8,9 +8,23 @@ import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import Orders from './pages/Orders';
 import TenantPage from './pages/Tenant';
+import SyncJobs from './pages/SyncJobs';
+import ApiLogs from './pages/ApiLogs';
+import WebhookEvents from './pages/WebhookEvents';
+import AdminOverview from './pages/admin/AdminOverview';
+import AdminTenants from './pages/admin/AdminTenants';
+import AdminShops from './pages/admin/AdminShops';
+import AdminProducts from './pages/admin/AdminProducts';
+import AdminOrders from './pages/admin/AdminOrders';
+import AdminScheduler from './pages/admin/AdminScheduler';
 
 function RequireAuth() {
   if (!getToken()) return <Navigate to="/login" replace />;
+  return <Outlet />;
+}
+
+function RequireAdmin() {
+  if (!getStoredUser()?.is_platform_admin) return <Navigate to="/" replace />;
   return <Outlet />;
 }
 
@@ -46,9 +60,50 @@ function Layout() {
           <NavLink to="/orders" className={navClass}>
             订单列表
           </NavLink>
+          <NavLink to="/sync-jobs" className={navClass}>
+            同步任务
+          </NavLink>
+          <NavLink to="/api-logs" className={navClass}>
+            API 日志
+          </NavLink>
+          <NavLink to="/webhooks" className={navClass}>
+            Webhook 事件
+          </NavLink>
           <NavLink to="/tenant" className={navClass}>
             租户设置
           </NavLink>
+          {user?.is_platform_admin && (
+            <>
+              <div className="nav-group">平台管理</div>
+              <NavLink to="/admin" end className={navClass}>
+                平台总览
+              </NavLink>
+              <NavLink to="/admin/tenants" className={navClass}>
+                全部租户
+              </NavLink>
+              <NavLink to="/admin/shops" className={navClass}>
+                全部店铺
+              </NavLink>
+              <NavLink to="/admin/products" className={navClass}>
+                全部产品
+              </NavLink>
+              <NavLink to="/admin/orders" className={navClass}>
+                全部订单
+              </NavLink>
+              <NavLink to="/admin/api-logs" className={navClass}>
+                API 日志（平台）
+              </NavLink>
+              <NavLink to="/admin/webhooks" className={navClass}>
+                Webhook（平台）
+              </NavLink>
+              <NavLink to="/admin/sync-jobs" className={navClass}>
+                同步任务（平台）
+              </NavLink>
+              <NavLink to="/admin/scheduler" className={navClass}>
+                调度状态
+              </NavLink>
+            </>
+          )}
         </nav>
         <div className="side-foot">erp.kuaxixing.com</div>
       </aside>
@@ -82,7 +137,21 @@ export default function App() {
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/orders" element={<Orders />} />
+          <Route path="/sync-jobs" element={<SyncJobs />} />
+          <Route path="/api-logs" element={<ApiLogs />} />
+          <Route path="/webhooks" element={<WebhookEvents />} />
           <Route path="/tenant" element={<TenantPage />} />
+          <Route element={<RequireAdmin />}>
+            <Route path="/admin" element={<AdminOverview />} />
+            <Route path="/admin/tenants" element={<AdminTenants />} />
+            <Route path="/admin/shops" element={<AdminShops />} />
+            <Route path="/admin/products" element={<AdminProducts />} />
+            <Route path="/admin/orders" element={<AdminOrders />} />
+            <Route path="/admin/api-logs" element={<ApiLogs admin />} />
+            <Route path="/admin/webhooks" element={<WebhookEvents admin />} />
+            <Route path="/admin/sync-jobs" element={<SyncJobs admin />} />
+            <Route path="/admin/scheduler" element={<AdminScheduler />} />
+          </Route>
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

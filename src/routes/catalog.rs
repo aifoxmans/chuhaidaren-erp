@@ -211,9 +211,17 @@ pub async fn publish_product(
         .fetch_optional(&state.pool)
         .await?
         .flatten();
-    let app = crate::routes::shops::load_app(&state, app_id.ok_or_else(|| ApiError::bad("shop has no platform app"))?).await?;
+    let app_id = app_id.ok_or_else(|| ApiError::bad("shop has no platform app"))?;
+    let app = crate::routes::shops::load_app(&state, app_id).await?;
     let (access_token, cipher) = crate::routes::shops::shop_token(&state, shop_id).await?;
-    let data = tiktok::create_product(&state.http, &app, &access_token, &cipher, payload)
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(user.tenant_id),
+        shop_id: Some(shop_id),
+        platform_app_id: Some(app_id),
+        trigger: "manual",
+    };
+    let data = tiktok::create_product(&state.http, &app, &access_token, &cipher, payload, Some(&log))
         .await
         .map_err(ApiError::from)?;
     let tiktok_id = data.get("product_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();

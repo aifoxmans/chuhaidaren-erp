@@ -11,6 +11,13 @@ pub struct Config {
     pub tiktok_app_secret: String,
     pub tiktok_service_id: String,
     pub public_base_url: String,
+    /// Platform super admin, seeded on boot when both are set. The admin user
+    /// belongs to a dedicated "platform" tenant and can view all tenants.
+    pub platform_admin_email: String,
+    pub platform_admin_password: String,
+    /// Scheduled incremental sync cadence per authorized shop.
+    pub sync_orders_interval_min: i64,
+    pub sync_products_interval_min: i64,
 }
 
 impl Config {
@@ -27,6 +34,16 @@ impl Config {
             tiktok_service_id: env::var("TIKTOK_SERVICE_ID").unwrap_or_default(),
             public_base_url: env::var("PUBLIC_BASE_URL")
                 .unwrap_or_else(|_| "https://erp.kuaxixing.com".to_string()),
+            platform_admin_email: env::var("PLATFORM_ADMIN_EMAIL").unwrap_or_default(),
+            platform_admin_password: env::var("PLATFORM_ADMIN_PASSWORD").unwrap_or_default(),
+            sync_orders_interval_min: env::var("SYNC_ORDERS_INTERVAL_MIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(15),
+            sync_products_interval_min: env::var("SYNC_PRODUCTS_INTERVAL_MIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(60),
         }
     }
 }

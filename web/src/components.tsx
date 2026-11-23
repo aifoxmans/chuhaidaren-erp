@@ -59,6 +59,44 @@ export function statusLabel(status: string): string {
   return STATUS_LABEL[status] ?? status;
 }
 
+const TRIGGER_LABEL: Record<string, string> = {
+  manual: '手动',
+  scheduled: '定时',
+  webhook: 'Webhook',
+  auth: '授权',
+  token_refresh: '令牌刷新',
+};
+
+export function triggerLabel(trigger: string | null | undefined): string {
+  if (!trigger) return '-';
+  return TRIGGER_LABEL[trigger] ?? trigger;
+}
+
+const DIRECTION_LABEL: Record<string, string> = {
+  outbound: '出站',
+  inbound: '入站',
+  request: '出站',
+  response: '入站',
+};
+
+export function directionLabel(direction: string | null | undefined): string {
+  if (!direction) return '-';
+  return DIRECTION_LABEL[direction] ?? direction;
+}
+
+/** Webhook payload 折叠展示（对象转格式化 JSON，字符串原样） */
+export function PayloadView({ payload }: { payload: unknown }) {
+  if (payload === null || payload === undefined) return <span className="muted">-</span>;
+  const text =
+    typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2) ?? String(payload);
+  return (
+    <details>
+      <summary className="payload-toggle">查看 payload</summary>
+      <pre className="payload">{text}</pre>
+    </details>
+  );
+}
+
 export function StatusBadge({ status }: { status: string }) {
   let cls = 'badge';
   if (['active', 'authorized', 'enabled', 'success', 'succeeded', 'completed', 'site_product'].includes(status)) {

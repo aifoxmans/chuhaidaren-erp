@@ -15,6 +15,9 @@ pub struct Claims {
     pub tenant_id: String,
     pub email: String,
     pub role: String,
+    /// platform super admin (sees all tenants)
+    #[serde(default)]
+    pub padm: bool,
     pub exp: usize,
 }
 
@@ -31,13 +34,21 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
 }
 
-pub fn make_jwt(state: &AppState, user_id: Uuid, tenant_id: Uuid, email: &str, role: &str) -> Result<String, ApiError> {
+pub fn make_jwt(
+    state: &AppState,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    email: &str,
+    role: &str,
+    is_platform_admin: bool,
+) -> Result<String, ApiError> {
     let exp = (chrono::Utc::now() + chrono::Duration::days(7)).timestamp() as usize;
     let claims = Claims {
         sub: user_id.to_string(),
         tenant_id: tenant_id.to_string(),
         email: email.to_string(),
         role: role.to_string(),
+        padm: is_platform_admin,
         exp,
     };
     encode(
@@ -65,6 +76,17 @@ pub struct AuthUser {
     pub tenant_id: Uuid,
     pub email: String,
     pub role: String,
+    pub is_platform_admin: bool,
+}
+
+impl AuthUser {
+    pub fn require_platform_admin(&self) -> Result<(), ApiError> {
+        if self.is_platform_admin {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden("platform admin only"))
+        }
+    }
 }
 
 #[async_trait]
@@ -89,6 +111,7 @@ impl FromRequestParts<AppState> for AuthUser {
             tenant_id: data.claims.tenant_id.parse().map_err(|_| ApiError::unauthorized("bad token"))?,
             email: data.claims.email,
             role: data.claims.role,
+            is_platform_admin: data.claims.padm,
         })
     }
 }

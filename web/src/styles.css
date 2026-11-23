@@ -26,6 +26,9 @@ a:hover { text-decoration: underline; }
 }
 .sidebar nav a:hover { background: #1f2937; text-decoration: none; color: #fff; }
 .sidebar nav a.active { background: #2563eb; color: #fff; }
+.sidebar nav .nav-group {
+  padding: 16px 20px 4px; font-size: 12px; color: #9ca3af; letter-spacing: 2px;
+}
 .sidebar .side-foot { padding: 14px 20px; border-top: 1px solid #1f2937; font-size: 12px; color: #9ca3af; word-break: break-all; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
@@ -122,3 +125,11 @@ table.tbl tr.clickable:hover { background: #f3f7ff; }
 .kv dt { color: #6b7280; }
 .kv dd { margin: 0; }
 .empty { padding: 36px; text-align: center; color: #9ca3af; }
+
+/* Webhook payload 折叠 */
+.payload-toggle { cursor: pointer; color: #2563eb; font-size: 12px; white-space: nowrap; }
+.payload {
+  margin: 8px 0 0; padding: 10px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
+  max-width: 560px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+}
