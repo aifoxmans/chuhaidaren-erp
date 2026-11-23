@@ -1,0 +1,181 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { api, attrValsText, formatPrice, formatTime } from '../api';
+import type { ProductDetail as ProductDetailType, ProductStatus } from '../api';
+import { ErrorBox, Loading, StatusBadge } from '../components';
+
+const NEXT: Record<ProductStatus, { to: ProductStatus; label: string } | null> = {
+  draft: { to: 'pending_publish', label: '提交为待发布' },
+  pending_publish: { to: 'site_product', label: '标记为站点产品' },
+  site_product: null,
+};
+const BACK: Record<ProductStatus, { to: ProductStatus; label: string } | null> = {
+  draft: null,
+  pending_publish: { to: 'draft', label: '退回草稿' },
+  site_product: { to: 'pending_publish', label: '退回待发布' },
+};
+
+export default function ProductDetail() {
+  const { id } = useParams<{ id: string }>();
+  const [product, setProduct] = useState<ProductDetailType | null>(null);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!id) return;
+    setLoading(true);
+    try {
+      setProduct(await api.product(id));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function changeStatus(to: ProductStatus) {
+    if (!id) return;
+    setBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const updated = await api.setProductStatus(id, to);
+      setProduct((prev) => (prev ? { ...prev, ...updated, skus: updated.skus ?? prev.skus } : updated));
+      setSuccess('状态已更新');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '状态更新失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loading) return <Loading />;
+  if (!product) {
+    return (
+      <div>
+        <ErrorBox message={error || '商品不存在'} />
+        <Link to="/products">← 返回商品列表</Link>
+      </div>
+    );
+  }
+
+  const next = NEXT[product.status];
+  const back = BACK[product.status];
+  const images =
+    product.images && product.images.length > 0
+      ? product.images
+      : product.main_image_url
+        ? [product.main_image_url]
+        : [];
+
+  return (
+    <div>
+      <p>
+        <Link to={`/products?status=${product.status}`}>← 返回商品列表</Link>
+      </p>
+      <h1 className="page-title" style={{ fontSize: 18 }}>
+        {product.title}
+      </h1>
+      <ErrorBox message={error} />
+      {success && <div className="alert success">{success}</div>}
+      <div className="card">
+        <dl className="kv">
+          <dt>状态</dt>
+          <dd>
+            <StatusBadge status={product.status} />
+          </dd>
+          <dt>店铺</dt>
+          <dd>{product.shop_name}</dd>
+          <dt>价格</dt>
+          <dd>{formatPrice(product.currency, product.price_min, product.price_max)}</dd>
+          <dt>总库存</dt>
+          <dd>{product.stock_total}</dd>
+          <dt>来源</dt>
+          <dd>
+            {product.source}
+            {product.from_plat ? ` · ${product.from_plat}` : ''}
+          </dd>
+          <dt>外部编码</dt>
+          <dd className="mono">{product.ext_code ?? '-'}</dd>
+          <dt>更新时间</dt>
+          <dd>{formatTime(product.updated_at)}</dd>
+        </dl>
+        <div className="toolbar" style={{ marginBottom: 0 }}>
+          {back && (
+            <button className="btn" disabled={busy} onClick={() => void changeStatus(back.to)}>
+              {back.label}
+            </button>
+          )}
+          {next && (
+            <button
+              className="btn primary"
+              disabled={busy}
+              onClick={() => void changeStatus(next.to)}
+            >
+              {next.label}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {images.length > 0 && (
+        <div className="card">
+          <h3>商品图片</h3>
+          <div className="img-grid">
+            {images.map((src, i) => (
+              <img key={i} src={src} alt={`商品图 ${i + 1}`} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {product.description && (
+        <div className="card">
+          <h3>商品描述</h3>
+          <div style={{ whiteSpace: 'pre-wrap' }}>{product.description}</div>
+        </div>
+      )}
+
+      <div className="card">
+        <h3>SKU 列表（{product.skus?.length ?? 0}）</h3>
+        {!product.skus || product.skus.length === 0 ? (
+          <div className="empty">暂无 SKU</div>
+        ) : (
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>图片</th>
+                <th>SKU 编码</th>
+                <th>规格</th>
+                <th>售价</th>
+                <th>成本价</th>
+                <th>库存</th>
+              </tr>
+            </thead>
+            <tbody>
+              {product.skus.map((sku, i) => (
+                <tr key={`${sku.sku_code}-${i}`}>
+                  <td>
+                    {sku.image_url ? <img className="thumb" src={sku.image_url} alt="" /> : '-'}
+                  </td>
+                  <td className="mono">{sku.sku_code}</td>
+                  <td>{attrValsText(sku.attr_vals)}</td>
+                  <td>{sku.price_sale ?? '-'}</td>
+                  <td>{sku.price_cost ?? '-'}</td>
+                  <td>{sku.stock}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}

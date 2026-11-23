@@ -1,0 +1,477 @@
+use crate::{
+    auth::{tenant_from_plugin_key, AuthUser},
+    error::{ok, ApiError, ApiResult},
+    tiktok,
+    AppState,
+};
+use axum::{
+    extract::{Path, Query, State},
+    http::request::Parts,
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+// ---------- shared helpers ----------
+
+fn s(v: &Value, key: &str) -> String {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+}
+fn f(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+}
+fn i(v: &Value, key: &str) -> i64 {
+    v.get(key).and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64))).unwrap_or(0)
+}
+
+#[derive(sqlx::FromRow)]
+struct ProductRow {
+    id: Uuid,
+    shop_id: Option<Uuid>,
+    source: String,
+    status: String,
+    title: String,
+    description: String,
+    desc_html: String,
+    currency: String,
+    price_min: Option<f64>,
+    price_max: Option<f64>,
+    stock_total: i64,
+    main_image_url: String,
+    images: Value,
+    video_url: String,
+    category_id: Option<String>,
+    category_code: Option<String>,
+    category_name: Option<String>,
+    variants: Value,
+    shop_name: String,
+}
+
+async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<Value> {
+    let row: Option<ProductRow> = sqlx::query_as(
+        "SELECT id, shop_id, source, status, title, description, desc_html, currency,
+                price_min::float8 AS price_min, price_max::float8 AS price_max, stock_total,
+                main_image_url, images, video_url, category_id, category_code, category_name, variants,
+                COALESCE((SELECT shop_name FROM shops WHERE id = products.shop_id),'') AS shop_name
+         FROM products WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let r = row.ok_or_else(|| ApiError::not_found("product not found"))?;
+    let skus: Vec<(Uuid, String, Value, String, Option<f64>, Option<f64>, Option<f64>, i64)> = sqlx::query_as(
+        "SELECT id, sku_code, attr_vals, image_url, price_cost::float8, price_buy::float8, price_sale::float8, stock FROM product_skus WHERE product_id = $1 ORDER BY created_at",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(json!({
+        "id": r.id, "shop_id": r.shop_id, "source": r.source, "status": r.status, "title": r.title,
+        "description": r.description, "desc_html": r.desc_html, "currency": r.currency, "price_min": r.price_min, "price_max": r.price_max,
+        "stock_total": r.stock_total, "main_image_url": r.main_image_url, "images": r.images, "video_url": r.video_url,
+        "category_id": r.category_id, "category_code": r.category_code, "category_name": r.category_name, "variants": r.variants, "shop_name": r.shop_name,
+        "skus": skus.iter().map(|k| json!({
+            "id": k.0, "sku_code": k.1, "attr_vals": k.2, "image_url": k.3,
+            "price_cost": k.4, "price_buy": k.5, "price_sale": k.6, "stock": k.7
+        })).collect::<Vec<_>>()
+    }))
+}
+
+// ---------- products (admin) ----------
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    pub status: Option<String>,
+    pub shop_id: Option<Uuid>,
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+}
+
+pub async fn list_products(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<Json<Value>> {
+    let page = q.page.unwrap_or(1).max(1);
+    let size = q.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * size;
+    let like = format!("%{}%", q.q.clone().unwrap_or_default());
+    let rows: Vec<(Uuid, String, String, String, String, Option<f64>, Option<f64>, i64, String, Option<String>, Option<String>, i64, chrono::DateTime<chrono::Utc>, i64)> =
+        sqlx::query_as(
+            "SELECT p.id, p.title, p.main_image_url, p.currency, p.status, p.price_min::float8, p.price_max::float8, p.stock_total,
+                    p.source, p.ext_code, p.from_plat, COALESCE((SELECT shop_name FROM shops WHERE id = p.shop_id),''),
+                    p.updated_at, (SELECT COUNT(*) FROM product_skus WHERE product_id = p.id)
+             FROM products p
+             WHERE p.tenant_id = $1
+               AND ($2::text IS NULL OR p.status = $2)
+               AND ($3::uuid IS NULL OR p.shop_id = $3)
+               AND p.title ILIKE $4
+             ORDER BY p.updated_at DESC LIMIT $5 OFFSET $6",
+        )
+        .bind(user.tenant_id)
+        .bind(q.status.clone())
+        .bind(q.shop_id)
+        .bind(&like)
+        .bind(size)
+        .bind(offset)
+        .fetch_all(&state.pool)
+        .await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM products WHERE tenant_id = $1 AND ($2::text IS NULL OR status = $2) AND ($3::uuid IS NULL OR shop_id = $3) AND title ILIKE $4",
+    )
+    .bind(user.tenant_id)
+    .bind(q.status.clone())
+    .bind(q.shop_id)
+    .bind(&like)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(ok(json!({
+        "total": total, "page": page, "page_size": size,
+        "items": rows.iter().map(|r| json!({
+            "id": r.0, "title": r.1, "main_image_url": r.2, "currency": r.3, "status": r.4,
+            "price_min": r.5, "price_max": r.6, "stock_total": r.7, "source": r.8,
+            "ext_code": r.9, "from_plat": r.10, "shop_name": r.11, "updated_at": r.12, "sku_count": r.13
+        })).collect::<Vec<_>>()
+    })))
+}
+
+pub async fn get_product(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    Ok(ok(product_json(&state, user.tenant_id, id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct StatusReq {
+    pub status: String,
+}
+
+pub async fn update_product_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<StatusReq>,
+) -> ApiResult<Json<Value>> {
+    if !["draft", "pending_publish", "site_product"].contains(&req.status.as_str()) {
+        return Err(ApiError::bad("invalid status"));
+    }
+    let cur: Option<String> = sqlx::query_scalar("SELECT status FROM products WHERE id = $1 AND tenant_id = $2")
+        .bind(id)
+        .bind(user.tenant_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let cur = cur.ok_or_else(|| ApiError::not_found("product not found"))?;
+    let allowed = matches!(
+        (cur.as_str(), req.status.as_str()),
+        ("draft", "pending_publish") | ("pending_publish", "draft") | ("pending_publish", "site_product") | ("site_product", "pending_publish")
+    );
+    if !allowed && cur != req.status {
+        return Err(ApiError::bad(format!("cannot move product from {cur} to {}", req.status)));
+    }
+    sqlx::query("UPDATE products SET status = $1, updated_at = now() WHERE id = $2")
+        .bind(&req.status)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    Ok(ok(product_json(&state, user.tenant_id, id).await?))
+}
+
+/// Publish a pending product to TikTok Shop. Requires the product to carry a
+/// TikTok-ready payload in raw_payload.tiktok_create (images must already be
+/// uploaded to TikTok, category/attributes resolved) — see docs/DESIGN.md.
+pub async fn publish_product(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let row: Option<(Option<Uuid>, String, Option<Value>)> = sqlx::query_as(
+        "SELECT shop_id, status, raw_payload FROM products WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(user.tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (shop_id, status, raw) = row.ok_or_else(|| ApiError::not_found("product not found"))?;
+    if status != "pending_publish" {
+        return Err(ApiError::bad("only pending_publish products can be published"));
+    }
+    let shop_id = shop_id.ok_or_else(|| ApiError::bad("product has no target shop"))?;
+    let payload = raw
+        .as_ref()
+        .and_then(|r| r.get("tiktok_create"))
+        .cloned()
+        .ok_or_else(|| ApiError::bad("product is missing raw_payload.tiktok_create (TikTok category/attributes/image URIs not prepared yet)"))?;
+    let app_id: Option<Uuid> = sqlx::query_scalar("SELECT platform_app_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .flatten();
+    let app = crate::routes::shops::load_app(&state, app_id.ok_or_else(|| ApiError::bad("shop has no platform app"))?).await?;
+    let (access_token, cipher) = crate::routes::shops::shop_token(&state, shop_id).await?;
+    let data = tiktok::create_product(&state.http, &app, &access_token, &cipher, payload)
+        .await
+        .map_err(ApiError::from)?;
+    let tiktok_id = data.get("product_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    sqlx::query("UPDATE products SET status = 'site_product', tiktok_product_id = NULLIF($1,''), updated_at = now() WHERE id = $2")
+        .bind(&tiktok_id)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    Ok(ok(json!({"product_id": id, "tiktok_product_id": tiktok_id, "status": "site_product"})))
+}
+
+// ---------- orders (admin) ----------
+
+#[derive(Deserialize)]
+pub struct OrderQuery {
+    pub shop_id: Option<Uuid>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+}
+
+pub async fn list_orders(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<OrderQuery>,
+) -> ApiResult<Json<Value>> {
+    let page = q.page.unwrap_or(1).max(1);
+    let size = q.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * size;
+    let like = format!("%{}%", q.q.clone().unwrap_or_default());
+    let rows: Vec<(Uuid, String, String, String, Option<f64>, String, Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>, i64)> =
+        sqlx::query_as(
+            "SELECT o.id, o.tiktok_order_id, o.status, o.currency, o.total_amount::float8, o.buyer_name, o.platform_create_time, o.synced_at,
+                    (SELECT COUNT(*) FROM order_items WHERE order_id = o.id)
+             FROM orders o
+             WHERE o.tenant_id = $1 AND ($2::uuid IS NULL OR o.shop_id = $2)
+               AND ($3::text IS NULL OR o.status = $3) AND o.tiktok_order_id ILIKE $4
+             ORDER BY o.platform_create_time DESC NULLS LAST LIMIT $5 OFFSET $6",
+        )
+        .bind(user.tenant_id)
+        .bind(q.shop_id)
+        .bind(q.status.clone())
+        .bind(&like)
+        .bind(size)
+        .bind(offset)
+        .fetch_all(&state.pool)
+        .await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orders WHERE tenant_id = $1 AND ($2::uuid IS NULL OR shop_id = $2) AND ($3::text IS NULL OR status = $3) AND tiktok_order_id ILIKE $4",
+    )
+    .bind(user.tenant_id)
+    .bind(q.shop_id)
+    .bind(q.status.clone())
+    .bind(&like)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(ok(json!({
+        "total": total, "page": page, "page_size": size,
+        "items": rows.iter().map(|r| json!({
+            "id": r.0, "tiktok_order_id": r.1, "status": r.2, "currency": r.3, "total_amount": r.4,
+            "buyer_name": r.5, "platform_create_time": r.6, "synced_at": r.7, "item_count": r.8
+        })).collect::<Vec<_>>()
+    })))
+}
+
+pub async fn get_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let row: Option<(Uuid, Uuid, String, String, String, Option<f64>, Option<f64>, String, Option<chrono::DateTime<chrono::Utc>>, Option<Value>)> =
+        sqlx::query_as(
+            "SELECT id, shop_id, tiktok_order_id, status, currency, total_amount::float8, payment_amount::float8, buyer_name, platform_create_time, raw_payload
+             FROM orders WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(user.tenant_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let r = row.ok_or_else(|| ApiError::not_found("order not found"))?;
+    let items: Vec<(String, String, String, String, i64, Option<f64>)> = sqlx::query_as(
+        "SELECT product_name, seller_sku, tiktok_product_id, image_url, quantity, price::float8 FROM order_items WHERE order_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(ok(json!({
+        "id": r.0, "shop_id": r.1, "tiktok_order_id": r.2, "status": r.3, "currency": r.4,
+        "total_amount": r.5, "payment_amount": r.6, "buyer_name": r.7, "platform_create_time": r.8,
+        "raw_payload": r.9,
+        "items": items.iter().map(|it| json!({
+            "product_name": it.0, "seller_sku": it.1, "tiktok_product_id": it.2,
+            "image_url": it.3, "quantity": it.4, "price": it.5
+        })).collect::<Vec<_>>()
+    })))
+}
+
+// ---------- plugin ingestion ----------
+
+pub async fn plugin_list_shops(State(state): State<AppState>, parts: Parts) -> ApiResult<Json<Value>> {
+    let tenant_id = tenant_from_plugin_key(&state, &parts).await?;
+    let rows: Vec<(Uuid, String, String, String, String)> = sqlx::query_as(
+        "SELECT id, shop_name, shop_id_external, region, status FROM shops WHERE tenant_id = $1 ORDER BY created_at",
+    )
+    .bind(tenant_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(ok(rows
+        .iter()
+        .map(|r| json!({"id": r.0, "shop_name": r.1, "shop_id_external": r.2, "region": r.3, "status": r.4}))
+        .collect::<Vec<_>>()))
+}
+
+/// Accepts the chuhaidaren plugin's canonical goodsInfo object and creates (or
+/// updates, idempotent by extCode) a draft product in this ERP.
+pub async fn plugin_create_product(
+    State(state): State<AppState>,
+    parts: Parts,
+    Json(goods): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let tenant_id = tenant_from_plugin_key(&state, &parts).await?;
+
+    let ext_code = s(&goods, "extCode");
+    if ext_code.is_empty() {
+        return Err(ApiError::bad("extCode is required"));
+    }
+    let title = {
+        let en = s(&goods, "enName");
+        if !en.is_empty() { en } else { s(&goods, "name") }
+    };
+    if title.is_empty() {
+        return Err(ApiError::bad("enName/name is required"));
+    }
+
+    // target shop: explicit targetShopId (ERP shop uuid) wins; tiktokPop.shopId /
+    // shopId are Dianxiaomi ids and are kept in raw_payload only.
+    let shop_id: Option<Uuid> = s(&goods, "targetShopId").parse().ok();
+    if let Some(sid) = shop_id {
+        let owned: Option<Uuid> = sqlx::query_scalar("SELECT id FROM shops WHERE id = $1 AND tenant_id = $2")
+            .bind(sid)
+            .bind(tenant_id)
+            .fetch_optional(&state.pool)
+            .await?;
+        if owned.is_none() {
+            return Err(ApiError::bad("targetShopId does not belong to this tenant"));
+        }
+    }
+
+    // images: mainImgUrl may be "a|b|c"; sliderImgUrls may be an array.
+    let mut images: Vec<String> = Vec::new();
+    let main = s(&goods, "mainImgUrl");
+    for part in main.split('|') {
+        if !part.is_empty() {
+            images.push(part.to_string());
+        }
+    }
+    if let Some(arr) = goods.get("sliderImgUrls").and_then(|v| v.as_array()) {
+        for u in arr.iter().filter_map(|v| v.as_str()) {
+            if !images.contains(&u.to_string()) {
+                images.push(u.to_string());
+            }
+        }
+    }
+    let main_image = images.first().cloned().unwrap_or_default();
+
+    let sku_arr = goods.get("skuArr").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut prices: Vec<f64> = sku_arr.iter().filter_map(|k| f(k, "priceBuy").or_else(|| f(k, "priceCost"))).collect();
+    if prices.is_empty() {
+        if let Some(p) = f(&goods, "priceBuy").or_else(|| f(&goods, "priceCost")) {
+            prices.push(p);
+        }
+    }
+    let price_min = prices.iter().cloned().fold(f64::INFINITY, f64::min);
+    let price_max = prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let stock_total: i64 = if !sku_arr.is_empty() {
+        sku_arr.iter().map(|k| i(k, "stock")).sum()
+    } else {
+        i(&goods, "stock")
+    };
+
+    let tiktok_pop = goods.get("tiktokPop").cloned().unwrap_or(json!({}));
+    let cates = tiktok_pop.get("cates").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let category_id = cates.last().and_then(|v| v.as_str().map(|x| x.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())));
+
+    let mut tx = state.pool.begin().await?;
+    let product_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO products (tenant_id, shop_id, source, status, ext_code, from_plat, source_spu_code, source_url,
+                               title, description, desc_html, currency, price_min, price_max, stock_total,
+                               main_image_url, images, video_url, category_id, category_code, category_name, brand,
+                               variants, package_length, package_width, package_height, package_weight, raw_payload)
+         VALUES ($1,$2,'plugin','draft',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+         ON CONFLICT (tenant_id, ext_code, COALESCE(shop_id, '00000000-0000-0000-0000-000000000000'::uuid)) WHERE ext_code IS NOT NULL
+         DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description, desc_html = EXCLUDED.desc_html,
+                       price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max, stock_total = EXCLUDED.stock_total,
+                       main_image_url = EXCLUDED.main_image_url, images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload,
+                       updated_at = now()
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(shop_id)
+    .bind(&ext_code)
+    .bind(s(&goods, "fromPlat"))
+    .bind(s(&goods, "spuCode"))
+    .bind(s(&goods, "linkUrl"))
+    .bind(&title)
+    .bind(s(&goods, "description"))
+    .bind(s(&goods, "descHtml"))
+    .bind(if s(&goods, "currency").is_empty() { "USD".to_string() } else { s(&goods, "currency") })
+    .bind(if prices.is_empty() { None } else { Some(price_min) })
+    .bind(if prices.is_empty() { None } else { Some(price_max) })
+    .bind(stock_total)
+    .bind(&main_image)
+    .bind(json!(images))
+    .bind(s(&goods, "videoUrl"))
+    .bind(&category_id)
+    .bind(s(&goods, "cateCode"))
+    .bind(s(&goods, "cateName"))
+    .bind(s(&goods, "brand"))
+    .bind(goods.get("skuVariant").cloned().unwrap_or(json!([])))
+    .bind(f(&goods, "packageLength"))
+    .bind(f(&goods, "packageWidth"))
+    .bind(f(&goods, "packageHeight"))
+    .bind(f(&goods, "packageWeight"))
+    .bind(&goods)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM product_skus WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+    for sku in &sku_arr {
+        sqlx::query(
+            "INSERT INTO product_skus (product_id, sku_code, attr_vals, image_url, currency, price_cost, price_buy, price_sale, stock)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(product_id)
+        .bind(s(sku, "skuCode"))
+        .bind(sku.get("skuAttrVal").cloned().unwrap_or(json!([])))
+        .bind(s(sku, "skuImgUrl"))
+        .bind(if s(sku, "currency").is_empty() { s(&goods, "currency") } else { s(sku, "currency") })
+        .bind(f(sku, "priceCost"))
+        .bind(f(sku, "priceBuy"))
+        .bind(f(sku, "priceBuy"))
+        .bind(i(sku, "stock"))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query("INSERT INTO plugin_submissions (tenant_id, product_id, ext_code, payload) VALUES ($1,$2,$3,$4)")
+        .bind(tenant_id)
+        .bind(product_id)
+        .bind(&ext_code)
+        .bind(&goods)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    Ok(ok(json!({"erpProductId": product_id, "status": "draft"})))
+}

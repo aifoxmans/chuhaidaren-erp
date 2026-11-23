@@ -1,0 +1,312 @@
+use crate::{routes::shops, tiktok, AppState};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> Result<()> {
+    let row: Option<(Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT s.platform_app_id, t.refresh_token FROM shops s JOIN shop_tokens t ON t.shop_id = s.id
+         WHERE s.id = $1 AND s.tenant_id = $2",
+    )
+    .bind(shop_id)
+    .bind(tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (platform_app_id, refresh) = row.ok_or_else(|| anyhow!("shop/token not found"))?;
+    let platform_app_id = platform_app_id.ok_or_else(|| anyhow!("shop has no platform app"))?;
+    let app = shops::load_app(state, platform_app_id).await.map_err(|e| anyhow!(e.msg))?;
+    let tokens = tiktok::refresh_token(&state.http, &app, &refresh).await?;
+    shops::save_tokens(state, shop_id, &tokens).await?;
+    sqlx::query("UPDATE shops SET status = 'authorized', updated_at = now() WHERE id = $1")
+        .bind(shop_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
+}
+
+async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp, String, String, Uuid)> {
+    let row: Option<(Option<Uuid>, Uuid)> = sqlx::query_as("SELECT platform_app_id, tenant_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let (app_id, tenant_id) = row.ok_or_else(|| anyhow!("shop not found"))?;
+    let app = shops::load_app(state, app_id.ok_or_else(|| anyhow!("shop has no platform app"))?)
+        .await
+        .map_err(|e| anyhow!(e.msg))?;
+    let (access_token, cipher) = shops::shop_token(state, shop_id).await.map_err(|e| anyhow!(e.msg))?;
+    Ok((app, access_token, cipher, tenant_id))
+}
+
+fn ts(v: &Value, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    v.get(key)
+        .and_then(|x| x.as_i64())
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+}
+
+async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid) -> Result<(i64, i64)> {
+    let (app, token, cipher, tenant_id) = shop_ctx(state, shop_id).await?;
+    let mut page_token = String::new();
+    let (mut fetched, mut upserted) = (0i64, 0i64);
+    loop {
+        let data = tiktok::search_products(&state.http, &app, &token, &cipher, &page_token).await?;
+        let items = data.get("products").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        for p in &items {
+            fetched += 1;
+            let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if pid.is_empty() {
+                continue;
+            }
+            let title = p.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let mut images: Vec<String> = Vec::new();
+            if let Some(imgs) = p.get("main_images").and_then(|v| v.as_array()) {
+                for im in imgs {
+                    if let Some(urls) = im.get("urls").and_then(|v| v.as_array()) {
+                        if let Some(u) = urls.first().and_then(|v| v.as_str()) {
+                            images.push(u.to_string());
+                        }
+                    }
+                }
+            }
+            let skus = p.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let mut stock: i64 = 0;
+            let mut prices: Vec<f64> = Vec::new();
+            for sk in &skus {
+                if let Some(inv) = sk.get("inventory").and_then(|v| v.as_array()) {
+                    for iv in inv {
+                        stock += iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0);
+                    }
+                }
+                if let Some(pr) = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()) {
+                    if let Ok(x) = pr.parse::<f64>() {
+                        prices.push(x);
+                    }
+                }
+            }
+            let currency = skus
+                .first()
+                .and_then(|sk| sk.get("price"))
+                .and_then(|pr| pr.get("currency"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("USD")
+                .to_string();
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO products (tenant_id, shop_id, source, status, tiktok_product_id, title, currency,
+                                       price_min, price_max, stock_total, main_image_url, images, raw_payload)
+                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                 ON CONFLICT (shop_id, tiktok_product_id) WHERE tiktok_product_id IS NOT NULL
+                 DO UPDATE SET title = EXCLUDED.title, price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max,
+                               stock_total = EXCLUDED.stock_total, main_image_url = EXCLUDED.main_image_url,
+                               images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload, updated_at = now()
+                 RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(shop_id)
+            .bind(&pid)
+            .bind(&title)
+            .bind(&currency)
+            .bind(prices.iter().cloned().fold(f64::INFINITY, f64::min).is_finite().then(|| prices.iter().cloned().fold(f64::INFINITY, f64::min)))
+            .bind(prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max).is_finite().then(|| prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max)))
+            .bind(stock)
+            .bind(images.first().cloned().unwrap_or_default())
+            .bind(json!(images))
+            .bind(p)
+            .fetch_one(&state.pool)
+            .await?;
+            sqlx::query("DELETE FROM product_skus WHERE product_id = $1").bind(id).execute(&state.pool).await?;
+            for sk in &skus {
+                let q: i64 = sk
+                    .get("inventory")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().map(|iv| iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0)).sum())
+                    .unwrap_or(0);
+                let price = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+                sqlx::query(
+                    "INSERT INTO product_skus (product_id, sku_code, tiktok_sku_id, attr_vals, currency, price_sale, stock)
+                     VALUES ($1,$2,$3,'[]'::jsonb,$4,$5,$6)",
+                )
+                .bind(id)
+                .bind(sk.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
+                .bind(sk.get("id").and_then(|v| v.as_str()).unwrap_or_default())
+                .bind(&currency)
+                .bind(price)
+                .bind(q)
+                .execute(&state.pool)
+                .await?;
+            }
+            upserted += 1;
+        }
+        page_token = data.get("next_page_token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if page_token.is_empty() || items.is_empty() {
+            break;
+        }
+    }
+    Ok((fetched, upserted))
+}
+
+async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid) -> Result<(i64, i64)> {
+    let _ = job_id;
+    let (app, token, cipher, tenant_id) = shop_ctx(state, shop_id).await?;
+    // incremental from last synced platform_update_time, else 90 days back
+    let from: i64 = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+        "SELECT MAX(platform_update_time) FROM orders WHERE shop_id = $1",
+    )
+    .bind(shop_id)
+    .fetch_one(&state.pool)
+    .await?
+    .map(|t| t.timestamp())
+    .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).timestamp());
+    let mut page_token = String::new();
+    let (mut fetched, mut upserted) = (0i64, 0i64);
+    loop {
+        let data = tiktok::search_orders(&state.http, &app, &token, &cipher, from, &page_token).await?;
+        let items = data.get("orders").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        for o in &items {
+            fetched += 1;
+            let oid = o.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if oid.is_empty() {
+                continue;
+            }
+            let payment = o.get("payment").cloned().unwrap_or(json!({}));
+            let total = payment.get("total_amount").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+            let currency = payment.get("currency").and_then(|v| v.as_str()).unwrap_or("USD").to_string();
+            let buyer = o
+                .get("recipient_address")
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO orders (tenant_id, shop_id, tiktok_order_id, status, fulfillment_type, currency,
+                                     total_amount, payment_amount, buyer_uid, buyer_name,
+                                     platform_create_time, platform_update_time, raw_payload, synced_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12, now())
+                 ON CONFLICT (shop_id, tiktok_order_id) DO UPDATE SET
+                   status = EXCLUDED.status, total_amount = EXCLUDED.total_amount,
+                   platform_update_time = EXCLUDED.platform_update_time,
+                   raw_payload = EXCLUDED.raw_payload, synced_at = now()
+                 RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(shop_id)
+            .bind(&oid)
+            .bind(o.get("status").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(o.get("fulfillment_type").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(&currency)
+            .bind(total)
+            .bind(o.get("user_id").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(&buyer)
+            .bind(ts(o, "create_time"))
+            .bind(ts(o, "update_time"))
+            .bind(o)
+            .fetch_one(&state.pool)
+            .await?;
+            sqlx::query("DELETE FROM order_items WHERE order_id = $1").bind(id).execute(&state.pool).await?;
+            if let Some(lines) = o.get("line_items").and_then(|v| v.as_array()) {
+                for li in lines {
+                    sqlx::query(
+                        "INSERT INTO order_items (order_id, tiktok_product_id, tiktok_sku_id, seller_sku, product_name, image_url, quantity, price, currency)
+                         VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8)",
+                    )
+                    .bind(id)
+                    .bind(li.get("product_id").and_then(|v| v.as_str()).unwrap_or_default())
+                    .bind(li.get("sku_id").and_then(|v| v.as_str()).unwrap_or_default())
+                    .bind(li.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
+                    .bind(li.get("product_name").and_then(|v| v.as_str()).unwrap_or_default())
+                    .bind(li.get("sku_image").and_then(|v| v.as_str()).unwrap_or_default())
+                    .bind(li.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok()))
+                    .bind(&currency)
+                    .execute(&state.pool)
+                    .await?;
+                }
+            }
+            upserted += 1;
+        }
+        page_token = data.get("next_page_token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if page_token.is_empty() || items.is_empty() {
+            break;
+        }
+    }
+    Ok((fetched, upserted))
+}
+
+pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) -> Result<()> {
+    sqlx::query("UPDATE sync_jobs SET status = 'running', started_at = now() WHERE id = $1")
+        .bind(job_id)
+        .execute(&state.pool)
+        .await?;
+    let result = match kind {
+        "products" => sync_products(state, job_id, shop_id).await,
+        "orders" => sync_orders(state, job_id, shop_id).await,
+        other => Err(anyhow!("unknown job kind {other}")),
+    };
+    match result {
+        Ok((fetched, upserted)) => {
+            sqlx::query("UPDATE sync_jobs SET status = 'succeeded', fetched_count = $1, upserted_count = $2, finished_at = now() WHERE id = $3")
+                .bind(fetched)
+                .bind(upserted)
+                .bind(job_id)
+                .execute(&state.pool)
+                .await?;
+            Ok(())
+        }
+        Err(e) => {
+            sqlx::query("UPDATE sync_jobs SET status = 'failed', error = $1, finished_at = now() WHERE id = $2")
+                .bind(e.to_string())
+                .bind(job_id)
+                .execute(&state.pool)
+                .await?;
+            Err(e)
+        }
+    }
+}
+
+/// Background loops: pending sync jobs every 15s; token refresh scan every hour.
+pub fn spawn(state: AppState) {
+    let s1 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            tick.tick().await;
+            let job: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+                "SELECT id, shop_id, kind FROM sync_jobs WHERE status = 'pending' ORDER BY created_at LIMIT 1",
+            )
+            .fetch_optional(&s1.pool)
+            .await
+            .ok()
+            .flatten();
+            if let Some((job_id, Some(shop_id), kind)) = job {
+                if let Err(e) = run_job(&s1, job_id, shop_id, &kind).await {
+                    tracing::warn!("sync job {job_id} failed: {e}");
+                }
+            }
+        }
+    });
+
+    let s2 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            // refresh tokens expiring within 24h
+            let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT s.id, s.tenant_id FROM shops s JOIN shop_tokens t ON t.shop_id = s.id
+                 WHERE t.access_token_expires_at < now() + interval '24 hours' AND s.status = 'authorized'",
+            )
+            .fetch_all(&s2.pool)
+            .await
+            .unwrap_or_default();
+            for (shop_id, tenant_id) in rows {
+                match refresh_shop(&s2, tenant_id, shop_id).await {
+                    Ok(()) => tracing::info!("refreshed token for shop {shop_id}"),
+                    Err(e) => {
+                        tracing::warn!("token refresh failed for shop {shop_id}: {e}");
+                        let _ = sqlx::query("UPDATE shops SET status = 'token_expired' WHERE id = $1")
+                            .bind(shop_id)
+                            .execute(&s2.pool)
+                            .await;
+                    }
+                }
+            }
+        }
+    });
+}

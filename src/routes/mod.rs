@@ -1,0 +1,222 @@
+pub mod catalog;
+pub mod shops;
+
+use crate::{
+    auth::{self, AuthUser},
+    error::{ok, ApiError, ApiResult},
+    AppState,
+};
+use axum::{extract::State, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+// ---------- auth / tenant registration ----------
+
+#[derive(Deserialize)]
+pub struct RegisterReq {
+    pub tenant_name: String,
+    pub email: String,
+    pub password: String,
+}
+
+pub async fn register(State(state): State<AppState>, Json(req): Json<RegisterReq>) -> ApiResult<Json<Value>> {
+    if req.tenant_name.trim().is_empty() || req.email.trim().is_empty() || req.password.len() < 6 {
+        return Err(ApiError::bad("tenant_name/email required, password >= 6 chars"));
+    }
+    let slug = slugify(&req.tenant_name);
+    let mut tx = state.pool.begin().await?;
+    let tenant_id: Uuid = sqlx::query_scalar("INSERT INTO tenants (name, slug) VALUES ($1,$2) RETURNING id")
+        .bind(&req.tenant_name)
+        .bind(&slug)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| ApiError::bad("tenant slug already exists"))?;
+    let hash = auth::hash_password(&req.password)?;
+    let user_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1,$2,$3,'admin') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(&req.email)
+    .bind(&hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let token = auth::make_jwt(&state, user_id, tenant_id, &req.email, "admin")?;
+    Ok(ok(json!({
+        "token": token,
+        "user": {"id": user_id, "email": req.email, "role": "admin", "tenant_id": tenant_id},
+        "tenant": {"id": tenant_id, "name": req.tenant_name, "slug": slug}
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    pub email: String,
+    pub password: String,
+}
+
+pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> ApiResult<Json<Value>> {
+    let row: Option<(Uuid, Uuid, String, String, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.tenant_id, u.password_hash, u.role, t.name, t.slug FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.email = $1 ORDER BY u.created_at LIMIT 1",
+    )
+    .bind(&req.email)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (user_id, tenant_id, hash, role, tname, slug) =
+        row.ok_or_else(|| ApiError::unauthorized("email or password incorrect"))?;
+    if !auth::verify_password(&req.password, &hash) {
+        return Err(ApiError::unauthorized("email or password incorrect"));
+    }
+    let token = auth::make_jwt(&state, user_id, tenant_id, &req.email, &role)?;
+    Ok(ok(json!({
+        "token": token,
+        "user": {"id": user_id, "email": req.email, "role": role, "tenant_id": tenant_id},
+        "tenant": {"id": tenant_id, "name": tname, "slug": slug}
+    })))
+}
+
+fn slugify(name: &str) -> String {
+    let base: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if base.is_empty() {
+        format!("tenant-{}", &Uuid::new_v4().simple().to_string()[..8])
+    } else {
+        base
+    }
+}
+
+// ---------- tenant ----------
+
+pub async fn tenant_me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    let t: (Uuid, String, String, Option<String>, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT id, name, slug, plugin_api_key_prefix, created_at FROM tenants WHERE id = $1",
+    )
+    .bind(user.tenant_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let users: Vec<(Uuid, String, String, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as("SELECT id, email, role, created_at FROM users WHERE tenant_id = $1 ORDER BY created_at")
+            .bind(user.tenant_id)
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(ok(json!({
+        "tenant": {"id": t.0, "name": t.1, "slug": t.2, "plugin_api_key_prefix": t.3, "created_at": t.4},
+        "users": users.iter().map(|u| json!({"id": u.0, "email": u.1, "role": u.2, "created_at": u.3})).collect::<Vec<_>>()
+    })))
+}
+
+pub async fn rotate_plugin_key(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    let key = auth::new_plugin_api_key();
+    let hash = auth::sha256_hex(&key);
+    let prefix = key[..12].to_string();
+    sqlx::query("UPDATE tenants SET plugin_api_key_hash = $1, plugin_api_key_prefix = $2, updated_at = now() WHERE id = $3")
+        .bind(&hash)
+        .bind(&prefix)
+        .bind(user.tenant_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(ok(json!({"plugin_api_key": key, "plugin_api_key_prefix": prefix})))
+}
+
+// ---------- platforms ----------
+
+pub async fn list_platforms(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
+    let rows: Vec<(Uuid, String, String, bool, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as("SELECT id, code, name, enabled, created_at FROM platforms ORDER BY created_at")
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(ok(rows
+        .iter()
+        .map(|r| json!({"id": r.0, "code": r.1, "name": r.2, "enabled": r.3, "created_at": r.4}))
+        .collect::<Vec<_>>()))
+}
+
+#[derive(Deserialize)]
+pub struct PlatformReq {
+    pub code: String,
+    pub name: String,
+}
+
+pub async fn create_platform(State(state): State<AppState>, _user: AuthUser, Json(req): Json<PlatformReq>) -> ApiResult<Json<Value>> {
+    let id: Uuid = sqlx::query_scalar("INSERT INTO platforms (code, name) VALUES ($1,$2) RETURNING id")
+        .bind(&req.code)
+        .bind(&req.name)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|_| ApiError::bad("platform code already exists"))?;
+    Ok(ok(json!({"id": id, "code": req.code, "name": req.name, "enabled": true})))
+}
+
+pub async fn list_platform_apps(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
+    let rows: Vec<(Uuid, Uuid, String, String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT id, platform_id, region, app_key, service_id, api_base_url, auth_base_url, redirect_url, status FROM platform_apps ORDER BY created_at",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(ok(rows
+        .iter()
+        .map(|r| json!({
+            "id": r.0, "platform_id": r.1, "region": r.2, "app_key": r.3, "service_id": r.4,
+            "api_base_url": r.5, "auth_base_url": r.6, "redirect_url": r.7, "status": r.8
+        }))
+        .collect::<Vec<_>>()))
+}
+
+#[derive(Deserialize)]
+pub struct PlatformAppReq {
+    pub platform_code: String,
+    pub region: String,
+    pub app_key: String,
+    pub app_secret: String,
+    pub service_id: String,
+    pub api_base_url: String,
+    pub auth_base_url: String,
+    pub redirect_url: String,
+}
+
+pub async fn create_platform_app(State(state): State<AppState>, _user: AuthUser, Json(req): Json<PlatformAppReq>) -> ApiResult<Json<Value>> {
+    let platform_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM platforms WHERE code = $1")
+        .bind(&req.platform_code)
+        .fetch_optional(&state.pool)
+        .await?;
+    let platform_id = platform_id.ok_or_else(|| ApiError::bad("unknown platform_code"))?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO platform_apps (platform_id, region, app_key, app_secret, service_id, api_base_url, auth_base_url, redirect_url)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+    )
+    .bind(platform_id)
+    .bind(&req.region)
+    .bind(&req.app_key)
+    .bind(&req.app_secret)
+    .bind(&req.service_id)
+    .bind(&req.api_base_url)
+    .bind(&req.auth_base_url)
+    .bind(&req.redirect_url)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(ok(json!({"id": id})))
+}
+
+// ---------- sync jobs ----------
+
+pub async fn list_sync_jobs(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    let rows: Vec<(Uuid, Option<Uuid>, String, String, i64, i64, Option<String>, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as(
+            "SELECT id, shop_id, kind, status, fetched_count, upserted_count, error, created_at FROM sync_jobs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50",
+        )
+        .bind(user.tenant_id)
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(ok(json!({"items": rows.iter().map(|r| json!({
+        "id": r.0, "shop_id": r.1, "kind": r.2, "status": r.3,
+        "fetched_count": r.4, "upserted_count": r.5, "error": r.6, "created_at": r.7
+    })).collect::<Vec<_>>()})))
+}
