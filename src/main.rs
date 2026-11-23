@@ -89,6 +89,25 @@ async fn seed_platform_app(state: &AppState) {
         .await
         .unwrap_or(0);
     if count > 0 {
+        // The env is the source of truth for the app credentials: an early
+        // first boot may have seeded the row with an empty secret, so refresh
+        // the stored secret/service_id/redirect_url from env on every boot.
+        if !state.config.tiktok_app_secret.is_empty() {
+            let _ = sqlx::query(
+                "UPDATE platform_apps SET app_secret = $1, service_id = $2, redirect_url = $3
+                 WHERE app_key = $4",
+            )
+            .bind(&state.config.tiktok_app_secret)
+            .bind(&state.config.tiktok_service_id)
+            .bind(format!(
+                "{}/auth/tiktok/callback",
+                state.config.public_base_url
+            ))
+            .bind(&state.config.tiktok_app_key)
+            .execute(&state.pool)
+            .await;
+            tracing::info!("refreshed TikTok platform app credentials from env");
+        }
         return;
     }
     let platform_id: Option<uuid::Uuid> =
