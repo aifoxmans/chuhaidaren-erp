@@ -459,6 +459,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const resp = await fetch(path, { ...options, headers });
+  if (resp.status === 401 && path.startsWith('/api/auth/')) {
+    // Login/register failures are credential errors, not an expired session:
+    // surface the server's message （邮箱或密码不正确） instead of the misleading
+    // session-expired text.
+    let msg = '邮箱或密码不正确';
+    try {
+      const b = (await resp.json()) as ApiEnvelope<unknown>;
+      if (b?.msg) msg = b.msg;
+    } catch {
+      /* keep default */
+    }
+    throw new Error(msg);
+  }
   if (resp.status === 401) {
     clearAuth();
     if (window.location.pathname !== '/login') {
