@@ -1,9 +1,11 @@
 # Production compose for the server. The server only needs this file + .env;
-# the application image is built by GitHub Actions and pulled from GHCR.
-# IMAGE_TAG is injected by the deploy workflow (full commit SHA); default latest.
+# the application image is built by GitHub Actions, mirrored to Tencent TCR,
+# and pulled from there (GHCR is too slow from mainland servers).
+# IMAGE_REGISTRY/IMAGE_NAMESPACE/IMAGE_NAME/IMAGE_TAG are injected by the
+# deploy workflow; defaults below point at GHCR for local inspection.
 services:
   postgres:
-    image: postgres:16-alpine
+    image: registry.cn-shenzhen.aliyuncs.com/epur_tools/postgres:16
     restart: unless-stopped
     environment:
       POSTGRES_USER: erp
@@ -18,7 +20,7 @@ services:
       retries: 12
 
   api:
-    image: ghcr.io/aifoxmans/chuhaidaren-erp:${IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-aifoxmans}/${IMAGE_NAME:-chuhaidaren-erp}:${IMAGE_TAG:-latest}
     container_name: chuhaidaren-erp
     restart: unless-stopped
     depends_on:
@@ -34,7 +36,7 @@ services:
       PUBLIC_BASE_URL: https://erp.kuaxixing.com
       RUST_LOG: info
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8999:8080"
 
 volumes:
   pgdata:

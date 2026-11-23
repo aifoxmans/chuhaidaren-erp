@@ -6,8 +6,8 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      deploy_existing_ghcr_sha:
-        description: "Deploy an already-pushed GHCR image by full commit SHA; leave empty to build"
+      deploy_existing_sha:
+        description: "Deploy an already-mirrored TCR image by full commit SHA; leave empty to build"
         required: false
         type: string
 
@@ -22,6 +22,7 @@ concurrency:
 env:
   GHCR_REGISTRY: ghcr.io
   GHCR_IMAGE: ghcr.io/aifoxmans/chuhaidaren-erp
+  APP_TAG_PREFIX: chuhaidaren-erp
 
 jobs:
   build-and-deploy:
@@ -44,8 +45,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Configure Tencent registry authentication
+        if: ${{ inputs.deploy_existing_sha == '' }}
+        shell: bash
+        env:
+          TCR_REGISTRY: ${{ secrets.TCR_REGISTRY }}
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          from pathlib import Path
+
+          config_path = Path.home() / ".docker" / "config.json"
+          config_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+          config = json.loads(config_path.read_text()) if config_path.exists() else {}
+          credential = f"{os.environ['TCR_USERNAME']}:{os.environ['TCR_PASSWORD']}"
+          encoded = base64.b64encode(credential.encode()).decode()
+          config.setdefault("auths", {})[os.environ["TCR_REGISTRY"]] = {"auth": encoded}
+          temp_path = config_path.with_suffix(".json.tmp")
+          temp_path.write_text(json.dumps(config), encoding="utf-8")
+          temp_path.chmod(0o600)
+          temp_path.replace(config_path)
+          PY
+
       - name: Build and push Docker image
-        if: ${{ inputs.deploy_existing_ghcr_sha == '' }}
+        if: ${{ inputs.deploy_existing_sha == '' }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -54,6 +82,8 @@ jobs:
           tags: |
             ${{ env.GHCR_IMAGE }}:${{ github.sha }}
             ${{ env.GHCR_IMAGE }}:latest
+            ${{ secrets.TCR_REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/${{ secrets.TCR_REPOSITORY }}:${{ env.APP_TAG_PREFIX }}-${{ github.sha }}
+            ${{ secrets.TCR_REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/${{ secrets.TCR_REPOSITORY }}:${{ env.APP_TAG_PREFIX }}-latest
           platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -94,37 +124,46 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_TAG: ${{ inputs.deploy_existing_ghcr_sha || github.sha }}
+          IMAGE_REGISTRY: ${{ secrets.TCR_REGISTRY }}
+          IMAGE_NAMESPACE: ${{ secrets.TCR_NAMESPACE }}
+          IMAGE_NAME: ${{ secrets.TCR_REPOSITORY }}
+          IMAGE_SHA: ${{ inputs.deploy_existing_sha || github.sha }}
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "IMAGE_TAG must be a full commit SHA" >&2
+          if [[ ! "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "IMAGE_SHA must be a full commit SHA" >&2
             exit 1
           fi
+          IMAGE_TAG="${APP_TAG_PREFIX}-${IMAGE_SHA}"
           {
             printf '%s\n' "$DEPLOY_PATH"
+            printf '%s\n' "$IMAGE_REGISTRY"
+            printf '%s\n' "$IMAGE_NAMESPACE"
+            printf '%s\n' "$IMAGE_NAME"
             printf '%s\n' "$IMAGE_TAG"
-            printf '%s\n' "$GHCR_USER"
-            printf '%s' "$GHCR_TOKEN"
+            printf '%s\n' "$TCR_USERNAME"
+            printf '%s' "$TCR_PASSWORD"
             printf '\n'
             cat <<'REMOTE_SCRIPT'
             set -eu
             DEPLOY_PATH=$1
-            IMAGE_TAG=$2
-            GHCR_USER=$3
-            # The wrapper has already used the 4th stdin line (GHCR token) for
-            # `docker login ghcr.io` before exec'ing this script.
+            IMAGE_REGISTRY=$2
+            IMAGE_NAMESPACE=$3
+            IMAGE_NAME=$4
+            IMAGE_TAG=$5
+            # The wrapper has already used stdin lines 6-7 (TCR credentials)
+            # for `docker login` on the server before exec'ing this script.
             cd "$DEPLOY_PATH"
             test -f docker-compose.yml
             test -f .env
 
-            export IMAGE_TAG
+            export IMAGE_REGISTRY IMAGE_NAMESPACE IMAGE_NAME IMAGE_TAG
             docker compose config --quiet
 
             for attempt in 1 2 3; do
-              if docker compose pull api; then
+              if docker compose pull; then
                 break
               fi
               if [ "$attempt" -eq 3 ]; then
@@ -136,8 +175,8 @@ jobs:
             docker compose up -d --remove-orphans
 
             for attempt in $(seq 1 30); do
-              if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
-                echo "chuhaidaren-erp is healthy (image tag: $IMAGE_TAG)"
+              if curl -fsS http://127.0.0.1:8999/health >/dev/null 2>&1; then
+                echo "chuhaidaren-erp is healthy (image: $IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME:$IMAGE_TAG)"
                 docker compose ps
                 exit 0
               fi
@@ -158,4 +197,4 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=4 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            'IFS= read -r deploy_path && IFS= read -r image_tag && IFS= read -r ghcr_user && IFS= read -r ghcr_token && printf "%s" "$ghcr_token" | docker login ghcr.io -u "$ghcr_user" --password-stdin >/dev/null && exec sh -s -- "$deploy_path" "$image_tag" "$ghcr_user"'
+            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r tcr_user && IFS= read -r tcr_password && printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null && exec sh -s -- "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag"'
