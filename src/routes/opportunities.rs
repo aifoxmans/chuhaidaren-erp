@@ -225,8 +225,14 @@ pub async fn favorites_add(
     user: AuthUser,
     Json(body): Json<FavAddBody>,
 ) -> ApiResult<Json<Value>> {
-    if !matches!(body.kind.as_str(), "product" | "keyword" | "submission" | "ai_enabled") {
-        return Err(ApiError::bad("kind must be product|keyword|submission|ai_enabled"));
+    let kind_ok = matches!(
+        body.kind.as_str(),
+        "product" | "keyword" | "submission" | "ai_enabled"
+    ) || body.kind.starts_with("trend_");
+    if !kind_ok {
+        return Err(ApiError::bad(
+            "kind must be product|keyword|submission|ai_enabled|trend_*",
+        ));
     }
     if body.item_key.trim().is_empty() {
         return Err(ApiError::bad("item_key is required"));

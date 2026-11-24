@@ -19,6 +19,7 @@ import ProductDetail from './pages/ProductDetail';
 import ProductEdit from './pages/ProductEdit';
 import Optimizer from './pages/Optimizer';
 import Opportunities from './pages/Opportunities';
+import Trending from './pages/Trending';
 import Orders from './pages/Orders';
 import TenantPage from './pages/Tenant';
 import SyncJobs from './pages/SyncJobs';
@@ -71,7 +72,13 @@ const TENANT_GROUPS: MenuGroup[] = [
     ],
   },
   { label: '订单', items: [{ to: '/orders', label: '订单列表' }] },
-  { label: '内容', items: [{ to: '/content', label: '内容发布' }] },
+  {
+    label: '内容',
+    items: [
+      { to: '/trending', label: '带货热榜' },
+      { to: '/content', label: '内容发布' },
+    ],
+  },
   { label: '数据', items: [
     { to: '/data', label: '数据中心' },
     { to: '/finance', label: '财务' },
@@ -221,6 +228,7 @@ export default function App() {
           <Route path="/shops" element={<Shops />} />
           <Route path="/creators" element={<Creators />} />
           <Route path="/content" element={<Content />} />
+          <Route path="/trending" element={<Trending />} />
           <Route path="/data" element={<DataCenter />} />
           <Route path="/finance" element={<Finance />} />
           <Route path="/support" element={<Support />} />

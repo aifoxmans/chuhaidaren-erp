@@ -728,9 +728,15 @@ export const api = {
     request<unknown>(`/api/analytics/shop-products?shop_id=${shopId}&start_date=${start}&end_date=${end}`),
   analyticsShopVideos: (shopId: string, start: string, end: string) =>
     request<unknown>(`/api/analytics/shop-videos?shop_id=${shopId}&start_date=${start}&end_date=${end}`),
-  analyticsBestselling: (shopId: string, kind: string, date: string, timeSlot = '7D') =>
+  analyticsBestselling: (
+    shopId: string,
+    kind: string,
+    date: string,
+    timeSlot = '7D',
+    authorType?: string,
+  ) =>
     request<unknown>(
-      `/api/analytics/bestselling?shop_id=${shopId}&kind=${kind}&date=${date}&time_slot=${timeSlot}`,
+      `/api/analytics/bestselling?shop_id=${shopId}&kind=${kind}&date=${date}&time_slot=${timeSlot}${authorType ? `&author_type=${authorType}` : ''}`,
     ),
   analyticsLiveRoom: (creatorId: string, liveId: string) =>
     request<unknown>(`/api/analytics/live-room?creator_id=${creatorId}&live_id=${encodeURIComponent(liveId)}`),
