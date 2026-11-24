@@ -122,16 +122,24 @@ pub async fn list_products(
     // Official-style tab mode: TikTok-synced site products by raw lifecycle status.
     if let Some(tab) = q.tab.clone() {
         let statuses = tab_statuses(&tab);
-        let rows: Vec<(Uuid, String, String, String, Option<String>, Option<String>, Option<f64>, Option<f64>, i64, String, chrono::DateTime<chrono::Utc>, Option<Value>, i64, i64, Option<f64>, Option<f64>)> =
+        // Page rows: scalar columns only. The promo fallback (min SKU sale
+        // price inside the raw payload) is computed in SQL so the whole
+        // raw_payload blob is not shipped for 100 rows, and sales aggregates
+        // come from ONE grouped query for the page (below) instead of two
+        // per-row subqueries scanning order_items.
+        let rows: Vec<(Uuid, String, String, String, Option<String>, Option<String>, Option<f64>, Option<f64>, i64, String, chrono::DateTime<chrono::Utc>, Option<f64>, Option<f64>)> =
             sqlx::query_as(
                 "SELECT p.id, p.title, p.main_image_url, p.currency, p.tiktok_product_id,
                         p.raw_payload->>'status', p.price_min::float8, p.price_max::float8, p.stock_total,
-                        COALESCE((SELECT shop_name FROM shops WHERE id = p.shop_id),'') AS shop_name,
-                        p.updated_at, p.raw_payload,
-                        (SELECT COUNT(*) FROM product_skus WHERE product_id = p.id),
-                        COALESCE((SELECT SUM(oi.quantity)::bigint FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id)), 0),
-                        (SELECT SUM(oi.price::float8 * oi.quantity) FROM order_items oi WHERE oi.tiktok_product_id = p.tiktok_product_id AND oi.order_id IN (SELECT id FROM orders WHERE tenant_id = p.tenant_id)), p.promo_price::float8
+                        COALESCE(s.shop_name, '') AS shop_name,
+                        p.updated_at, p.promo_price::float8,
+                        (SELECT MIN((sk->'price'->>'sale_price')::float8)
+                           FROM jsonb_array_elements(
+                             CASE WHEN jsonb_typeof(p.raw_payload->'skus') = 'array'
+                                  THEN p.raw_payload->'skus' ELSE '[]'::jsonb END) AS sk
+                          WHERE sk->'price'->>'sale_price' ~ '^[0-9]+(\\.[0-9]+)?$')
                  FROM products p
+                 LEFT JOIN shops s ON s.id = p.shop_id
                  WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
                    AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
                    AND ($3::uuid IS NULL OR p.shop_id = $3)
@@ -146,6 +154,26 @@ pub async fn list_products(
             .bind(offset)
             .fetch_all(&state.pool)
             .await?;
+        // Sold count / sales amount for exactly this page's products, one pass.
+        let tt_ids: Vec<String> = rows.iter().filter_map(|r| r.4.clone()).collect();
+        let sales_rows: Vec<(String, i64, Option<f64>)> = if tt_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT oi.tiktok_product_id, COALESCE(SUM(oi.quantity), 0)::bigint,
+                        SUM(oi.price::float8 * oi.quantity)
+                 FROM order_items oi
+                 JOIN orders o ON o.id = oi.order_id
+                 WHERE o.tenant_id = $1 AND oi.tiktok_product_id = ANY($2)
+                 GROUP BY 1",
+            )
+            .bind(user.tenant_id)
+            .bind(&tt_ids)
+            .fetch_all(&state.pool)
+            .await?
+        };
+        let sales_map: std::collections::HashMap<String, (i64, Option<f64>)> =
+            sales_rows.into_iter().map(|(k, c, a)| (k, (c, a))).collect();
         let total: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM products WHERE tenant_id = $1 AND source = 'tiktok_sync'
                AND ($2::text[] IS NULL OR raw_payload->>'status' = ANY($2))
@@ -179,7 +207,7 @@ pub async fn list_products(
             "deleted": count_for(&["DELETED"]),
             "all": count_rows.iter().map(|(_, c)| *c).sum::<i64>(),
         });
-        // SKUs for the page's products (expandable rows)
+        // SKUs for the page's products (expandable rows); also gives sku_count.
         let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
         let sku_rows: Vec<(Uuid, String, Option<String>, Value, Option<f64>, i64, String)> = if ids.is_empty() {
             Vec::new()
@@ -202,24 +230,27 @@ pub async fn list_products(
         let items: Vec<Value> = rows
             .iter()
             .map(|r| {
-                // promotional price: synced activity price wins; otherwise
-                // min sku sale_price in the raw payload when below list price
-                let promo = r.15.or_else(|| r.11.as_ref().and_then(|raw| {
-                    raw.get("skus")?.as_array()?.iter().filter_map(|sk| {
-                        sk.get("price")?.get("sale_price")?.as_str()?.parse::<f64>().ok()
-                    }).fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a: f64| a.min(v))))
-                })).filter(|p| r.6.map_or(false, |min| *p < min));
+                // promotional price: synced activity price wins; otherwise the
+                // min sku sale_price from the raw payload when below list price
+                let promo = r.11.or(r.12).filter(|p| r.6.map_or(false, |min| *p < min));
+                let (sold, sales) = r
+                    .4
+                    .as_ref()
+                    .and_then(|tt| sales_map.get(tt))
+                    .map(|(c, a)| (*c, *a))
+                    .unwrap_or((0, None));
+                let skus = sku_map.get(&r.0).cloned().unwrap_or_default();
                 json!({
                     "id": r.0, "title": r.1, "main_image_url": r.2, "currency": r.3,
                     "tiktok_product_id": r.4, "tiktok_status": r.5,
                     "price_min": r.6, "price_max": r.7, "stock_total": r.8, "shop_name": r.9,
-                    "updated_at": r.10, "sku_count": r.12, "sold_count": r.13, "sales_amount": r.14,
+                    "updated_at": r.10, "sku_count": skus.len(), "sold_count": sold, "sales_amount": sales,
                     "promo_price": promo,
-                    "skus": sku_map.get(&r.0).cloned().unwrap_or_default()
+                    "skus": skus
                 })
             })
             .collect();
-        return Ok(ok(json!({
+                return Ok(ok(json!({
             "total": total, "page": page, "page_size": size, "tab_counts": tab_counts, "items": items
         })));
     }
@@ -472,14 +503,10 @@ pub async fn list_orders(
     let tab_statuses: Option<Vec<&str>> = q.tab.as_deref().and_then(order_tab_statuses);
     let status_filter: Option<String> = if tab_statuses.is_some() { None } else { q.status.clone() };
 
-    let rows: Vec<(Uuid, String, String, String, Option<f64>, String, String, Option<chrono::DateTime<chrono::Utc>>, String, Option<Value>, i64, i64, String, String)> =
+    let rows: Vec<(Uuid, String, String, String, Option<f64>, String, String, Option<chrono::DateTime<chrono::Utc>>, String, Option<Value>)> =
         sqlx::query_as(
             "SELECT o.id, o.tiktok_order_id, o.status, o.currency, o.total_amount::float8, o.buyer_name, o.buyer_uid,
-                    o.platform_create_time, o.fulfillment_type, o.raw_payload,
-                    (SELECT COUNT(*) FROM order_items WHERE order_id = o.id),
-                    (SELECT COALESCE(SUM(quantity),0)::bigint FROM order_items WHERE order_id = o.id),
-                    COALESCE((SELECT product_name FROM order_items WHERE order_id = o.id ORDER BY id LIMIT 1),''),
-                    COALESCE((SELECT image_url FROM order_items WHERE order_id = o.id ORDER BY id LIMIT 1),'')
+                    o.platform_create_time, o.fulfillment_type, o.raw_payload
              FROM orders o
              WHERE o.tenant_id = $1 AND ($2::uuid IS NULL OR o.shop_id = $2)
                AND ($3::text[] IS NULL OR o.status = ANY($3))
@@ -495,6 +522,26 @@ pub async fn list_orders(
         .bind(offset)
         .fetch_all(&state.pool)
         .await?;
+    // Item aggregates + first item for the whole page in ONE query (was four
+    // correlated subqueries per row).
+    let order_ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let item_rows: Vec<(Uuid, String, String, i64)> = if order_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT order_id, product_name, image_url, quantity FROM order_items
+             WHERE order_id = ANY($1) ORDER BY id",
+        )
+        .bind(&order_ids)
+        .fetch_all(&state.pool)
+        .await?
+    };
+    let mut item_map: std::collections::HashMap<Uuid, (i64, i64, String, String)> = std::collections::HashMap::new();
+    for (oid, name, img, qty) in &item_rows {
+        let e = item_map.entry(*oid).or_insert_with(|| (0, 0, name.clone(), img.clone()));
+        e.0 += 1;
+        e.1 += qty;
+    }
     let total: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM orders WHERE tenant_id = $1 AND ($2::uuid IS NULL OR shop_id = $2)
            AND ($3::text[] IS NULL OR status = ANY($3)) AND ($4::text IS NULL OR status = $4) AND tiktok_order_id ILIKE $5",
@@ -538,8 +585,12 @@ pub async fn list_orders(
             }).unwrap_or_else(|| r.5.clone()),
             "buyer_uid": r.6,
             "platform_create_time": r.7, "fulfillment_type": r.8,
-            "item_count": r.10, "total_qty": r.11,
-            "first_item": {"product_name": r.12, "image_url": r.13},
+            "item_count": item_map.get(&r.0).map(|e| e.0).unwrap_or(0),
+            "total_qty": item_map.get(&r.0).map(|e| e.1).unwrap_or(0),
+            "first_item": {
+                "product_name": item_map.get(&r.0).map(|e| e.2.clone()).unwrap_or_default(),
+                "image_url": item_map.get(&r.0).map(|e| e.3.clone()).unwrap_or_default()
+            },
             "logistics": order_logistics(&r.9, &r.8)
         })).collect::<Vec<_>>()
     })))
