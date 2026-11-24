@@ -512,6 +512,22 @@ function qs(params: Record<string, string | number | undefined | null>): string 
   return s ? `?${s}` : '';
 }
 
+
+export interface ContentPost {
+  id: string;
+  creator_id: string;
+  kind: string;
+  caption: string;
+  product_id_external: string;
+  anchor_title: string;
+  tiktok_video_id: string | null;
+  status: string;
+  precheck_status: string | null;
+  error: string | null;
+  file_id: string;
+  created_at: string;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -557,6 +573,37 @@ export const api = {
     }),
   refreshCreatorToken: (id: string) =>
     api.post<{ creator_id: string; refreshed: boolean }>(`/api/creators/${id}/refresh-token`),
+
+  creatorShowcase: (id: string) => request<unknown>(`/api/creators/${id}/showcase`),
+  creatorShopProducts: (id: string, q = '') =>
+    request<unknown>(`/api/creators/${id}/shop-products${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  uploadContentVideo: async (creatorId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('creator_id', creatorId);
+    fd.append('file', file);
+    const token = getToken();
+    const resp = await fetch('/api/content/upload', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd,
+    });
+    const body = (await resp.json().catch(() => null)) as { code?: number; msg?: string; data?: { file_id: string } } | null;
+    if (!resp.ok || !body || body.code !== 0 || !body.data) {
+      throw new Error(body?.msg || `上传失败（HTTP ${resp.status}）`);
+    }
+    return body.data;
+  },
+  contentPosts: () => request<ContentPost[]>('/api/content/posts'),
+  createContentPost: (body: {
+    creator_id: string;
+    file_id: string;
+    title: string;
+    product_id: string;
+    anchor_title: string;
+    precheck: boolean;
+  }) => api.post<{ id: string; status: string }>('/api/content/posts', body),
+  refreshContentPostStatus: (id: string) =>
+    api.post<{ id: string; status: string }>(`/api/content/posts/${id}/refresh-status`),
 
   products: (params: {
     status?: string;

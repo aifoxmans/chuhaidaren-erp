@@ -585,6 +585,30 @@ pub fn spawn(state: AppState) {
         }
     });
 
+    // Content post status poller: posts sit in PROCESSING on the platform
+    // side; poll them to a terminal state so the UI reflects reality.
+    let s5 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let pending: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT id, tenant_id FROM content_posts
+                 WHERE status = 'processing' AND tiktok_video_id IS NOT NULL
+                 ORDER BY updated_at LIMIT 10",
+            )
+            .fetch_all(&s5.pool)
+            .await
+            .unwrap_or_default();
+            for (post_id, tenant_id) in pending {
+                match crate::routes::content::sync_post_status(&s5, tenant_id, post_id).await {
+                    Ok(st) => tracing::info!("content post {post_id} status -> {st}"),
+                    Err(e) => tracing::warn!("content post {post_id} status poll failed: {e}"),
+                }
+            }
+        }
+    });
+
     // Scheduler: enqueue incremental sync jobs for authorized shops whose last
     // successful sync is older than the configured interval. Webhooks cover
     // real-time changes; this loop is the safety net that backfills anything

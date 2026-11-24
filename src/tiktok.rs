@@ -569,3 +569,168 @@ pub async fn get_product_detail(
     )
     .await
 }
+
+/// Signed multipart Open API call (file upload). Per the official signing
+/// rules the multipart body is excluded from the string-to-sign.
+pub async fn api_call_multipart(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    path: &str,
+    file_name: &str,
+    bytes: Vec<u8>,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    let started = std::time::Instant::now();
+    let timestamp = chrono::Utc::now().timestamp().to_string();
+    let mut query: Vec<(String, String)> = vec![
+        ("app_key".into(), app.app_key.clone()),
+        ("timestamp".into(), timestamp),
+    ];
+    let signature = sign(&app.app_secret, path, &query, "");
+    query.push(("sign".into(), signature));
+    let url = format!("{}{}", app.api_base_url.trim_end_matches('/'), path);
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(file_name.to_string())
+        .mime_str("application/octet-stream")?;
+    let form = reqwest::multipart::Form::new().part("data", part);
+    let sent = http
+        .post(&url)
+        .query(&query)
+        .header("x-tts-access-token", access_token)
+        .multipart(form)
+        .send()
+        .await;
+    let (http_status, value): (Option<i32>, Result<Value>) = match sent {
+        Ok(resp) => {
+            let status = resp.status().as_u16() as i32;
+            (Some(status), resp.json().await.context("tiktok api response not json"))
+        }
+        Err(e) => (None, Err(e).context("tiktok api request failed")),
+    };
+    let duration = started.elapsed().as_millis() as i64;
+    match value {
+        Ok(value) => {
+            let code = value.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+            if code != 0 {
+                let msg = value.get("message").and_then(|m| m.as_str()).unwrap_or_default();
+                let err = anyhow!("tiktok api {path} code={code} message={msg} raw={value}");
+                if let Some(ctx) = log {
+                    write_api_log(ctx, path, "POST", None, Some(&value), Some(code), http_status, false, duration, Some(err.to_string())).await;
+                }
+                return Err(err);
+            }
+            if let Some(ctx) = log {
+                write_api_log(ctx, path, "POST", None, Some(&value), Some(code), http_status, true, duration, None).await;
+            }
+            Ok(value.get("data").cloned().unwrap_or(Value::Null))
+        }
+        Err(e) => {
+            if let Some(ctx) = log {
+                write_api_log(ctx, path, "POST", None, None, None, http_status, false, duration, Some(e.to_string())).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Upload a video file for a shoppable video post
+/// (POST /affiliate_creator/202505/videos/video_files). Returns the file id
+/// to pass as video_info.file_id when posting.
+pub async fn upload_shoppable_video_file(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    file_name: &str,
+    bytes: Vec<u8>,
+    log: Option<&ApiLogCtx>,
+) -> Result<String> {
+    let data = api_call_multipart(http, app, access_token, "/affiliate_creator/202505/videos/video_files", file_name, bytes, log).await?;
+    let id = data
+        .get("video_file")
+        .and_then(|v| v.get("id"))
+        .and_then(|v| v.as_str())
+        .or_else(|| data.get("file_id").and_then(|v| v.as_str()))
+        .or_else(|| data.get("id").and_then(|v| v.as_str()))
+        .unwrap_or_default()
+        .to_string();
+    if id.is_empty() {
+        return Err(anyhow!("upload response has no file id: {data}"));
+    }
+    Ok(id)
+}
+
+/// Post a shoppable video (POST /affiliate_creator/202603/videos).
+pub async fn post_shoppable_video(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    file_id: &str,
+    title: &str,
+    product_id: &str,
+    anchor_title: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    let body = json!({
+        "video_info": {"file_id": file_id, "title": title},
+        "product_link_info": {"product_id": product_id, "title": anchor_title},
+    });
+    api_call(http, app, access_token, "POST", "/affiliate_creator/202603/videos", &[], Some(body), log).await
+}
+
+/// Shoppable video posting status
+/// (GET /affiliate_creator/202509/videos/{video_id}/status).
+pub async fn get_shoppable_video_status(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    video_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    let path = format!("/affiliate_creator/202509/videos/{video_id}/status");
+    api_call(http, app, access_token, "GET", &path, &[], None, log).await
+}
+
+/// Create a video content precheck task
+/// (POST /affiliate_creator/202511/videos/precheck_task). Best-effort: the
+/// exact acceptance of the body is platform-side; failures are surfaced to
+/// the caller, never swallowed.
+pub async fn create_video_precheck(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    file_id: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    let body = json!({"video_info": {"file_id": file_id}});
+    api_call(http, app, access_token, "POST", "/affiliate_creator/202511/videos/precheck_task", &[], Some(body), log).await
+}
+
+/// Creator showcase products (GET /affiliate_creator/202405/showcases/products).
+pub async fn get_showcase_products(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    page_size: i64,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    let q = vec![("page_size".to_string(), page_size.to_string())];
+    api_call(http, app, access_token, "GET", "/affiliate_creator/202405/showcases/products", &q, None, log).await
+}
+
+/// Products of the shop bound to the creator
+/// (GET /affiliate_creator/202509/shop_products) — the anchor candidates for
+/// shoppable posts.
+pub async fn get_creator_shop_products(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    keyword: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    let mut q = vec![("page_size".to_string(), "50".to_string())];
+    if !keyword.is_empty() {
+        q.push(("title_keyword".to_string(), keyword.to_string()));
+    }
+    api_call(http, app, access_token, "GET", "/affiliate_creator/202509/shop_products", &q, None, log).await
+}
