@@ -8,6 +8,7 @@ import Creators from './pages/Creators';
 import Content from './pages/Content';
 import DataCenter from './pages/DataCenter';
 import Finance from './pages/Finance';
+import Support from './pages/Support';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import Orders from './pages/Orders';
@@ -80,6 +81,9 @@ function Layout() {
           </NavLink>
           <NavLink to="/finance" className={navClass}>
             财务
+          </NavLink>
+          <NavLink to="/support" className={navClass}>
+            客服工作台
           </NavLink>
           <NavLink to="/products" className={navClass}>
             商品列表
@@ -164,6 +168,7 @@ export default function App() {
           <Route path="/content" element={<Content />} />
           <Route path="/data" element={<DataCenter />} />
           <Route path="/finance" element={<Finance />} />
+          <Route path="/support" element={<Support />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/orders" element={<Orders />} />

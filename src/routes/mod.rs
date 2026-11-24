@@ -4,6 +4,7 @@ pub mod analytics;
 pub mod content;
 pub mod finance;
 pub mod ops;
+pub mod support;
 pub mod creators;
 pub mod shops;
 pub mod webhooks;

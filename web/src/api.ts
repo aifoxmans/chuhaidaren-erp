@@ -625,6 +625,18 @@ export const api = {
   financeWithdrawals: (shopId: string) =>
     request<unknown>(`/api/finance/withdrawals?shop_id=${shopId}`),
 
+  supportConversations: (shopId: string, pageToken?: string) =>
+    request<unknown>(
+      `/api/support/conversations?shop_id=${shopId}${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`,
+    ),
+  supportMessages: (shopId: string, cid: string, pageToken?: string) =>
+    request<unknown>(
+      `/api/support/conversations/${encodeURIComponent(cid)}/messages?shop_id=${shopId}${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`,
+    ),
+  supportMarkRead: (shopId: string, cid: string) =>
+    api.post<unknown>(`/api/support/conversations/${encodeURIComponent(cid)}/read`, { shop_id: shopId }),
+  supportSend: (shopId: string, cid: string, text: string) =>
+    api.post<unknown>(`/api/support/conversations/${encodeURIComponent(cid)}/send`, { shop_id: shopId, text }),
   opsDeleteProduct: (id: string) => api.post<unknown>(`/api/ops/products/${id}/delete`),
   opsRecoverProduct: (id: string) => api.post<unknown>(`/api/ops/products/${id}/recover`),
   opsDeactivateActivity: (shopId: string, activityId: string) =>
