@@ -1,0 +1,308 @@
+//! AI gateway (OverseasAPI, docs.aiid.edu.kg) integration: per-tenant
+//! settings with an encrypted API key, a chat-completions client, and
+//! async image/video task submission + polling.
+//!
+//! API key storage: the key is encrypted with an HMAC-SHA256 based
+//! encrypt-then-MAC construction keyed from the server JWT secret, so the
+//! database never holds the plaintext key and the API only ever returns a
+//! masked form.
+
+use crate::{error::ApiError, AppState};
+use anyhow::{Context, Result};
+use hmac::{Hmac, Mac};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone)]
+pub struct AiSettings {
+    pub base_url: String,
+    pub api_key: String, // decrypted, in-memory only
+    pub text_model: String,
+    pub image_model: String,
+    pub video_model: String,
+    pub budget_monthly: Option<f64>,
+}
+
+fn hmac(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("hmac key");
+    mac.update(msg);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn enc_keys(jwt_secret: &str) -> (Vec<u8>, Vec<u8>) {
+    let mut h = Sha256::new();
+    h.update(jwt_secret.as_bytes());
+    h.update(b"ai-key-enc-master");
+    let master = h.finalize().to_vec();
+    (hmac(&master, b"enc"), hmac(&master, b"mac"))
+}
+
+/// Encrypt a plaintext API key -> hex(nonce || tag || ciphertext).
+pub fn encrypt_key(jwt_secret: &str, plaintext: &str) -> String {
+    if plaintext.is_empty() {
+        return String::new();
+    }
+    let (enc_key, mac_key) = enc_keys(jwt_secret);
+    let nonce = Uuid::new_v4().as_bytes().to_vec();
+    let pt = plaintext.as_bytes();
+    let mut ct = Vec::with_capacity(pt.len());
+    for (i, chunk) in pt.chunks(32).enumerate() {
+        let mut block_input = nonce.clone();
+        block_input.extend_from_slice(&(i as u32).to_be_bytes());
+        let ks = hmac(&enc_key, &block_input);
+        for (j, b) in chunk.iter().enumerate() {
+            ct.push(b ^ ks[j]);
+        }
+    }
+    let mut tag_input = nonce.clone();
+    tag_input.extend_from_slice(&ct);
+    let tag = hmac(&mac_key, &tag_input);
+    let mut out = nonce;
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(&ct);
+    hex::encode(out)
+}
+
+/// Decrypt a value produced by encrypt_key. Returns None on any tampering.
+pub fn decrypt_key(jwt_secret: &str, stored: &str) -> Option<String> {
+    if stored.is_empty() {
+        return Some(String::new());
+    }
+    let raw = hex::decode(stored).ok()?;
+    if raw.len() < 48 {
+        return None;
+    }
+    let (nonce, rest) = raw.split_at(16);
+    let (tag, ct) = rest.split_at(32);
+    let (enc_key, mac_key) = enc_keys(jwt_secret);
+    let mut tag_input = nonce.to_vec();
+    tag_input.extend_from_slice(ct);
+    let expect = hmac(&mac_key, &tag_input);
+    if expect.as_slice() != tag {
+        return None;
+    }
+    let mut pt = Vec::with_capacity(ct.len());
+    for (i, chunk) in ct.chunks(32).enumerate() {
+        let mut block_input = nonce.to_vec();
+        block_input.extend_from_slice(&(i as u32).to_be_bytes());
+        let ks = hmac(&enc_key, &block_input);
+        for (j, b) in chunk.iter().enumerate() {
+            pt.push(b ^ ks[j]);
+        }
+    }
+    String::from_utf8(pt).ok()
+}
+
+pub fn mask_key(key: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let tail: String = key.chars().rev().take(4).collect::<String>().chars().rev().collect();
+    format!("••••••••{tail}")
+}
+
+pub async fn load_settings(state: &AppState, tenant_id: Uuid) -> Result<AiSettings, ApiError> {
+    let row: Option<(String, String, String, String, String, Option<f64>)> = sqlx::query_as(
+        "SELECT base_url, api_key_enc, text_model, image_model, video_model, budget_monthly::float8
+         FROM ai_settings WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((base_url, enc, text_model, image_model, video_model, budget)) = row else {
+        return Ok(AiSettings {
+            base_url: String::new(),
+            api_key: String::new(),
+            text_model: "gemini-3-flash-preview".to_string(),
+            image_model: "gpt-image-2".to_string(),
+            video_model: "doubao-seedance-2-0-fast-260128".to_string(),
+            budget_monthly: None,
+        });
+    };
+    let api_key = decrypt_key(&state.config.jwt_secret, &enc)
+        .ok_or_else(|| ApiError::internal("stored AI api key cannot be decrypted"))?;
+    Ok(AiSettings {
+        base_url,
+        api_key,
+        text_model,
+        image_model,
+        video_model,
+        budget_monthly: budget,
+    })
+}
+
+fn gateway_base(s: &AiSettings) -> Result<String, ApiError> {
+    let b = s.base_url.trim().trim_end_matches('/').to_string();
+    if b.is_empty() {
+        return Err(ApiError::bad("AI 网关地址未配置，请先在 AI 设置中填写"));
+    }
+    if s.api_key.is_empty() {
+        return Err(ApiError::bad("AI 网关 API Key 未配置，请先在 AI 设置中填写"));
+    }
+    Ok(b)
+}
+
+/// Synchronous chat completion (text model). Returns the assistant text.
+pub async fn chat(state: &AppState, s: &AiSettings, system: &str, user: &str) -> Result<String, ApiError> {
+    let base = gateway_base(s)?;
+    let resp = state
+        .http
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth(&s.api_key)
+        .json(&json!({
+            "model": s.text_model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }))
+        .send()
+        .await
+        .map_err(|e| ApiError::bad(format!("AI 网关请求失败: {e}")))?;
+    let status = resp.status();
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::bad(format!("AI 网关响应解析失败: {e}")))?;
+    if !status.is_success() {
+        let msg = v
+            .pointer("/error/message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown error");
+        return Err(ApiError::bad(format!("AI 网关返回 {status}: {msg}")));
+    }
+    v.pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| ApiError::bad("AI 网关响应缺少 choices[0].message.content"))
+}
+
+/// Submit an async task (image via /v1/responses, video via /v1/videos).
+/// Returns the gateway task id.
+pub async fn submit_task(
+    state: &AppState,
+    s: &AiSettings,
+    kind: &str,
+    payload: Value,
+) -> Result<String, ApiError> {
+    let base = gateway_base(s)?;
+    let path = if kind == "image" { "/v1/responses" } else { "/v1/videos" };
+    let resp = state
+        .http
+        .post(format!("{base}{path}"))
+        .bearer_auth(&s.api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| ApiError::bad(format!("AI 网关请求失败: {e}")))?;
+    let status = resp.status();
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::bad(format!("AI 网关响应解析失败: {e}")))?;
+    if !status.is_success() {
+        let msg = v
+            .pointer("/error/message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown error");
+        return Err(ApiError::bad(format!("AI 网关返回 {status}: {msg}")));
+    }
+    extract_task_id(&v).ok_or_else(|| ApiError::bad("AI 网关响应缺少任务 id"))
+}
+
+pub fn extract_task_id(v: &Value) -> Option<String> {
+    for ptr in ["/id", "/task_id", "/data/id", "/data/task_id"] {
+        if let Some(s) = v.pointer(ptr).and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Poll one async task. Returns (status, full json).
+pub async fn poll_task(state: &AppState, s: &AiSettings, kind: &str, task_id: &str) -> Result<(String, Value)> {
+    let base = s.base_url.trim().trim_end_matches('/');
+    let path = if kind == "image" {
+        format!("/v1/responses/{task_id}")
+    } else {
+        format!("/v1/videos/{task_id}")
+    };
+    let resp = state
+        .http
+        .get(format!("{base}{path}"))
+        .bearer_auth(&s.api_key)
+        .send()
+        .await
+        .context("gateway poll request failed")?;
+    let v: Value = resp.json().await.context("gateway poll parse failed")?;
+    let status = v
+        .pointer("/status")
+        .or_else(|| v.pointer("/data/status"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("running")
+        .to_string();
+    Ok((status, v))
+}
+
+/// Best-effort extraction of a result media URL from a finished task payload.
+pub fn extract_result_url(v: &Value) -> Option<String> {
+    const PTRS: &[&str] = &[
+        "/data/url",
+        "/url",
+        "/data/video_url",
+        "/video_url",
+        "/data/output/url",
+        "/output/url",
+        "/data/content/video_url",
+        "/content/video_url",
+    ];
+    for p in PTRS {
+        if let Some(s) = v.pointer(p).and_then(|x| x.as_str()) {
+            if s.starts_with("http") {
+                return Some(s.to_string());
+            }
+        }
+    }
+    // OpenAI-responses style: output[].content[].image_url / url
+    if let Some(arr) = v.pointer("/output").and_then(|o| o.as_array()) {
+        for item in arr {
+            if let Some(content) = item.get("content").and_then(|c| c.as_array()) {
+                for c in content {
+                    for key in ["image_url", "url"] {
+                        if let Some(s) = c.get(key).and_then(|x| x.as_str()) {
+                            if s.starts_with("http") {
+                                return Some(s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn is_terminal(status: &str) -> bool {
+    matches!(status, "succeeded" | "completed" | "failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_encrypt_roundtrip() {
+        let secret = "test-jwt-secret";
+        let enc = encrypt_key(secret, "sk-live-abcdef123456");
+        assert!(!enc.contains("sk-live"));
+        assert_eq!(decrypt_key(secret, &enc).as_deref(), Some("sk-live-abcdef123456"));
+        assert_eq!(decrypt_key("other-secret", &enc), None);
+        assert_eq!(encrypt_key(secret, ""), "");
+        assert_eq!(decrypt_key(secret, "").as_deref(), Some(""));
+    }
+}

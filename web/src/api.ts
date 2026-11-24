@@ -552,6 +552,18 @@ export interface ContentPost {
   created_at: string;
 }
 
+export interface AiTask {
+  id: string;
+  kind: string;
+  model: string;
+  gateway_task_id: string | null;
+  status: string;
+  input_ref: string | null;
+  result_url: string | null;
+  error: string | null;
+  created_at: string;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -652,6 +664,35 @@ export const api = {
   financeWithdrawals: (shopId: string) =>
     request<unknown>(`/api/finance/withdrawals?shop_id=${shopId}`),
 
+  aiSettings: () =>
+    request<{
+      base_url: string;
+      api_key_masked: string;
+      has_api_key: boolean;
+      text_model: string;
+      image_model: string;
+      video_model: string;
+      budget_monthly: number | null;
+    }>('/api/ai/settings'),
+  saveAiSettings: (body: {
+    base_url: string;
+    api_key?: string;
+    text_model: string;
+    image_model: string;
+    video_model: string;
+    budget_monthly: number | null;
+  }) =>
+    request<{
+      base_url: string;
+      api_key_masked: string;
+      has_api_key: boolean;
+      text_model: string;
+      image_model: string;
+      video_model: string;
+      budget_monthly: number | null;
+    }>('/api/ai/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  testAiSettings: () => api.post<{ reply: string; model: string }>('/api/ai/settings/test'),
+  aiTasks: () => request<{ items: AiTask[] }>('/api/ai/tasks'),
   supportConversations: (shopId: string, pageToken?: string) =>
     request<unknown>(
       `/api/support/conversations?shop_id=${shopId}${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`,

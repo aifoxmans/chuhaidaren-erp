@@ -11,6 +11,8 @@ import Content from './pages/Content';
 import DataCenter from './pages/DataCenter';
 import Finance from './pages/Finance';
 import Support from './pages/Support';
+import AiSettings from './pages/AiSettings';
+import AiTasks from './pages/AiTasks';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import Orders from './pages/Orders';
@@ -64,6 +66,10 @@ const TENANT_GROUPS: MenuGroup[] = [
     { to: '/finance', label: '财务' },
   ]},
   { label: '客服', items: [{ to: '/support', label: '客服工作台' }] },
+  { label: 'AI', items: [
+    { to: '/ai-settings', label: 'AI 设置' },
+    { to: '/ai-tasks', label: 'AI 任务' },
+  ]},
 ];
 
 const ADMIN_GROUPS: MenuGroup[] = [
@@ -207,6 +213,8 @@ export default function App() {
           <Route path="/data" element={<DataCenter />} />
           <Route path="/finance" element={<Finance />} />
           <Route path="/support" element={<Support />} />
+          <Route path="/ai-settings" element={<AiSettings />} />
+          <Route path="/ai-tasks" element={<AiTasks />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/orders" element={<Orders />} />

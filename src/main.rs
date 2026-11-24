@@ -1,3 +1,4 @@
+mod ai;
 mod auth;
 mod config;
 mod error;
@@ -70,6 +71,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/analytics/live-room", get(routes::analytics::live_room_stats))
         .route("/finance/statements", get(routes::finance::statements))
         .route("/support/conversations", get(routes::support::conversations))
+        .route("/ai/settings", get(routes::ai_settings::get_settings).put(routes::ai_settings::save_settings))
+        .route("/ai/settings/test", post(routes::ai_settings::test_settings))
+        .route("/ai/tasks", get(routes::ai_settings::list_tasks))
         .route("/support/conversations/:cid/messages", get(routes::support::messages))
         .route("/support/conversations/:cid/read", post(routes::support::mark_read))
         .route("/support/conversations/:cid/send", post(routes::support::send_message))

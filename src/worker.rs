@@ -609,6 +609,63 @@ pub fn spawn(state: AppState) {
         }
     });
 
+    // AI gateway async tasks (image/video): poll until terminal.
+    let s6 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+        loop {
+            tick.tick().await;
+            let pending: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
+                "SELECT id, tenant_id, kind, gateway_task_id FROM ai_tasks
+                 WHERE status IN ('queued','running','in_progress') AND gateway_task_id IS NOT NULL
+                 ORDER BY updated_at LIMIT 20",
+            )
+            .fetch_all(&s6.pool)
+            .await
+            .unwrap_or_default();
+            for (task_id, tenant_id, kind, gw_id) in pending {
+                let settings = match crate::ai::load_settings(&s6, tenant_id).await {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                match crate::ai::poll_task(&s6, &settings, &kind, &gw_id).await {
+                    Ok((status, v)) => {
+                        if crate::ai::is_terminal(&status) {
+                            let url = crate::ai::extract_result_url(&v);
+                            let err = if status == "failed" {
+                                Some(
+                                    v.pointer("/error/message")
+                                        .and_then(|m| m.as_str())
+                                        .unwrap_or("gateway task failed")
+                                        .to_string(),
+                                )
+                            } else {
+                                None
+                            };
+                            let _ = sqlx::query(
+                                "UPDATE ai_tasks SET status = $2, result_url = $3, result_json = $4, error = $5, updated_at = now() WHERE id = $1",
+                            )
+                            .bind(task_id)
+                            .bind(&status)
+                            .bind(url)
+                            .bind(v)
+                            .bind(err)
+                            .execute(&s6.pool)
+                            .await;
+                        } else {
+                            let _ = sqlx::query("UPDATE ai_tasks SET status = $2, updated_at = now() WHERE id = $1")
+                                .bind(task_id)
+                                .bind(&status)
+                                .execute(&s6.pool)
+                                .await;
+                        }
+                    }
+                    Err(e) => tracing::warn!("ai task {task_id} poll failed: {e}"),
+                }
+            }
+        }
+    });
+
     // Scheduler: enqueue incremental sync jobs for authorized shops whose last
     // successful sync is older than the configured interval. Webhooks cover
     // real-time changes; this loop is the safety net that backfills anything
