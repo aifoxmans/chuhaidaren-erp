@@ -7,7 +7,7 @@ mod tiktok;
 mod worker;
 
 use axum::{
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use config::Config;
@@ -77,6 +77,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/products/:id/optimize/context", get(routes::optimize::context))
         .route("/products/:id/optimize/generate", post(routes::optimize::generate))
         .route("/products/:id/optimize/records", get(routes::optimize::records))
+        .route("/optimizer/products", get(routes::opportunities::optimizer_products))
+        .route("/opportunities/favorites", get(routes::opportunities::favorites_list))
+        .route("/opportunities/favorites", post(routes::opportunities::favorites_add))
+        .route("/opportunities/favorites", delete(routes::opportunities::favorites_remove))
+        .route("/opportunities/keywords", get(routes::opportunities::keywords))
         .route("/optimize/records/:rid/apply", post(routes::optimize::apply))
         .route("/optimize/records/:rid/rollback", post(routes::optimize::rollback))
         .route("/support/conversations/:cid/messages", get(routes::support::messages))

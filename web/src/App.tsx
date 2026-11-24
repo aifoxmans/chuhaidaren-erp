@@ -17,6 +17,8 @@ import Optimize from './pages/Optimize';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import ProductEdit from './pages/ProductEdit';
+import Optimizer from './pages/Optimizer';
+import Opportunities from './pages/Opportunities';
 import Orders from './pages/Orders';
 import TenantPage from './pages/Tenant';
 import SyncJobs from './pages/SyncJobs';
@@ -60,7 +62,14 @@ const TENANT_GROUPS: MenuGroup[] = [
     { to: '/shops', label: '店铺授权' },
     { to: '/creators', label: '达人账号' },
   ]},
-  { label: '商品', items: [{ to: '/products', label: '商品管理' }] },
+  {
+    label: '商品',
+    items: [
+      { to: '/products', label: '商品管理' },
+      { to: '/optimizer', label: '商品优化工具' },
+      { to: '/opportunities', label: '商品机会' },
+    ],
+  },
   { label: '订单', items: [{ to: '/orders', label: '订单列表' }] },
   { label: '内容', items: [{ to: '/content', label: '内容发布' }] },
   { label: '数据', items: [
@@ -221,6 +230,8 @@ export default function App() {
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/products/:id/edit" element={<ProductEdit />} />
           <Route path="/products/:id/optimize" element={<Optimize />} />
+          <Route path="/optimizer" element={<Optimizer />} />
+          <Route path="/opportunities" element={<Opportunities />} />
           <Route path="/orders" element={<Orders />} />
           <Route element={<RequireAdmin />}>
             <Route path="/platforms" element={<Platforms />} />

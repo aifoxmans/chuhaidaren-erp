@@ -133,6 +133,49 @@ export interface EditProductResult {
   site_writeback: boolean;
 }
 
+export interface OptimizerProduct {
+  id: string;
+  title: string;
+  main_image_url: string;
+  tiktok_product_id: string | null;
+  currency: string;
+  price_min: number | null;
+  stock_total: number;
+  image_count: number;
+  quality: string;
+  issues: string[];
+  sold_count: number;
+  orders_count: number;
+  last_opt_status: string | null;
+  ai_enabled: boolean;
+}
+
+export interface OptimizerResult {
+  items: OptimizerProduct[];
+  total: number;
+  page: number;
+  page_size: number;
+  stats: {
+    optimized_products: number;
+    total_records: number;
+    draft_records: number;
+  };
+}
+
+export interface OppFavorite {
+  id: string;
+  kind: string;
+  item_key: string;
+  payload: Record<string, unknown>;
+  status: string | null;
+  created_at: string;
+}
+
+export interface OppKeyword {
+  text: string;
+  product_count: number;
+}
+
 export interface OrderListItem {
   id: string;
   tiktok_order_id: string;
@@ -801,6 +844,25 @@ export const api = {
       local_only?: boolean;
     },
   ) => api.post<EditProductResult>(`/api/products/${id}/edit`, body),
+  optimizerProducts: (params: { shop_id?: string; q?: string; page?: number; page_size?: number }) =>
+    request<OptimizerResult>(`/api/optimizer/products${qs(params)}`),
+  oppFavorites: (kind?: string) =>
+    request<{ items: OppFavorite[] }>(`/api/opportunities/favorites${qs({ kind })}`),
+  oppFavoriteAdd: (body: {
+    kind: string;
+    item_key: string;
+    payload?: Record<string, unknown>;
+    status?: string;
+  }) => api.post<{ id: string }>('/api/opportunities/favorites', body),
+  oppFavoriteRemove: (kind: string, itemKey: string) =>
+    request<{ removed: number }>(
+      `/api/opportunities/favorites${qs({ kind, item_key: itemKey })}`,
+      { method: 'DELETE' },
+    ),
+  oppKeywords: (shopId: string) =>
+    request<{ keywords: OppKeyword[]; products_checked?: number; note?: string }>(
+      `/api/opportunities/keywords${qs({ shop_id: shopId })}`,
+    ),
   setProductStatus: (id: string, status: ProductStatus) =>
     api.patch<ProductDetail>(`/api/products/${id}/status`, { status }),
 
