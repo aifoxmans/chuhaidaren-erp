@@ -13,6 +13,7 @@ import Finance from './pages/Finance';
 import Support from './pages/Support';
 import AiSettings from './pages/AiSettings';
 import AiTasks from './pages/AiTasks';
+import Optimize from './pages/Optimize';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import Orders from './pages/Orders';
@@ -217,6 +218,7 @@ export default function App() {
           <Route path="/ai-tasks" element={<AiTasks />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
+          <Route path="/products/:id/optimize" element={<Optimize />} />
           <Route path="/orders" element={<Orders />} />
           <Route element={<RequireAdmin />}>
             <Route path="/platforms" element={<Platforms />} />

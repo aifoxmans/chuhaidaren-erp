@@ -6,6 +6,7 @@ pub mod finance;
 pub mod ops;
 pub mod support;
 pub mod ai_settings;
+pub mod optimize;
 pub mod creators;
 pub mod shops;
 pub mod webhooks;

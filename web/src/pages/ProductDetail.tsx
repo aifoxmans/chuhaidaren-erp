@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, attrValsText, formatPrice, formatTime, imgSrc } from '../api';
 import type { ProductDetail as ProductDetailType, ProductStatus } from '../api';
 import { ErrorBox, Loading, StatusBadge } from '../components';
@@ -17,6 +17,7 @@ const BACK: Record<ProductStatus, { to: ProductStatus; label: string } | null> =
 
 export default function ProductDetail() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [product, setProduct] = useState<ProductDetailType | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -81,7 +82,10 @@ export default function ProductDetail() {
         <Link to={`/products?status=${product.status}`}>← 返回商品列表</Link>
       </p>
       <h1 className="page-title" style={{ fontSize: 18 }}>
-        {product.title}
+        {product.title}{' '}
+        <button className="btn small" onClick={() => navigate(`/products/${id}/optimize`)}>
+          AI 优化
+        </button>
       </h1>
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}

@@ -311,6 +311,12 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                         </button>{' '}
                         <button
                           className="btn small"
+                          onClick={() => navigate(`/products/${p.id}/optimize`)}
+                        >
+                          AI 优化
+                        </button>{' '}
+                        <button
+                          className="btn small"
                           disabled={opsBusy !== ''}
                           onClick={() => void toggleDelete(p)}
                         >

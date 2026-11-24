@@ -552,6 +552,14 @@ export interface ContentPost {
   created_at: string;
 }
 
+export interface OptimizeRecord {
+  id: string;
+  status: string;
+  before: { title: string; description: string };
+  after: { title: string; description: string } | null;
+  created_at: string;
+}
+
 export interface AiTask {
   id: string;
   kind: string;
@@ -664,6 +672,23 @@ export const api = {
   financeWithdrawals: (shopId: string) =>
     request<unknown>(`/api/finance/withdrawals?shop_id=${shopId}`),
 
+  optimizeContext: (id: string) =>
+    request<{
+      product: { id: string; title: string; description: string; status: string; scope: string; tiktok_product_id: string | null };
+      official: Record<string, unknown>;
+    }>(`/api/products/${id}/optimize/context`),
+  optimizeGenerate: (id: string, extra?: string) =>
+    api.post<{
+      record_id: string;
+      after: { title: string; description: string };
+      used_words: string[];
+      notes: string;
+      warnings: string[];
+    }>(`/api/products/${id}/optimize/generate`, { extra_instructions: extra }),
+  optimizeRecords: (id: string) => request<{ items: OptimizeRecord[] }>(`/api/products/${id}/optimize/records`),
+  optimizeApply: (rid: string, title: string, description: string) =>
+    api.post<{ applied: boolean; warnings: string[] }>(`/api/optimize/records/${rid}/apply`, { title, description }),
+  optimizeRollback: (rid: string) => api.post<{ rolled_back: boolean }>(`/api/optimize/records/${rid}/rollback`),
   aiSettings: () =>
     request<{
       base_url: string;
