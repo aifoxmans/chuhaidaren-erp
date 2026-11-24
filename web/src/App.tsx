@@ -1,5 +1,7 @@
-import { NavLink, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
-import { clearAuth, getStoredTenant, getStoredUser, getToken } from './api';
+import { useEffect, useState } from 'react';
+import { NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { api, clearAuth, getStoredTenant, getStoredUser, getToken, getViewTenant, setViewTenant } from './api';
+import type { AdminTenant } from './api';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Platforms from './pages/Platforms';
@@ -39,119 +41,155 @@ function Home() {
   return <Dashboard />;
 }
 
+interface MenuItem {
+  to: string;
+  label: string;
+  end?: boolean;
+}
+interface MenuGroup {
+  label: string;
+  items: MenuItem[];
+}
+
+const TENANT_GROUPS: MenuGroup[] = [
+  { label: '店铺', items: [
+    { to: '/shops', label: '店铺授权' },
+    { to: '/creators', label: '达人账号' },
+  ]},
+  { label: '商品', items: [{ to: '/products', label: '商品列表' }] },
+  { label: '订单', items: [{ to: '/orders', label: '订单列表' }] },
+  { label: '内容', items: [{ to: '/content', label: '内容发布' }] },
+  { label: '数据', items: [
+    { to: '/data', label: '数据中心' },
+    { to: '/finance', label: '财务' },
+  ]},
+  { label: '客服', items: [{ to: '/support', label: '客服工作台' }] },
+];
+
+const ADMIN_GROUPS: MenuGroup[] = [
+  { label: '平台管理', items: [
+    { to: '/', label: '概览', end: true },
+    { to: '/admin', label: '平台总览', end: true },
+    { to: '/admin/tenants', label: '全部租户' },
+    { to: '/admin/shops', label: '全部店铺' },
+    { to: '/admin/products', label: '全部产品' },
+    { to: '/admin/orders', label: '全部订单' },
+    { to: '/admin/scheduler', label: '调度状态' },
+    { to: '/platforms', label: '平台配置' },
+    { to: '/tenant', label: '租户设置' },
+  ]},
+  { label: '系统日志', items: [
+    { to: '/admin/api-logs', label: 'API 日志（平台）' },
+    { to: '/admin/webhooks', label: 'Webhook（平台）' },
+    { to: '/admin/sync-jobs', label: '同步任务（平台）' },
+    { to: '/api-logs', label: 'API 日志' },
+    { to: '/webhooks', label: 'Webhook 事件' },
+    { to: '/sync-jobs', label: '同步任务' },
+  ]},
+];
+
+function itemActive(pathname: string, item: MenuItem): boolean {
+  if (item.end) return pathname === item.to;
+  return pathname === item.to || pathname.startsWith(item.to + '/');
+}
+
 function Layout() {
   const navigate = useNavigate();
+  const location = useLocation();
   const user = getStoredUser();
   const tenant = getStoredTenant();
   const isAdmin = !!user?.is_platform_admin;
+  const [tenants, setTenants] = useState<AdminTenant[]>([]);
+  const viewTenant = getViewTenant();
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    api
+      .adminTenants()
+      .then(setTenants)
+      .catch(() => undefined);
+  }, [isAdmin]);
 
   function logout() {
     clearAuth();
     navigate('/login', { replace: true });
   }
 
-  const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? 'active' : '');
+  function changeViewTenant(id: string) {
+    setViewTenant(id);
+    window.location.reload();
+  }
+
+  const groups = isAdmin ? [...TENANT_GROUPS, ...ADMIN_GROUPS] : TENANT_GROUPS;
+  const viewTenantName = viewTenant ? tenants.find((t) => t.id === viewTenant)?.name : undefined;
 
   return (
     <div className="layout">
-      <aside className="sidebar">
-        <div className="brand">跨西行 ERP</div>
-        <nav>
-          {isAdmin && (
-            <>
-              <NavLink to="/" end className={navClass}>
-                概览
-              </NavLink>
-              <NavLink to="/platforms" className={navClass}>
-                平台管理
-              </NavLink>
-            </>
-          )}
-          <NavLink to="/shops" className={navClass}>
-            店铺授权
-          </NavLink>
-          <NavLink to="/creators" className={navClass}>
-            达人账号
-          </NavLink>
-          <NavLink to="/content" className={navClass}>
-            内容发布
-          </NavLink>
-          <NavLink to="/data" className={navClass}>
-            数据中心
-          </NavLink>
-          <NavLink to="/finance" className={navClass}>
-            财务
-          </NavLink>
-          <NavLink to="/support" className={navClass}>
-            客服工作台
-          </NavLink>
-          <NavLink to="/products" className={navClass}>
-            商品列表
-          </NavLink>
-          <NavLink to="/orders" className={navClass}>
-            订单列表
-          </NavLink>
-          {isAdmin && (
-            <>
-              <NavLink to="/sync-jobs" className={navClass}>
-                同步任务
-              </NavLink>
-              <NavLink to="/api-logs" className={navClass}>
-                API 日志
-              </NavLink>
-              <NavLink to="/webhooks" className={navClass}>
-                Webhook 事件
-              </NavLink>
-              <NavLink to="/tenant" className={navClass}>
-                租户设置
-              </NavLink>
-              <div className="nav-group">平台管理</div>
-              <NavLink to="/admin" end className={navClass}>
-                平台总览
-              </NavLink>
-              <NavLink to="/admin/tenants" className={navClass}>
-                全部租户
-              </NavLink>
-              <NavLink to="/admin/shops" className={navClass}>
-                全部店铺
-              </NavLink>
-              <NavLink to="/admin/products" className={navClass}>
-                全部产品
-              </NavLink>
-              <NavLink to="/admin/orders" className={navClass}>
-                全部订单
-              </NavLink>
-              <NavLink to="/admin/api-logs" className={navClass}>
-                API 日志（平台）
-              </NavLink>
-              <NavLink to="/admin/webhooks" className={navClass}>
-                Webhook（平台）
-              </NavLink>
-              <NavLink to="/admin/sync-jobs" className={navClass}>
-                同步任务（平台）
-              </NavLink>
-              <NavLink to="/admin/scheduler" className={navClass}>
-                调度状态
-              </NavLink>
-            </>
-          )}
-        </nav>
-        <div className="side-foot">erp.kuaxixing.com</div>
-      </aside>
-      <div className="main">
-        <header className="topbar">
-          <span className="tenant-name">{tenant?.name ?? '跨西行 ERP'}</span>
-          <span className="user-box">
-            <span>{user?.email ?? ''}</span>
+      <header className="topnav">
+        <div className="topnav-inner">
+          <div className="brand">跨西行 ERP</div>
+          <nav className="mainmenu">
+            {groups.map((g) =>
+              g.items.length === 1 ? (
+                <NavLink
+                  key={g.label}
+                  to={g.items[0].to}
+                  end={g.items[0].end}
+                  className={({ isActive }) => `menu-top${isActive ? ' active' : ''}`}
+                >
+                  {g.items[0].label}
+                </NavLink>
+              ) : (
+                <div
+                  key={g.label}
+                  className={`menu-group${g.items.some((it) => itemActive(location.pathname, it)) ? ' active' : ''}`}
+                >
+                  <span className="menu-top">
+                    {g.label}
+                    <span className="caret">▾</span>
+                  </span>
+                  <div className="submenu">
+                    {g.items.map((it) => (
+                      <NavLink key={it.to + it.label} to={it.to} end={it.end} className={({ isActive }) => (isActive ? 'active' : '')}>
+                        {it.label}
+                      </NavLink>
+                    ))}
+                  </div>
+                </div>
+              ),
+            )}
+          </nav>
+          <div className="topnav-right">
+            {isAdmin && (
+              <label className="view-switch" title="以所选租户的视角查看全部业务页面">
+                租户视角
+                <select value={viewTenant} onChange={(e) => changeViewTenant(e.target.value)}>
+                  <option value="">平台自身</option>
+                  {tenants
+                    .filter((t) => t.id !== tenant?.id)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+            <span className="tenant-name">
+              {viewTenant ? `视角：${viewTenantName ?? '…'}` : (tenant?.name ?? '')}
+            </span>
+            <span className="user-email">{user?.email ?? ''}</span>
             <button className="btn small" onClick={logout}>
               退出登录
             </button>
-          </span>
-        </header>
+          </div>
+        </div>
+      </header>
+      <main className="content-wrap">
         <div className="content">
           <Outlet />
         </div>
-      </div>
+      </main>
     </div>
   );
 }

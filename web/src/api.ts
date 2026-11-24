@@ -440,7 +440,8 @@ export function clearAuth(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
   localStorage.removeItem(TENANT_KEY);
-}
+
+  setViewTenant('');}
 
 export function getStoredUser(): User | null {
   const raw = localStorage.getItem(USER_KEY);
@@ -449,6 +450,27 @@ export function getStoredUser(): User | null {
     return JSON.parse(raw) as User;
   } catch {
     return null;
+  }
+}
+
+const VIEW_TENANT_KEY = 'kxx_view_tenant';
+
+/** Platform-admin tenant view: when set, every API call carries the
+ *  x-view-tenant header and the backend serves that tenant's data. */
+export function getViewTenant(): string {
+  try {
+    return localStorage.getItem(VIEW_TENANT_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setViewTenant(id: string): void {
+  try {
+    if (id) localStorage.setItem(VIEW_TENANT_KEY, id);
+    else localStorage.removeItem(VIEW_TENANT_KEY);
+  } catch {
+    /* storage unavailable */
   }
 }
 
@@ -469,6 +491,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     ...((options.headers as Record<string, string> | undefined) ?? {}),
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  const vt = getViewTenant();
+  if (vt) headers['x-view-tenant'] = vt;
 
   const resp = await fetch(path, { ...options, headers });
   if (resp.status === 401 && path.startsWith('/api/auth/')) {
@@ -584,7 +608,10 @@ export const api = {
     const token = getToken();
     const resp = await fetch('/api/content/upload', {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(getViewTenant() ? { 'x-view-tenant': getViewTenant() } : {}),
+      },
       body: fd,
     });
     const body = (await resp.json().catch(() => null)) as { code?: number; msg?: string; data?: { file_id: string } } | null;

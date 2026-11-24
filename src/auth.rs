@@ -73,7 +73,12 @@ pub fn new_plugin_api_key() -> String {
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub user_id: Uuid,
+    /// Effective tenant for this request. For a platform admin sending an
+    /// `x-view-tenant` header this is the viewed tenant, so every
+    /// tenant-scoped handler transparently serves that tenant's data.
     pub tenant_id: Uuid,
+    /// The tenant the user actually belongs to (never rewritten).
+    pub home_tenant_id: Uuid,
     pub email: String,
     pub role: String,
     pub is_platform_admin: bool,
@@ -106,9 +111,24 @@ impl FromRequestParts<AppState> for AuthUser {
             &Validation::default(),
         )
         .map_err(|_| ApiError::unauthorized("invalid or expired token"))?;
+        let home_tenant_id: Uuid = data.claims.tenant_id.parse().map_err(|_| ApiError::unauthorized("bad token"))?;
+        // Platform admins may view any tenant's data by naming it in the
+        // x-view-tenant header; the header is ignored for everyone else.
+        let mut tenant_id = home_tenant_id;
+        if data.claims.padm {
+            if let Some(v) = parts
+                .headers
+                .get("x-view-tenant")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<Uuid>().ok())
+            {
+                tenant_id = v;
+            }
+        }
         Ok(AuthUser {
             user_id: data.claims.sub.parse().map_err(|_| ApiError::unauthorized("bad token"))?,
-            tenant_id: data.claims.tenant_id.parse().map_err(|_| ApiError::unauthorized("bad token"))?,
+            tenant_id,
+            home_tenant_id,
             email: data.claims.email,
             role: data.claims.role,
             is_platform_admin: data.claims.padm,
