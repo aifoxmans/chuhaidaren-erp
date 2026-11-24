@@ -61,6 +61,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/creators/:id/refresh-token", post(routes::creators::refresh_creator_token))
         .route("/content/upload", post(routes::content::upload_video))
         .route("/content/posts", get(routes::content::list_posts).post(routes::content::create_post))
+        .route("/content/posts/from-link", post(routes::content::create_post_from_link))
+        .route("/content/photo-tasks", post(routes::content::create_photo_task))
         .route("/content/posts/:id/refresh-status", post(routes::content::refresh_post_status))
         .route("/creators/:id/showcase", get(routes::content::creator_showcase))
         .route("/creators/:id/shop-products", get(routes::content::creator_shop_products))

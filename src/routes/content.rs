@@ -115,24 +115,55 @@ pub async fn create_post(
         return Err(ApiError::bad("anchor title must be at most 30 characters"));
     }
     let ctx = load_creator_ctx(&state, user.tenant_id, req.creator_id).await?;
-    let log = log_ctx(&state, user.tenant_id, ctx.app_id);
+    run_video_post(
+        &state,
+        &user,
+        &ctx,
+        req.creator_id,
+        &req.file_id,
+        &req.title,
+        &req.product_id,
+        &req.anchor_title,
+        req.precheck.unwrap_or(false),
+        None,
+    )
+    .await
+}
+
+/// Shared video-post pipeline: insert the task row, optional precheck, then
+/// submit to the platform. Used by direct upload posts and link posts.
+#[allow(clippy::too_many_arguments)]
+async fn run_video_post(
+    state: &AppState,
+    user: &AuthUser,
+    ctx: &CreatorCtx,
+    creator_id: Uuid,
+    file_id: &str,
+    title: &str,
+    product_id: &str,
+    anchor_title: &str,
+    precheck: bool,
+    payload: Option<Value>,
+) -> ApiResult<Json<Value>> {
+    let log = log_ctx(state, user.tenant_id, ctx.app_id);
     let post_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO content_posts (tenant_id, creator_id, kind, caption, product_id_external, anchor_title, file_id, status)
-         VALUES ($1,$2,'video',$3,$4,$5,$6,'posting') RETURNING id",
+        "INSERT INTO content_posts (tenant_id, creator_id, kind, caption, product_id_external, anchor_title, file_id, status, payload)
+         VALUES ($1,$2,'video',$3,$4,$5,$6,'posting',$7) RETURNING id",
     )
     .bind(user.tenant_id)
-    .bind(req.creator_id)
-    .bind(&req.title)
-    .bind(&req.product_id)
-    .bind(&req.anchor_title)
-    .bind(&req.file_id)
+    .bind(creator_id)
+    .bind(title)
+    .bind(product_id)
+    .bind(anchor_title)
+    .bind(file_id)
+    .bind(payload)
     .fetch_one(&state.pool)
     .await?;
 
     // Optional content precheck — best-effort, its outcome is recorded on the
     // post row and shown to the user; it never blocks the post silently.
-    if req.precheck.unwrap_or(false) {
-        match tiktok::create_video_precheck(&state.http, &ctx.app, &ctx.token, &req.file_id, Some(&log)).await {
+    if precheck {
+        match tiktok::create_video_precheck(&state.http, &ctx.app, &ctx.token, file_id, Some(&log)).await {
             Ok(v) => {
                 let task_id = v.get("task_id").and_then(|x| x.as_str())
                     .or_else(|| v.get("id").and_then(|x| x.as_str()))
@@ -155,7 +186,7 @@ pub async fn create_post(
     }
 
     match tiktok::post_shoppable_video(
-        &state.http, &ctx.app, &ctx.token, &req.file_id, &req.title, &req.product_id, &req.anchor_title, Some(&log),
+        &state.http, &ctx.app, &ctx.token, file_id, title, product_id, anchor_title, Some(&log),
     )
     .await
     {
@@ -187,13 +218,170 @@ pub async fn create_post(
     }
 }
 
-pub async fn list_posts(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>)> =
+// ---------- link posts ----------
+
+#[derive(Deserialize)]
+pub struct CreateFromLinkReq {
+    pub creator_id: Uuid,
+    pub url: String,
+    pub title: String,
+    pub product_id: String,
+    pub anchor_title: String,
+    pub precheck: Option<bool>,
+}
+
+/// Publish a shoppable video from a remote video URL: the server downloads
+/// the file (http/https only, 100MB cap), uploads it through the normal
+/// creator upload, then runs the standard post pipeline.
+pub async fn create_post_from_link(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<CreateFromLinkReq>,
+) -> ApiResult<Json<Value>> {
+    let url = req.url.trim().to_string();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(ApiError::bad("url must start with http:// or https://"));
+    }
+    if req.product_id.is_empty() {
+        return Err(ApiError::bad("product_id is required"));
+    }
+    if req.anchor_title.chars().count() > 30 {
+        return Err(ApiError::bad("anchor title must be at most 30 characters"));
+    }
+    let ctx = load_creator_ctx(&state, user.tenant_id, req.creator_id).await?;
+    let log = log_ctx(&state, user.tenant_id, ctx.app_id);
+
+    let mut resp = state
+        .http
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::bad(&format!("download failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::bad(&format!(
+            "download failed: HTTP {}",
+            resp.status()
+        )));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ApiError::bad(&format!("download failed: {e}")))?
+    {
+        if bytes.len() + chunk.len() > 100 * 1024 * 1024 {
+            return Err(ApiError::bad("file exceeds 100MB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(ApiError::bad("downloaded file is empty"));
+    }
+    let file_name = url
+        .split('?')
+        .next()
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|n| !n.is_empty() && n.contains('.'))
+        .unwrap_or("video.mp4")
+        .to_string();
+    let file_id = tiktok::upload_shoppable_video_file(
+        &state.http,
+        &ctx.app,
+        &ctx.token,
+        &file_name,
+        bytes,
+        Some(&log),
+    )
+    .await
+    .map_err(|e| ApiError::bad(e.to_string()))?;
+
+    run_video_post(
+        &state,
+        &user,
+        &ctx,
+        req.creator_id,
+        &file_id,
+        &req.title,
+        &req.product_id,
+        &req.anchor_title,
+        req.precheck.unwrap_or(false),
+        Some(json!({ "source_url": url })),
+    )
+    .await
+}
+
+// ---------- photo tasks ----------
+
+#[derive(Deserialize)]
+pub struct CreatePhotoTaskReq {
+    pub creator_id: Uuid,
+    pub image_urls: Vec<String>,
+    pub caption: String,
+    pub product_id: String,
+    pub anchor_title: String,
+}
+
+/// Photo （图文） posts have no endpoint in the TikTok Shop affiliate-creator
+/// API (photo publishing lives in TikTok API for Business). ERP therefore
+/// records them as local draft tasks — never fake-submitted to the platform.
+pub async fn create_photo_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<CreatePhotoTaskReq>,
+) -> ApiResult<Json<Value>> {
+    if req.image_urls.is_empty() || req.image_urls.len() > 35 {
+        return Err(ApiError::bad("image_urls must contain 1..35 urls"));
+    }
+    for u in &req.image_urls {
+        if !(u.starts_with("https://") || u.starts_with("http://")) {
+            return Err(ApiError::bad("every image url must start with http(s)://"));
+        }
+    }
+    if req.anchor_title.chars().count() > 30 {
+        return Err(ApiError::bad("anchor title must be at most 30 characters"));
+    }
+    // Validate the creator belongs to this tenant.
+    let _ = load_creator_ctx(&state, user.tenant_id, req.creator_id).await?;
+    let post_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO content_posts (tenant_id, creator_id, kind, caption, product_id_external, anchor_title, file_id, status, payload)
+         VALUES ($1,$2,'photo',$3,$4,$5,'','draft',$6) RETURNING id",
+    )
+    .bind(user.tenant_id)
+    .bind(req.creator_id)
+    .bind(&req.caption)
+    .bind(&req.product_id)
+    .bind(&req.anchor_title)
+    .bind(json!({ "image_urls": req.image_urls }))
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(ok(json!({ "id": post_id, "status": "draft" })))
+}
+
+// ---------- task queue ----------
+
+#[derive(Deserialize)]
+pub struct ListPostsQuery {
+    pub status: Option<String>,
+    pub kind: Option<String>,
+}
+
+pub async fn list_posts(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<ListPostsQuery>,
+) -> ApiResult<Json<Value>> {
+    let rows: Vec<(Uuid, Uuid, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as(
-            "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, created_at
-             FROM content_posts WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100",
+            "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, payload, created_at
+             FROM content_posts
+             WHERE tenant_id = $1
+               AND ($2::text IS NULL OR status = $2)
+               AND ($3::text IS NULL OR kind = $3)
+             ORDER BY created_at DESC LIMIT 100",
         )
         .bind(user.tenant_id)
+        .bind(q.status.as_deref())
+        .bind(q.kind.as_deref())
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(rows
@@ -202,7 +390,8 @@ pub async fn list_posts(State(state): State<AppState>, user: AuthUser) -> ApiRes
             "id": r.0, "creator_id": r.1, "kind": r.2, "caption": r.3,
             "product_id_external": r.4, "anchor_title": r.5, "tiktok_video_id": r.6,
             "status": r.7, "precheck_status": r.8, "error": r.9, "file_id": r.10,
-            "created_at": r.11
+            "payload": r.11,
+            "created_at": r.12
         }))
         .collect::<Vec<_>>()))
 }

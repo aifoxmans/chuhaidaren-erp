@@ -619,6 +619,7 @@ export interface ContentPost {
   precheck_status: string | null;
   error: string | null;
   file_id: string;
+  payload?: { image_urls?: string[]; source_url?: string } | null;
   created_at: string;
 }
 
@@ -710,7 +711,23 @@ export const api = {
     }
     return body.data;
   },
-  contentPosts: () => request<ContentPost[]>('/api/content/posts'),
+  contentPosts: (params?: { status?: string; kind?: string }) =>
+    request<ContentPost[]>(`/api/content/posts${qs(params ?? {})}`),
+  createContentPostFromLink: (body: {
+    creator_id: string;
+    url: string;
+    title: string;
+    product_id: string;
+    anchor_title: string;
+    precheck: boolean;
+  }) => api.post<{ id: string; status: string }>('/api/content/posts/from-link', body),
+  createPhotoTask: (body: {
+    creator_id: string;
+    image_urls: string[];
+    caption: string;
+    product_id: string;
+    anchor_title: string;
+  }) => api.post<{ id: string; status: string }>('/api/content/photo-tasks', body),
   createContentPost: (body: {
     creator_id: string;
     file_id: string;
