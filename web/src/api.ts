@@ -60,6 +60,18 @@ export interface Shop {
   token_expires_at: string | null;
 }
 
+export interface Creator {
+  id: string;
+  creator_open_id: string;
+  username: string;
+  nickname: string;
+  avatar_url: string;
+  selection_region: string;
+  status: string;
+  authorized_at: string | null;
+  token_expires_at: string | null;
+}
+
 export type ProductStatus = 'draft' | 'pending_publish' | 'site_product';
 
 export interface ProductListItem {
@@ -537,6 +549,14 @@ export const api = {
     api.post<{ job_id: string; status: string }>(`/api/shops/${id}/sync/products`),
   syncOrders: (id: string) =>
     api.post<{ job_id: string; status: string }>(`/api/shops/${id}/sync/orders`),
+
+  creators: () => request<Creator[]>('/api/creators'),
+  creatorAuthorizeUrl: (platformAppId: string) =>
+    api.post<{ url: string }>('/api/creators/tiktok/authorize-url', {
+      platform_app_id: platformAppId,
+    }),
+  refreshCreatorToken: (id: string) =>
+    api.post<{ creator_id: string; refreshed: boolean }>(`/api/creators/${id}/refresh-token`),
 
   products: (params: {
     status?: string;

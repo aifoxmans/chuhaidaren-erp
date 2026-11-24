@@ -121,6 +121,8 @@ pub struct TokenSet {
     pub granted_scopes: String,
     pub seller_name: String,
     pub seller_base_region: String,
+    /// Authorized user's open_id (the creator's open_id for creator auth).
+    pub open_id: String,
 }
 
 fn parse_token_response(v: &Value) -> Result<TokenSet> {
@@ -141,6 +143,7 @@ fn parse_token_response(v: &Value) -> Result<TokenSet> {
             .unwrap_or_default(),
         seller_name: get_s("seller_name"),
         seller_base_region: get_s("seller_base_region"),
+        open_id: get_s("open_id"),
     })
 }
 
@@ -328,6 +331,28 @@ pub async fn api_call(
 pub async fn get_authorized_shops(http: &reqwest::Client, app: &TikTokApp, access_token: &str, log: Option<&ApiLogCtx>) -> Result<Vec<Value>> {
     let data = api_call(http, app, access_token, "GET", "/authorization/202309/shops", &[], None, log).await?;
     Ok(data.get("shops").and_then(|s| s.as_array()).cloned().unwrap_or_default())
+}
+
+/// Creator profile for the access token's creator
+/// (GET /affiliate_creator/202508/profiles). The creator must have a
+/// configured selection region or the platform fails the call.
+pub async fn get_creator_profile(
+    http: &reqwest::Client,
+    app: &TikTokApp,
+    access_token: &str,
+    log: Option<&ApiLogCtx>,
+) -> Result<Value> {
+    api_call(
+        http,
+        app,
+        access_token,
+        "GET",
+        "/affiliate_creator/202508/profiles",
+        &[],
+        None,
+        log,
+    )
+    .await
 }
 
 pub async fn search_products(

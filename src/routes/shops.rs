@@ -112,6 +112,49 @@ pub async fn tiktok_callback(
     let Some(raw_state) = q.state else {
         return Redirect::to("/shops?authorized=0");
     };
+    // Creator flow: the state is a server-issued, single-use token stored in
+    // oauth_states (TikTok's creator auth endpoint requires such a state and
+    // uses a different link format from the seller flow). A match here means
+    // this callback is a creator authorization, regardless of its shape.
+    let creator_state: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT tenant_id, platform_app_id FROM oauth_states WHERE state = $1 AND kind = 'creator' AND used_at IS NULL",
+    )
+    .bind(&raw_state)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some((tenant_id, app_id)) = creator_state {
+        let _ = sqlx::query("UPDATE oauth_states SET used_at = now() WHERE state = $1")
+            .bind(&raw_state)
+            .execute(&state.pool)
+            .await;
+        let cb_id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO oauth_callbacks (tenant_id, platform_app_id, auth_code, kind) VALUES ($1,$2,$3,'creator') RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(app_id)
+        .bind(&code)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(cb_id) = cb_id else {
+            return Redirect::to("/creators?authorized=0");
+        };
+        let _ = crate::routes::creators::process_creator_callback(&state, cb_id).await;
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM oauth_callbacks WHERE id = $1")
+            .bind(cb_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+        return if status.as_deref() == Some("succeeded") {
+            Redirect::to("/creators?authorized=1")
+        } else {
+            Redirect::to("/creators?authorized=0")
+        };
+    }
     let mut it = raw_state.splitn(2, ':');
     let (Some(tenant_id), Some(app_id)) = (
         it.next().and_then(|x| x.parse::<Uuid>().ok()),
@@ -169,6 +212,15 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
     if status == "succeeded" {
         return Ok(());
     }
+    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM oauth_callbacks WHERE id = $1")
+        .bind(cb_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    if kind.as_deref() == Some("creator") {
+        return crate::routes::creators::process_creator_callback(state, cb_id).await;
+    }
     let _ = sqlx::query(
         "UPDATE oauth_callbacks SET status = 'processing', attempts = attempts + 1, updated_at = now() WHERE id = $1",
     )
@@ -196,6 +248,7 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
                 granted_scopes: scopes.clone(),
                 seller_name: String::new(),
                 seller_base_region: String::new(),
+                open_id: String::new(),
             }
         } else {
             let t = tiktok::exchange_auth_code(&state.http, &app, &code, Some(&log))

@@ -1,0 +1,288 @@
+use crate::{
+    auth::AuthUser,
+    error::{ok, ApiError, ApiResult},
+    routes::shops::load_app,
+    tiktok::{self},
+    AppState,
+};
+use axum::{extract::{Path, State}, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+// ---------- creator tokens ----------
+
+pub async fn creator_token(state: &AppState, creator_id: Uuid) -> ApiResult<String> {
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT access_token FROM creator_tokens WHERE creator_id = $1")
+            .bind(creator_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    row.ok_or_else(|| ApiError::bad("creator has no token; authorize it first"))
+}
+
+pub async fn save_creator_tokens(
+    state: &AppState,
+    creator_id: Uuid,
+    tokens: &tiktok::TokenSet,
+) -> Result<(), sqlx::Error> {
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "INSERT INTO creator_tokens (creator_id, access_token, access_token_expires_at, refresh_token, refresh_token_expires_at, granted_scopes, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6, now())
+         ON CONFLICT (creator_id) DO UPDATE SET access_token = EXCLUDED.access_token,
+           access_token_expires_at = EXCLUDED.access_token_expires_at,
+           refresh_token = EXCLUDED.refresh_token,
+           refresh_token_expires_at = EXCLUDED.refresh_token_expires_at,
+           granted_scopes = EXCLUDED.granted_scopes, updated_at = now()",
+    )
+    .bind(creator_id)
+    .bind(&tokens.access_token)
+    .bind(now + chrono::Duration::seconds(tokens.access_token_expire_in))
+    .bind(&tokens.refresh_token)
+    .bind(now + chrono::Duration::seconds(tokens.refresh_token_expire_in))
+    .bind(&tokens.granted_scopes)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+// ---------- authorize ----------
+
+#[derive(Deserialize)]
+pub struct CreatorAuthorizeReq {
+    pub platform_app_id: Uuid,
+}
+
+/// Creator authorization link (TikTok creator authorization guide):
+/// https://shop.tiktok.com/alliance/creator/auth?app_key={app_key}&state={state}
+/// Unlike the seller link (service_id based), the creator link is app_key
+/// based and REQUIRES a server-generated state, which we store single-use
+/// in oauth_states and validate on callback.
+pub async fn creator_authorize_url(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<CreatorAuthorizeReq>,
+) -> ApiResult<Json<Value>> {
+    let app = load_app(&state, req.platform_app_id).await?;
+    let state_token = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
+    sqlx::query(
+        "INSERT INTO oauth_states (state, tenant_id, platform_app_id, kind) VALUES ($1,$2,$3,'creator')",
+    )
+    .bind(&state_token)
+    .bind(user.tenant_id)
+    .bind(req.platform_app_id)
+    .execute(&state.pool)
+    .await?;
+    let url = format!(
+        "https://shop.tiktok.com/alliance/creator/auth?app_key={}&state={}",
+        app.app_key, state_token
+    );
+    Ok(ok(json!({"url": url})))
+}
+
+/// Drive one persisted creator callback to completion. Mirrors the seller
+/// flow's durability: tokens (and the creator open_id) are persisted the
+/// moment they are exchanged, so the background retry never needs a fresh
+/// code. Called from the OAuth callback handler and, via the kind dispatch
+/// in shops::process_oauth_callback, from the retry worker.
+pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(), String> {
+    let row: Option<(
+        Uuid, Uuid, String, String, Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>, Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>, String, Option<String>,
+    )> = sqlx::query_as(
+        "SELECT tenant_id, platform_app_id, auth_code, status, access_token, access_token_expires_at,
+                refresh_token, refresh_token_expires_at, granted_scopes, subject_open_id
+         FROM oauth_callbacks WHERE id = $1",
+    )
+    .bind(cb_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((tenant_id, app_id, code, status, at, at_exp, rt, rt_exp, scopes, subject)) = row else {
+        return Err("callback not found".into());
+    };
+    if status == "succeeded" {
+        return Ok(());
+    }
+    let _ = sqlx::query(
+        "UPDATE oauth_callbacks SET status = 'processing', attempts = attempts + 1, updated_at = now() WHERE id = $1",
+    )
+    .bind(cb_id)
+    .execute(&state.pool)
+    .await;
+
+    let outcome: Result<(), String> = async {
+        let app = load_app(state, app_id).await.map_err(|e| e.msg.clone())?;
+        let log = tiktok::ApiLogCtx {
+            pool: state.pool.clone(),
+            tenant_id: Some(tenant_id),
+            shop_id: None,
+            platform_app_id: Some(app_id),
+            trigger: "auth",
+        };
+        // Step 1: tokens — exchange once, persist immediately (incl. open_id).
+        let (tokens, open_id) = if let (Some(at), Some(rt)) = (at.clone(), rt.clone()) {
+            let now = chrono::Utc::now();
+            (
+                tiktok::TokenSet {
+                    access_token: at,
+                    access_token_expire_in: at_exp.map(|t| (t - now).num_seconds()).unwrap_or(0),
+                    refresh_token: rt,
+                    refresh_token_expire_in: rt_exp.map(|t| (t - now).num_seconds()).unwrap_or(0),
+                    granted_scopes: scopes.clone(),
+                    seller_name: String::new(),
+                    seller_base_region: String::new(),
+                    open_id: subject.clone().unwrap_or_default(),
+                },
+                subject.clone().unwrap_or_default(),
+            )
+        } else {
+            let t = tiktok::exchange_auth_code(&state.http, &app, &code, Some(&log))
+                .await
+                .map_err(|e| e.to_string())?;
+            let now = chrono::Utc::now();
+            let _ = sqlx::query(
+                "UPDATE oauth_callbacks SET access_token = $1, access_token_expires_at = $2,
+                        refresh_token = $3, refresh_token_expires_at = $4, granted_scopes = $5,
+                        subject_open_id = $6, updated_at = now()
+                 WHERE id = $7",
+            )
+            .bind(&t.access_token)
+            .bind(now + chrono::Duration::seconds(t.access_token_expire_in))
+            .bind(&t.refresh_token)
+            .bind(now + chrono::Duration::seconds(t.refresh_token_expire_in))
+            .bind(&t.granted_scopes)
+            .bind(if t.open_id.is_empty() { None } else { Some(t.open_id.clone()) })
+            .bind(cb_id)
+            .execute(&state.pool)
+            .await;
+            let oid = t.open_id.clone();
+            (t, oid)
+        };
+        // Step 2: creator profile (best-effort enrichment; identity falls back
+        // to the token's open_id). Profile failure must not lose the grant.
+        let profile = tiktok::get_creator_profile(&state.http, &app, &tokens.access_token, Some(&log))
+            .await
+            .unwrap_or(Value::Null);
+        let p = find_profile(&profile);
+        let username = pick(&p, &["username", "user_name", "creator_username"]);
+        let nickname = pick(&p, &["nickname", "nick_name", "display_name", "name"]);
+        let avatar = pick(&p, &["avatar_url", "avatar", "avatar_uri", "profile_image_url"]);
+        let region = pick(&p, &["selection_region", "region", "sales_region"]);
+        let open_id = if !open_id.is_empty() {
+            open_id
+        } else {
+            pick(&p, &["open_id", "creator_open_id", "id"])
+        };
+        if open_id.is_empty() {
+            return Err("could not determine creator open_id from token or profile".into());
+        }
+        let creator_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO creators (tenant_id, platform_app_id, creator_open_id, username, nickname, avatar_url, selection_region, status, authorized_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'authorized', now())
+             ON CONFLICT (tenant_id, platform_app_id, creator_open_id) DO UPDATE SET
+               username = EXCLUDED.username, nickname = EXCLUDED.nickname,
+               avatar_url = EXCLUDED.avatar_url, selection_region = EXCLUDED.selection_region,
+               status = 'authorized', authorized_at = now(), updated_at = now()
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(app_id)
+        .bind(&open_id)
+        .bind(&username)
+        .bind(&nickname)
+        .bind(&avatar)
+        .bind(&region)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        save_creator_tokens(state, creator_id, &tokens).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    .await;
+
+    match outcome {
+        Ok(()) => {
+            let _ = sqlx::query(
+                "UPDATE oauth_callbacks SET status = 'succeeded', error = NULL, updated_at = now() WHERE id = $1",
+            )
+            .bind(cb_id)
+            .execute(&state.pool)
+            .await;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = sqlx::query(
+                "UPDATE oauth_callbacks SET status = 'failed', error = $1, updated_at = now() WHERE id = $2",
+            )
+            .bind(&e)
+            .bind(cb_id)
+            .execute(&state.pool)
+            .await;
+            Err(e)
+        }
+    }
+}
+
+/// Locate the profile object inside the ( variably shaped ) response data.
+fn find_profile(v: &Value) -> Value {
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    for key in ["creator_profile", "profile", "creator"] {
+        if let Some(p) = data.get(key) {
+            if p.is_object() {
+                return p.clone();
+            }
+        }
+    }
+    data
+}
+
+fn pick(v: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+// ---------- creators ----------
+
+pub async fn list_creators(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    let rows: Vec<(Uuid, String, String, String, String, String, String, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as(
+            "SELECT c.id, c.creator_open_id, c.username, c.nickname, c.avatar_url, c.selection_region, c.status, c.authorized_at, t.access_token_expires_at
+             FROM creators c LEFT JOIN creator_tokens t ON t.creator_id = c.id
+             WHERE c.tenant_id = $1 ORDER BY c.created_at",
+        )
+        .bind(user.tenant_id)
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(ok(rows
+        .iter()
+        .map(|r| json!({
+            "id": r.0, "creator_open_id": r.1, "username": r.2, "nickname": r.3,
+            "avatar_url": r.4, "selection_region": r.5, "status": r.6,
+            "authorized_at": r.7, "token_expires_at": r.8
+        }))
+        .collect::<Vec<_>>()))
+}
+
+pub async fn refresh_creator_token(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(creator_id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    crate::worker::refresh_creator(&state, user.tenant_id, creator_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(ok(json!({"creator_id": creator_id, "refreshed": true})))
+}

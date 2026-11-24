@@ -4,6 +4,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Platforms from './pages/Platforms';
 import Shops from './pages/Shops';
+import Creators from './pages/Creators';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import Orders from './pages/Orders';
@@ -64,6 +65,9 @@ function Layout() {
           )}
           <NavLink to="/shops" className={navClass}>
             店铺授权
+          </NavLink>
+          <NavLink to="/creators" className={navClass}>
+            达人账号
           </NavLink>
           <NavLink to="/products" className={navClass}>
             商品列表
@@ -144,6 +148,7 @@ export default function App() {
         <Route element={<Layout />}>
           <Route path="/" element={<Home />} />
           <Route path="/shops" element={<Shops />} />
+          <Route path="/creators" element={<Creators />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/orders" element={<Orders />} />

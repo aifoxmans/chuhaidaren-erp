@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod catalog;
+pub mod creators;
 pub mod shops;
 pub mod webhooks;
 

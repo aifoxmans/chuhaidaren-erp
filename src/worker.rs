@@ -3,6 +3,29 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+pub async fn refresh_creator(state: &AppState, tenant_id: Uuid, creator_id: Uuid) -> Result<()> {
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT c.platform_app_id, t.refresh_token FROM creators c JOIN creator_tokens t ON t.creator_id = c.id
+         WHERE c.id = $1 AND c.tenant_id = $2",
+    )
+    .bind(creator_id)
+    .bind(tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (platform_app_id, refresh) = row.ok_or_else(|| anyhow!("creator/token not found"))?;
+    let app = shops::load_app(state, platform_app_id).await.map_err(|e| anyhow!(e.msg.clone()))?;
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(tenant_id),
+        shop_id: None,
+        platform_app_id: Some(platform_app_id),
+        trigger: "token_refresh",
+    };
+    let tokens = tiktok::refresh_token(&state.http, &app, &refresh, Some(&log)).await?;
+    crate::routes::creators::save_creator_tokens(state, creator_id, &tokens).await?;
+    Ok(())
+}
+
 pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> Result<()> {
     let row: Option<(Option<Uuid>, String)> = sqlx::query_as(
         "SELECT s.platform_app_id, t.refresh_token FROM shops s JOIN shop_tokens t ON t.shop_id = s.id
@@ -615,6 +638,26 @@ pub fn spawn(state: AppState) {
             .fetch_all(&s2.pool)
             .await
             .unwrap_or_default();
+            // creator tokens expiring within 24h
+            let crows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT c.id, c.tenant_id FROM creators c JOIN creator_tokens t ON t.creator_id = c.id
+                 WHERE t.access_token_expires_at < now() + interval '24 hours' AND c.status = 'authorized'",
+            )
+            .fetch_all(&s2.pool)
+            .await
+            .unwrap_or_default();
+            for (creator_id, tenant_id) in crows {
+                match refresh_creator(&s2, tenant_id, creator_id).await {
+                    Ok(()) => tracing::info!("refreshed token for creator {creator_id}"),
+                    Err(e) => {
+                        tracing::warn!("token refresh failed for creator {creator_id}: {e}");
+                        let _ = sqlx::query("UPDATE creators SET status = 'token_expired' WHERE id = $1")
+                            .bind(creator_id)
+                            .execute(&s2.pool)
+                            .await;
+                    }
+                }
+            }
             for (shop_id, tenant_id) in rows {
                 match refresh_shop(&s2, tenant_id, shop_id).await {
                     Ok(()) => tracing::info!("refreshed token for shop {shop_id}"),
