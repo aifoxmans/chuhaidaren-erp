@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, attrValsText, currencySymbol, formatDateTime, formatPrice, formatTime, imgSrc } from '../api';
 import type {
+  EditProductResult,
   ProductListItem,
   ProductStatus,
   ProductTab,
@@ -31,30 +32,32 @@ export default function Products() {
 
   return (
     <div>
-      <h1 className="page-title">商品列表</h1>
-      <div className="seg">
-        <button className={mode === 'site' ? 'active' : ''} onClick={() => setMode('site')}>
-          站点商品
-        </button>
-        <button className={mode === 'draft' ? 'active' : ''} onClick={() => setMode('draft')}>
-          草稿/待发布
-        </button>
-      </div>
-      {mode === 'site' ? <SiteProducts shops={shops} /> : <DraftProducts shops={shops} />}
+      {mode === 'site' ? (
+        <SiteProducts shops={shops} onAddProduct={() => setMode('draft')} />
+      ) : (
+        <div>
+          <h1 className="page-title">商品列表（草稿 / 待发布）</h1>
+          <div className="seg">
+            <button onClick={() => setMode('site')}>站点商品</button>
+            <button className="active">草稿/待发布</button>
+          </div>
+          <DraftProducts shops={shops} />
+        </div>
+      )}
     </div>
   );
 }
 
-/* ================= 站点商品（官方卖家中心风格） ================= */
+/* ================= 站点商品（官方卖家中心「商品管理」1:1 复刻） ================= */
 
-const SITE_TABS: { key: ProductTab; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'live', label: '在售' },
-  { key: 'review', label: '审核中' },
-  { key: 'attention', label: '需要关注' },
-  { key: 'deactivated', label: '已下架' },
-  { key: 'tikdraft', label: '草稿' },
-  { key: 'deleted', label: '已删除' },
+const SITE_TABS: { key: ProductTab; label: string; counted: boolean }[] = [
+  { key: 'all', label: '全部', counted: false },
+  { key: 'live', label: '在售', counted: true },
+  { key: 'review', label: '审核中', counted: true },
+  { key: 'attention', label: '需要关注', counted: true },
+  { key: 'deactivated', label: '已下架', counted: false },
+  { key: 'tikdraft', label: '草稿', counted: false },
+  { key: 'deleted', label: '已删除', counted: false },
 ];
 
 const EMPTY_TAB_COUNTS: ProductTabCounts = {
@@ -77,6 +80,15 @@ const TT_STATUS_LABEL: Record<string, string> = {
   DRAFT: '草稿',
   DELETED: '已删除',
 };
+
+const SORT_OPTIONS: { key: string; label: string }[] = [
+  { key: 'updated_desc', label: '更新时间（由近到远）' },
+  { key: 'updated_asc', label: '更新时间（由远到近）' },
+  { key: 'sold_desc', label: '成交件数（由高到低）' },
+  { key: 'sold_asc', label: '成交件数（由低到高）' },
+  { key: 'price_desc', label: '价格（由高到低）' },
+  { key: 'price_asc', label: '价格（由低到高）' },
+];
 
 /** SKU 规格文本：attr_vals 数组拼「{attrName}: {attrVal}」，以 / 连接；为空回退 sku_code */
 function skuSpecText(sku: SiteProductSku): string {
@@ -111,38 +123,38 @@ function sitePriceText(p: SiteProductItem): string {
   return `${sym}${p.price_min.toFixed(2)}`;
 }
 
-function SiteProducts({ shops }: { shops: Shop[] }) {
+interface SkuEdit {
+  price: string;
+  stock: string;
+}
+
+function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: () => void }) {
   const navigate = useNavigate();
   const [items, setItems] = useState<SiteProductItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [tab, setTab] = useState<ProductTab>('live');
   const [tabCounts, setTabCounts] = useState<ProductTabCounts>(EMPTY_TAB_COUNTS);
+  const [soldoutCount, setSoldoutCount] = useState(0);
   const [q, setQ] = useState('');
   const [shopId, setShopId] = useState('');
+  const [sort, setSort] = useState('updated_desc');
+  const [stockFilter, setStockFilter] = useState<'' | 'soldout' | 'low'>('');
+  const [priceMin, setPriceMin] = useState('');
+  const [priceMax, setPriceMax] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [draftStock, setDraftStock] = useState<'' | 'soldout' | 'low'>('');
+  const [draftPriceMin, setDraftPriceMin] = useState('');
+  const [draftPriceMax, setDraftPriceMax] = useState('');
+  const [menu, setMenu] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [skuEdits, setSkuEdits] = useState<Record<string, SkuEdit>>({});
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
-  const [opsBusy, setOpsBusy] = useState('');
-
-  async function toggleDelete(p: SiteProductItem) {
-    const isDeleted = p.tiktok_status === 'DELETED';
-    if (!window.confirm(isDeleted ? `确认在 TikTok 恢复商品「${p.title}」？` : `确认在 TikTok 删除商品「${p.title}」？删除后可在已删除页签恢复。`)) return;
-    setOpsBusy(p.id);
-    setError('');
-    try {
-      if (isDeleted) {
-        await api.opsRecoverProduct(p.id);
-      } else {
-        await api.opsDeleteProduct(p.id);
-      }
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败');
-    } finally {
-      setOpsBusy('');
-    }
-  }
+  const [busy, setBusy] = useState('');
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -153,26 +165,42 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
         q: q || undefined,
         page,
         page_size: PAGE_SIZE,
+        sort,
+        stock: stockFilter || undefined,
+        price_min: priceMin ? Number(priceMin) : undefined,
+        price_max: priceMax ? Number(priceMax) : undefined,
       });
       setItems(res.items);
       setTotal(res.total);
       setTabCounts(res.tab_counts);
+      setSoldoutCount(res.soldout_count ?? 0);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载失败');
     } finally {
       setLoading(false);
     }
-  }, [tab, shopId, q, page]);
+  }, [tab, shopId, q, page, sort, stockFilter, priceMin, priceMax]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  // 菜单外部点击关闭
+  useEffect(() => {
+    if (!menu) return;
+    function onDoc(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
+    }
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [menu]);
+
   function changeTab(key: ProductTab) {
     setTab(key);
     setPage(1);
     setExpanded(new Set());
+    setSelected(new Set());
   }
 
   function toggleExpand(id: string) {
@@ -184,53 +212,245 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
     });
   }
 
+  function toggleSelect(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function toggleDelete(p: SiteProductItem) {
+    const isDeleted = p.tiktok_status === 'DELETED';
+    if (!window.confirm(isDeleted ? `确认在 TikTok 恢复商品「${p.title}」？` : `确认在 TikTok 删除商品「${p.title}」？删除后可在已删除页签恢复。`)) return;
+    setBusy(p.id);
+    setError('');
+    try {
+      if (isDeleted) await api.opsRecoverProduct(p.id);
+      else await api.opsDeleteProduct(p.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function batchDelete(recover: boolean) {
+    const targets = items.filter((p) => selected.has(p.id) && (p.tiktok_status === 'DELETED') === recover);
+    if (targets.length === 0) {
+      setError(recover ? '所选商品中没有已删除商品' : '所选商品中没有可删除商品');
+      return;
+    }
+    if (!window.confirm(`确认批量${recover ? '恢复' : '删除'} ${targets.length} 件商品？`)) return;
+    setBusy('batch');
+    setError('');
+    const failures: string[] = [];
+    for (const p of targets) {
+      try {
+        if (recover) await api.opsRecoverProduct(p.id);
+        else await api.opsDeleteProduct(p.id);
+      } catch (err) {
+        failures.push(`${p.title}: ${err instanceof Error ? err.message : '失败'}`);
+      }
+    }
+    setBusy('');
+    setSelected(new Set());
+    if (failures.length > 0) setError(`部分失败 — ${failures.join('；')}`);
+    await load();
+  }
+
+  async function syncProducts() {
+    const targets = shopId ? shops.filter((s) => s.id === shopId) : shops;
+    if (targets.length === 0) {
+      setError('暂无已授权店铺可同步');
+      return;
+    }
+    setBusy('sync');
+    setError('');
+    setNotice('');
+    try {
+      for (const s of targets) await api.syncProducts(s.id);
+      setNotice(`已为 ${targets.length} 家店铺提交同步产品任务，稍后刷新查看`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '同步提交失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function skuEditOf(sku: SiteProductSku): SkuEdit {
+    return (
+      skuEdits[sku.id] ?? {
+        price: sku.price_sale !== null && sku.price_sale !== undefined ? String(sku.price_sale) : '',
+        stock: String(sku.stock),
+      }
+    );
+  }
+
+  function skuDirty(sku: SiteProductSku): boolean {
+    const e = skuEdits[sku.id];
+    if (!e) return false;
+    const priceChanged = e.price !== '' && Number(e.price) !== sku.price_sale;
+    const stockChanged = e.stock !== '' && Number(e.stock) !== sku.stock;
+    return priceChanged || stockChanged;
+  }
+
+  async function saveSku(p: SiteProductItem, sku: SiteProductSku) {
+    const e = skuEditOf(sku);
+    const body: { sku_id: string; price?: number; stock?: number } = { sku_id: sku.id };
+    if (e.price !== '' && Number(e.price) !== sku.price_sale) body.price = Number(e.price);
+    if (e.stock !== '' && Number(e.stock) !== sku.stock) body.stock = Number(e.stock);
+    if (body.price === undefined && body.stock === undefined) return;
+    setBusy(`sku-${sku.id}`);
+    setError('');
+    try {
+      const res: EditProductResult = await api.editProduct(p.id, { skus: [body] });
+      const failed = res.results.filter((r) => !r.ok);
+      if (failed.length > 0) {
+        setError(`SKU 保存部分失败：${failed.map((f) => `${f.part} — ${f.error ?? ''}`).join('；')}`);
+      } else {
+        setNotice('SKU 已保存并回写 TikTok');
+      }
+      setSkuEdits((prev) => {
+        const next = { ...prev };
+        delete next[sku.id];
+        return next;
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'SKU 保存失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function applyBulkSku(p: SiteProductItem, field: 'price' | 'stock', value: string) {
+    if (value === '') return;
+    setSkuEdits((prev) => {
+      const next = { ...prev };
+      for (const sku of p.skus) {
+        const cur = next[sku.id] ?? {
+          price: sku.price_sale !== null && sku.price_sale !== undefined ? String(sku.price_sale) : '',
+          stock: String(sku.stock),
+        };
+        next[sku.id] = { ...cur, [field]: value };
+      }
+      return next;
+    });
+  }
+
+  const filtersActive = stockFilter !== '' || priceMin !== '' || priceMax !== '';
+  const allChecked = items.length > 0 && items.every((p) => selected.has(p.id));
+
   return (
-    <div>
-      <div className="tabs">
+    <div ref={menuRef}>
+      <div className="edit-head">
+        <h1 className="page-title" style={{ margin: 0 }}>商品管理</h1>
+        <div style={{ flex: 1 }} />
+        <div className="sc-menu-wrap">
+          <button className="btn" onClick={() => setMenu(menu === 'batch' ? null : 'batch')}>
+            批量操作 ▾
+          </button>
+          {menu === 'batch' && (
+            <div className="sc-menu">
+              <button disabled={selected.size === 0 || busy !== ''} onClick={() => { setMenu(null); void batchDelete(false); }}>
+                批量删除所选（{selected.size}）
+              </button>
+              <button disabled={selected.size === 0 || busy !== ''} onClick={() => { setMenu(null); void batchDelete(true); }}>
+                批量恢复所选（{selected.size}）
+              </button>
+              <div className="sc-menu-sep" />
+              <button disabled={busy !== ''} onClick={() => { setMenu(null); void syncProducts(); }}>
+                同步产品
+              </button>
+            </div>
+          )}
+        </div>
+        <button className="btn" disabled={busy !== ''} onClick={() => void syncProducts()}>
+          {busy === 'sync' ? '提交中…' : '同步产品'}
+        </button>
+        <button className="btn teal" onClick={onAddProduct}>添加商品</button>
+      </div>
+
+      <div className="tabs sc-tabs">
         {SITE_TABS.map((t) => (
-          <button
-            key={t.key}
-            className={tab === t.key ? 'active' : ''}
-            onClick={() => changeTab(t.key)}
-          >
+          <button key={t.key} className={tab === t.key ? 'active' : ''} onClick={() => changeTab(t.key)}>
             {t.label}
-            {t.key !== 'all' && tabCounts[t.key] > 0 ? (
-              <span className="tab-num">{tabCounts[t.key]}</span>
-            ) : null}
+            {t.counted ? <span className="tab-num">{tabCounts[t.key]}</span> : null}
           </button>
         ))}
       </div>
       <ErrorBox message={error} />
+      {notice && <div className="alert success">{notice}</div>}
+
       <div className="toolbar">
         <input
           className="input"
           placeholder="商品名称、ID 或 SKU"
           value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            setPage(1);
-          }}
+          onChange={(e) => { setQ(e.target.value); setPage(1); }}
           style={{ width: 280 }}
         />
         <select
           className="input"
           value={shopId}
-          onChange={(e) => {
-            setShopId(e.target.value);
-            setPage(1);
-          }}
+          onChange={(e) => { setShopId(e.target.value); setPage(1); }}
         >
           <option value="">全部店铺</option>
           {shops.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.shop_name || s.shop_id_external}
-            </option>
+            <option key={s.id} value={s.id}>{s.shop_name || s.shop_id_external}</option>
           ))}
         </select>
-        <button className="btn" onClick={() => void load()}>
-          刷新
+        <button
+          className={`sc-chip${stockFilter === 'soldout' ? ' active' : ''}`}
+          onClick={() => { setStockFilter(stockFilter === 'soldout' ? '' : 'soldout'); setPage(1); }}
+        >
+          售罄 <span className="chip-num">{soldoutCount}</span>
         </button>
+        <button
+          className="btn"
+          onClick={() => {
+            setDraftStock(stockFilter);
+            setDraftPriceMin(priceMin);
+            setDraftPriceMax(priceMax);
+            setDrawerOpen(true);
+          }}
+        >
+          筛选条件{filtersActive ? '（已设置）' : ''}
+        </button>
+        <div className="spacer" />
+        <div className="sc-menu-wrap">
+          <button className="btn" onClick={() => setMenu(menu === 'sort' ? null : 'sort')}>
+            ⇅ 排序依据
+          </button>
+          {menu === 'sort' && (
+            <div className="sc-menu">
+              {SORT_OPTIONS.map((o) => (
+                <button
+                  key={o.key}
+                  onClick={() => { setSort(o.key); setPage(1); setMenu(null); }}
+                >
+                  <span className="radio-dot">{sort === o.key ? '●' : '○'}</span>
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <button className="btn" onClick={() => void load()}>刷新</button>
       </div>
+
+      {selected.size > 0 && (
+        <div className="select-bar">
+          <span>已选 {selected.size} 件商品</span>
+          <button className="btn small" disabled={busy !== ''} onClick={() => void batchDelete(false)}>批量删除</button>
+          <button className="btn small" disabled={busy !== ''} onClick={() => void batchDelete(true)}>批量恢复</button>
+          <button className="link-btn" onClick={() => setSelected(new Set())}>清空选择</button>
+        </div>
+      )}
+
       {loading ? (
         <Loading />
       ) : (
@@ -238,6 +458,16 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
           <table className="tbl">
             <thead>
               <tr>
+                <th style={{ width: 34 }}>
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    onChange={(e) => {
+                      if (e.target.checked) setSelected(new Set(items.map((p) => p.id)));
+                      else setSelected(new Set());
+                    }}
+                  />
+                </th>
                 <th>商品</th>
                 <th>表现</th>
                 <th>状态</th>
@@ -249,9 +479,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
             <tbody>
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={6}>
-                    <div className="empty">暂无商品</div>
-                  </td>
+                  <td colSpan={7}><div className="empty">暂无商品</div></td>
                 </tr>
               )}
               {items.map((p) => {
@@ -260,9 +488,14 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                   ? (TT_STATUS_LABEL[p.tiktok_status] ?? p.tiktok_status)
                   : '--';
                 const isExpanded = expanded.has(p.id);
+                const firstSku = p.skus[0];
+                const lowStock = p.stock_total <= 10;
                 return (
                   <Fragment key={p.id}>
                     <tr>
+                      <td>
+                        <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggleSelect(p.id)} />
+                      </td>
                       <td>
                         <div className="cell-flex">
                           {p.main_image_url ? (
@@ -273,6 +506,9 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                           <div className="title-cell">
                             <div className="truncate-line" title={p.title}>{p.title}</div>
                             <div className="sub-text">ID:{p.tiktok_product_id ?? '--'}</div>
+                            {firstSku?.sku_code ? (
+                              <div className="sub-text">商家 SKU: {firstSku.sku_code}</div>
+                            ) : null}
                           </div>
                         </div>
                       </td>
@@ -292,48 +528,50 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                         </div>
                         <div className="sub-text">{formatDateTime(p.updated_at)}</div>
                       </td>
-                      <td>{p.stock_total}</td>
+                      <td>
+                        <span className={lowStock ? 'low-stock' : ''} title={lowStock ? '库存不足（≤10）' : undefined}>
+                          {p.stock_total}
+                        </span>
+                      </td>
                       <td>
                         <div>{sitePriceText(p)}</div>
                         {p.promo_price !== null && p.promo_price !== undefined ? (
                           <div className="sub-text">
-                            促销价：{currencySymbol(p.currency)}
-                            {p.promo_price.toFixed(2)}
+                            促销价：{currencySymbol(p.currency)}{p.promo_price.toFixed(2)}
                           </div>
                         ) : null}
                       </td>
                       <td>
-                        <button
-                          className="btn small"
-                          onClick={() => navigate(`/products/${p.id}`)}
-                        >
-                          详情
+                        <button className="btn small" onClick={() => navigate(`/products/${p.id}/edit`)}>
+                          编辑
                         </button>{' '}
-                        <button
-                          className="btn small"
-                          onClick={() => navigate(`/products/${p.id}/optimize`)}
-                        >
-                          AI 优化
-                        </button>{' '}
-                        <button
-                          className="btn small"
-                          disabled={opsBusy !== ''}
-                          onClick={() => void toggleDelete(p)}
-                        >
-                          {opsBusy === p.id ? '处理中…' : p.tiktok_status === 'DELETED' ? '恢复' : '删除'}
-                        </button>
+                        <span className="sc-menu-wrap">
+                          <button className="btn small" onClick={() => setMenu(menu === p.id ? null : p.id)}>···</button>
+                          {menu === p.id && (
+                            <div className="sc-menu">
+                              <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
+                              <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
+                              <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/optimize`); }}>AI 优化</button>
+                              <div className="sc-menu-sep" />
+                              <button
+                                className={p.tiktok_status === 'DELETED' ? '' : 'danger'}
+                                disabled={busy !== ''}
+                                onClick={() => { setMenu(null); void toggleDelete(p); }}
+                              >
+                                {p.tiktok_status === 'DELETED' ? '恢复' : '删除'}
+                              </button>
+                            </div>
+                          )}
+                        </span>
                       </td>
                     </tr>
                     {p.sku_count > 0 && (
                       <tr className="sku-toggle-row">
-                        <td colSpan={6}>
+                        <td colSpan={7}>
                           <div className="sku-toggle-bar">
-                            <span className="muted">{p.sku_count} 个库存单位</span>
-                            <button
-                              className="link-btn"
-                              onClick={() => toggleExpand(p.id)}
-                            >
-                              {isExpanded ? '收起' : '展开'}
+                            <span className="muted">{p.sku_count} 个 SKU</span>
+                            <button className="link-btn teal" onClick={() => toggleExpand(p.id)}>
+                              {isExpanded ? '收起 ∧' : '展开 ▾'}
                             </button>
                           </div>
                         </td>
@@ -341,35 +579,101 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                     )}
                     {p.sku_count > 0 && isExpanded && (
                       <tr className="sku-sub-row">
-                        <td colSpan={6}>
+                        <td colSpan={7}>
+                          <div className="bulk-bar">
+                            <span className="muted">批量编辑：</span>
+                            <input
+                              className="input"
+                              placeholder="统一库存"
+                              type="number"
+                              min={0}
+                              id={`bulk-stock-${p.id}`}
+                            />
+                            <input
+                              className="input"
+                              placeholder="统一售价"
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              id={`bulk-price-${p.id}`}
+                            />
+                            <button
+                              className="btn small"
+                              onClick={() => {
+                                const s = (document.getElementById(`bulk-stock-${p.id}`) as HTMLInputElement)?.value ?? '';
+                                const pr = (document.getElementById(`bulk-price-${p.id}`) as HTMLInputElement)?.value ?? '';
+                                if (s !== '') applyBulkSku(p, 'stock', s);
+                                if (pr !== '') applyBulkSku(p, 'price', pr);
+                              }}
+                            >
+                              应用到全部 SKU
+                            </button>
+                            <span className="muted">改动后逐个 SKU 点「保存」回写</span>
+                          </div>
                           <table className="tbl sub">
                             <thead>
                               <tr>
-                                <th>图片</th>
                                 <th>规格</th>
-                                <th>价格</th>
                                 <th>库存</th>
+                                <th>零售价</th>
+                                <th>操作</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {p.skus.map((sku, i) => (
-                                <tr key={sku.tiktok_sku_id ?? sku.sku_code ?? i}>
-                                  <td>
-                                    {sku.image_url ? (
-                                      <img className="thumb small" src={imgSrc(sku.image_url)} alt="" />
-                                    ) : (
-                                      <div className="thumb small" />
-                                    )}
-                                  </td>
-                                  <td>{skuSpecText(sku)}</td>
-                                  <td>
-                                    {sku.price_sale !== null && sku.price_sale !== undefined
-                                      ? `${currencySymbol(p.currency)}${sku.price_sale.toFixed(2)}`
-                                      : '-'}
-                                  </td>
-                                  <td>{sku.stock}</td>
-                                </tr>
-                              ))}
+                              {p.skus.map((sku) => {
+                                const e = skuEditOf(sku);
+                                const dirty = skuDirty(sku);
+                                return (
+                                  <tr key={sku.id}>
+                                    <td>
+                                      <div className="sku-row-line">
+                                        {sku.image_url ? (
+                                          <img className="thumb small" src={imgSrc(sku.image_url)} alt="" />
+                                        ) : (
+                                          <div className="thumb small" />
+                                        )}
+                                        <div>
+                                          <div>{skuSpecText(sku)}</div>
+                                          {sku.sku_code ? <div className="sub-text">商家 SKU: {sku.sku_code}</div> : null}
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td>
+                                      <input
+                                        className={`sku-edit-input${dirty ? ' dirty' : ''}`}
+                                        type="number"
+                                        min={0}
+                                        value={e.stock}
+                                        onChange={(ev) =>
+                                          setSkuEdits((prev) => ({ ...prev, [sku.id]: { ...skuEditOf(sku), stock: ev.target.value } }))
+                                        }
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        className={`sku-edit-input${dirty ? ' dirty' : ''}`}
+                                        type="number"
+                                        min={0}
+                                        step="0.01"
+                                        value={e.price}
+                                        onChange={(ev) =>
+                                          setSkuEdits((prev) => ({ ...prev, [sku.id]: { ...skuEditOf(sku), price: ev.target.value } }))
+                                        }
+                                      />
+                                      <span className="muted"> {currencySymbol(p.currency)}</span>
+                                    </td>
+                                    <td>
+                                      <button
+                                        className="btn small teal"
+                                        disabled={!dirty || busy !== ''}
+                                        onClick={() => void saveSku(p, sku)}
+                                      >
+                                        {busy === `sku-${sku.id}` ? '保存中…' : '保存'}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </td>
@@ -381,6 +685,70 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
             </tbody>
           </table>
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
+        </div>
+      )}
+
+      {drawerOpen && (
+        <div>
+          <div className="sc-drawer-mask" onClick={() => setDrawerOpen(false)} />
+          <div className="sc-drawer">
+            <div className="sc-drawer-head">
+              <span>筛选条件</span>
+              <button className="link-btn" onClick={() => setDrawerOpen(false)}>✕</button>
+            </div>
+            <div className="sc-drawer-body">
+              <div className="sc-filter-sec">
+                <div className="sec-title">价格</div>
+                <div className="sc-price-range">
+                  <span className="muted">$</span>
+                  <input className="input" placeholder="最低价格" type="number" min={0} value={draftPriceMin} onChange={(e) => setDraftPriceMin(e.target.value)} />
+                  <span className="muted">—</span>
+                  <span className="muted">$</span>
+                  <input className="input" placeholder="最高价格" type="number" min={0} value={draftPriceMax} onChange={(e) => setDraftPriceMax(e.target.value)} />
+                </div>
+              </div>
+              <div className="sc-filter-sec">
+                <div className="sec-title">库存状态</div>
+                <div className="sc-radio-row">
+                  <label>
+                    <input type="radio" name="d-stock" checked={draftStock === ''} onChange={() => setDraftStock('')} />
+                    不限
+                  </label>
+                  <label>
+                    <input type="radio" name="d-stock" checked={draftStock === 'soldout'} onChange={() => setDraftStock('soldout')} />
+                    缺货（售罄）
+                  </label>
+                  <label>
+                    <input type="radio" name="d-stock" checked={draftStock === 'low'} onChange={() => setDraftStock('low')} />
+                    低库存（≤10）
+                  </label>
+                </div>
+                <div className="field-hint">官方按每个 SKU 的警报阈值标红；ERP 无阈值数据，以总库存 ≤10 近似。</div>
+              </div>
+            </div>
+            <div className="sc-drawer-foot">
+              <button
+                className="link-btn teal"
+                style={{ marginRight: 'auto' }}
+                onClick={() => { setDraftStock(''); setDraftPriceMin(''); setDraftPriceMax(''); }}
+              >
+                重置
+              </button>
+              <button className="btn" onClick={() => setDrawerOpen(false)}>取消</button>
+              <button
+                className="btn teal"
+                onClick={() => {
+                  setStockFilter(draftStock);
+                  setPriceMin(draftPriceMin);
+                  setPriceMax(draftPriceMax);
+                  setPage(1);
+                  setDrawerOpen(false);
+                }}
+              >
+                确定
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

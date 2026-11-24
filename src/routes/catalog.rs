@@ -44,6 +44,11 @@ struct ProductRow {
     category_id: Option<String>,
     category_code: Option<String>,
     category_name: Option<String>,
+    brand: String,
+    package_length: Option<f64>,
+    package_width: Option<f64>,
+    package_height: Option<f64>,
+    package_weight: Option<f64>,
     variants: Value,
     shop_name: String,
     raw_payload: Option<Value>,
@@ -53,7 +58,10 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
     let row: Option<ProductRow> = sqlx::query_as(
         "SELECT id, shop_id, source, status, title, description, desc_html, currency,
                 price_min::float8 AS price_min, price_max::float8 AS price_max, stock_total,
-                main_image_url, images, video_url, category_id, category_code, category_name, variants,
+                main_image_url, images, video_url, category_id, category_code, category_name,
+                brand, package_length::float8 AS package_length, package_width::float8 AS package_width,
+                package_height::float8 AS package_height, package_weight::float8 AS package_weight,
+                variants,
                 COALESCE((SELECT shop_name FROM shops WHERE id = products.shop_id),'') AS shop_name,
                 raw_payload
          FROM products WHERE id = $1 AND tenant_id = $2",
@@ -73,7 +81,10 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
         "id": r.id, "shop_id": r.shop_id, "source": r.source, "status": r.status, "title": r.title,
         "description": r.description, "desc_html": r.desc_html, "currency": r.currency, "price_min": r.price_min, "price_max": r.price_max,
         "stock_total": r.stock_total, "main_image_url": r.main_image_url, "images": r.images, "video_url": r.video_url,
-        "category_id": r.category_id, "category_code": r.category_code, "category_name": r.category_name, "variants": r.variants, "shop_name": r.shop_name,
+        "category_id": r.category_id, "category_code": r.category_code, "category_name": r.category_name,
+        "brand": r.brand,
+        "package": {"length": r.package_length, "width": r.package_width, "height": r.package_height, "weight": r.package_weight},
+        "variants": r.variants, "shop_name": r.shop_name,
         "raw_payload": r.raw_payload,
         "skus": skus.iter().map(|k| json!({
             "id": k.0, "sku_code": k.1, "attr_vals": k.2, "image_url": k.3,
@@ -94,6 +105,14 @@ pub struct ListQuery {
     pub q: Option<String>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+    /// Official 排序依据： updated_desc | updated_asc | sold_desc | sold_asc |
+    /// price_desc | price_asc
+    pub sort: Option<String>,
+    /// Official 筛选条件 stock filter: soldout (stock_total = 0) |
+    /// low (1..=10; ERP approximation of the per-SKU alert threshold)
+    pub stock: Option<String>,
+    pub price_min: Option<f64>,
+    pub price_max: Option<f64>,
 }
 
 /// Map an official lifecycle tab to the raw TikTok product statuses it covers.
@@ -122,6 +141,8 @@ pub async fn list_products(
     // Official-style tab mode: TikTok-synced site products by raw lifecycle status.
     if let Some(tab) = q.tab.clone() {
         let statuses = tab_statuses(&tab);
+        let raw_q = q.q.clone().unwrap_or_default();
+        let sort_key = q.sort.clone().unwrap_or_else(|| "updated_desc".to_string());
         // Page rows: scalar columns only. The promo fallback (min SKU sale
         // price inside the raw payload) is computed in SQL so the whole
         // raw_payload blob is not shipped for 100 rows, and sales aggregates
@@ -140,11 +161,30 @@ pub async fn list_products(
                           WHERE sk->'price'->>'sale_price' ~ '^[0-9]+(\\.[0-9]+)?$')
                  FROM products p
                  LEFT JOIN shops s ON s.id = p.shop_id
+                 LEFT JOIN (
+                     SELECT oi.tiktok_product_id AS tt_id, SUM(oi.quantity)::bigint AS qty
+                     FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                     WHERE o.tenant_id = $1 GROUP BY 1
+                 ) sales ON sales.tt_id = p.tiktok_product_id
                  WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
                    AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
                    AND ($3::uuid IS NULL OR p.shop_id = $3)
-                   AND p.title ILIKE $4
-                 ORDER BY p.updated_at DESC LIMIT $5 OFFSET $6",
+                   AND (p.title ILIKE $4 OR p.tiktok_product_id = $10
+                        OR EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = p.id
+                                   AND (ps.sku_code ILIKE $4 OR ps.tiktok_sku_id = $10)))
+                   AND ($7::float8 IS NULL OR p.price_min >= $7)
+                   AND ($8::float8 IS NULL OR p.price_min <= $8)
+                   AND ($9::text IS NULL
+                        OR ($9 = 'soldout' AND p.stock_total = 0)
+                        OR ($9 = 'low' AND p.stock_total > 0 AND p.stock_total <= 10))
+                 ORDER BY
+                   CASE WHEN $11 = 'updated_asc' THEN p.updated_at END ASC,
+                   CASE WHEN $11 = 'price_desc' THEN p.price_min END DESC NULLS LAST,
+                   CASE WHEN $11 = 'price_asc' THEN p.price_min END ASC NULLS LAST,
+                   CASE WHEN $11 = 'sold_desc' THEN sales.qty END DESC NULLS LAST,
+                   CASE WHEN $11 = 'sold_asc' THEN sales.qty END ASC NULLS LAST,
+                   p.updated_at DESC
+                 LIMIT $5 OFFSET $6",
             )
             .bind(user.tenant_id)
             .bind(statuses)
@@ -152,6 +192,11 @@ pub async fn list_products(
             .bind(&like)
             .bind(size)
             .bind(offset)
+            .bind(q.price_min)
+            .bind(q.price_max)
+            .bind(q.stock.clone())
+            .bind(&raw_q)
+            .bind(&sort_key)
             .fetch_all(&state.pool)
             .await?;
         // Sold count / sales amount for exactly this page's products, one pass.
@@ -175,14 +220,43 @@ pub async fn list_products(
         let sales_map: std::collections::HashMap<String, (i64, Option<f64>)> =
             sales_rows.into_iter().map(|(k, c, a)| (k, (c, a))).collect();
         let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM products WHERE tenant_id = $1 AND source = 'tiktok_sync'
-               AND ($2::text[] IS NULL OR raw_payload->>'status' = ANY($2))
-               AND ($3::uuid IS NULL OR shop_id = $3) AND title ILIKE $4",
+            "SELECT COUNT(*) FROM products p WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+               AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
+               AND ($3::uuid IS NULL OR p.shop_id = $3)
+               AND (p.title ILIKE $4 OR p.tiktok_product_id = $5
+                    OR EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = p.id
+                               AND (ps.sku_code ILIKE $4 OR ps.tiktok_sku_id = $5)))
+               AND ($6::float8 IS NULL OR p.price_min >= $6)
+               AND ($7::float8 IS NULL OR p.price_min <= $7)
+               AND ($8::text IS NULL
+                    OR ($8 = 'soldout' AND p.stock_total = 0)
+                    OR ($8 = 'low' AND p.stock_total > 0 AND p.stock_total <= 10))",
         )
         .bind(user.tenant_id)
         .bind(tab_statuses(&tab))
         .bind(q.shop_id)
         .bind(&like)
+        .bind(&raw_q)
+        .bind(q.price_min)
+        .bind(q.price_max)
+        .bind(q.stock.clone())
+        .fetch_one(&state.pool)
+        .await?;
+        // 售罄 chip count: sold-out products inside the same tab/shop/search scope
+        let soldout_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM products p WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+               AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
+               AND ($3::uuid IS NULL OR p.shop_id = $3)
+               AND (p.title ILIKE $4 OR p.tiktok_product_id = $5
+                    OR EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = p.id
+                               AND (ps.sku_code ILIKE $4 OR ps.tiktok_sku_id = $5)))
+               AND p.stock_total = 0",
+        )
+        .bind(user.tenant_id)
+        .bind(tab_statuses(&tab))
+        .bind(q.shop_id)
+        .bind(&like)
+        .bind(&raw_q)
         .fetch_one(&state.pool)
         .await?;
         // tab counts across the tenant's synced products (shop filter applies)
@@ -209,11 +283,11 @@ pub async fn list_products(
         });
         // SKUs for the page's products (expandable rows); also gives sku_count.
         let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
-        let sku_rows: Vec<(Uuid, String, Option<String>, Value, Option<f64>, i64, String)> = if ids.is_empty() {
+        let sku_rows: Vec<(Uuid, Uuid, String, Option<String>, Value, Option<f64>, i64, String)> = if ids.is_empty() {
             Vec::new()
         } else {
             sqlx::query_as(
-                "SELECT product_id, sku_code, tiktok_sku_id, attr_vals, price_sale::float8, stock, image_url
+                "SELECT product_id, id, sku_code, tiktok_sku_id, attr_vals, price_sale::float8, stock, image_url
                  FROM product_skus WHERE product_id = ANY($1) ORDER BY created_at",
             )
             .bind(&ids)
@@ -223,8 +297,8 @@ pub async fn list_products(
         let mut sku_map: std::collections::HashMap<Uuid, Vec<Value>> = std::collections::HashMap::new();
         for sk in &sku_rows {
             sku_map.entry(sk.0).or_default().push(json!({
-                "sku_code": sk.1, "tiktok_sku_id": sk.2, "attr_vals": sk.3,
-                "price_sale": sk.4, "stock": sk.5, "image_url": sk.6
+                "id": sk.1, "sku_code": sk.2, "tiktok_sku_id": sk.3, "attr_vals": sk.4,
+                "price_sale": sk.5, "stock": sk.6, "image_url": sk.7
             }));
         }
         let items: Vec<Value> = rows
@@ -251,7 +325,8 @@ pub async fn list_products(
             })
             .collect();
                 return Ok(ok(json!({
-            "total": total, "page": page, "page_size": size, "tab_counts": tab_counts, "items": items
+            "total": total, "page": page, "page_size": size, "tab_counts": tab_counts,
+            "soldout_count": soldout_count, "items": items
         })));
     }
 
@@ -300,6 +375,260 @@ pub async fn get_product(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     Ok(ok(product_json(&state, user.tenant_id, id).await?))
+}
+
+// ---------- 商品编辑（官方商品编辑页的保存通道） ----------
+
+#[derive(Deserialize, Clone)]
+pub struct EditSkuReq {
+    pub sku_id: Uuid,
+    pub price: Option<f64>,
+    pub stock: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct EditProductReq {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub skus: Option<Vec<EditSkuReq>>,
+    /// true = 只存本地（官方编辑页的「另存为草稿」语义）；false = 回写 TikTok。
+    pub local_only: Option<bool>,
+}
+
+/// POST /api/products/:id/edit — title/description + SKU price/stock editing.
+///
+/// Site products (source = tiktok_sync) write back per part, independently:
+/// title/description and SKU prices go through partial_edit (202509), SKU
+/// stock through the inventory update endpoint (202309). A part that fails
+/// upstream is reported in `results` with the platform error verbatim and is
+/// NOT mirrored locally; succeeded parts are mirrored. Draft/local products
+/// (and local_only saves) apply everything locally. First production use
+/// verifies the sku-price / inventory body shapes via platform_api_logs.
+pub async fn edit_product(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<EditProductReq>,
+) -> ApiResult<Json<Value>> {
+    let prow: Option<(Option<Uuid>, String, String, String, String, Option<String>)> =
+        sqlx::query_as(
+            "SELECT shop_id, source, title, description, currency, tiktok_product_id
+             FROM products WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(user.tenant_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let (shop_id, source, cur_title, cur_desc, currency, tt_id) =
+        prow.ok_or_else(|| ApiError::not_found("product not found"))?;
+    let local_only = req.local_only.unwrap_or(false);
+    let is_site = source == "tiktok_sync"
+        && tt_id.as_deref().map_or(false, |t| !t.is_empty())
+        && !local_only;
+
+    // Resolve requested SKU edits against the product's own SKUs.
+    let sku_reqs = req.skus.clone().unwrap_or_default();
+    let mut sku_rows: std::collections::HashMap<Uuid, (Option<String>, Option<f64>, i64)> =
+        std::collections::HashMap::new();
+    if !sku_reqs.is_empty() {
+        let rows: Vec<(Uuid, Option<String>, Option<f64>, i64)> = sqlx::query_as(
+            "SELECT id, tiktok_sku_id, price_sale::float8, stock FROM product_skus WHERE product_id = $1",
+        )
+        .bind(id)
+        .fetch_all(&state.pool)
+        .await?;
+        for r in rows {
+            sku_rows.insert(r.0, (r.1, r.2, r.3));
+        }
+        for sr in &sku_reqs {
+            if !sku_rows.contains_key(&sr.sku_id) {
+                return Err(ApiError::bad("sku_id does not belong to this product"));
+            }
+            if let Some(st) = sr.stock {
+                if st < 0 {
+                    return Err(ApiError::bad("stock cannot be negative"));
+                }
+            }
+            if let Some(pr) = sr.price {
+                if pr < 0.0 {
+                    return Err(ApiError::bad("price cannot be negative"));
+                }
+            }
+        }
+    }
+
+    let mut results: Vec<Value> = Vec::new();
+    let mut part = |name: &str, r: Result<(), String>| {
+        results.push(match r {
+            Ok(()) => json!({"part": name, "ok": true}),
+            Err(e) => json!({"part": name, "ok": false, "error": e}),
+        });
+    };
+
+    // Shop context is only needed for site write-backs.
+    let ctx = if is_site {
+        let sid = shop_id.ok_or_else(|| ApiError::bad("product has no shop"))?;
+        Some((sid, crate::routes::analytics::load_shop_ctx(&state, user.tenant_id, sid).await?))
+    } else {
+        None
+    };
+    let tt = tt_id.clone().unwrap_or_default();
+    let call = |method: &'static str, path: String, body: Value| {
+        let state = &state;
+        let user = &user;
+        let ctx = &ctx;
+        async move {
+            let (sid, c) = ctx.as_ref().expect("site ctx");
+            let log = crate::routes::analytics::shop_log(state, user.tenant_id, *sid, c.app_id);
+            let query = vec![("shop_cipher".to_string(), c.cipher.clone())];
+            tiktok::api_call(&state.http, &c.app, &c.token, method, &path, &query, Some(body), Some(&log))
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+    };
+
+    // Part 1: title / description.
+    if req.title.is_some() || req.description.is_some() {
+        let new_title = req.title.clone().unwrap_or(cur_title.clone());
+        let new_desc = req.description.clone().unwrap_or(cur_desc.clone());
+        let r: Result<(), String> = if new_title.trim().is_empty() {
+            Err("title is empty".to_string())
+        } else if is_site {
+            call(
+                "POST",
+                format!("/product/202509/products/{tt}/partial_edit"),
+                json!({"title": new_title, "description": new_desc}),
+            )
+            .await
+        } else {
+            Ok(())
+        };
+        let ok_flag = r.is_ok();
+        part("title_description", r);
+        if ok_flag {
+            sqlx::query(
+                "UPDATE products SET title = $3, description = $4,
+                   raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
+                                      THEN jsonb_set(jsonb_set(raw_payload, '{title}', to_jsonb($3::text)), '{description}', to_jsonb($4::text))
+                                      ELSE raw_payload END,
+                   updated_at = now()
+                 WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(user.tenant_id)
+            .bind(&new_title)
+            .bind(&new_desc)
+            .execute(&state.pool)
+            .await?;
+        }
+    }
+
+    // Part 2: SKU prices.
+    let price_edits: Vec<&EditSkuReq> = sku_reqs.iter().filter(|s| s.price.is_some()).collect();
+    if !price_edits.is_empty() {
+        let missing: Vec<Uuid> = price_edits
+            .iter()
+            .filter(|s| sku_rows.get(&s.sku_id).and_then(|r| r.0.clone()).is_none())
+            .map(|s| s.sku_id)
+            .collect();
+        let r: Result<(), String> = if is_site && !missing.is_empty() {
+            Err(format!("SKU 缺少 TikTok SKU ID，未回写价格: {missing:?}"))
+        } else if is_site {
+            let skus_json: Vec<Value> = price_edits
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": sku_rows.get(&s.sku_id).and_then(|r| r.0.clone()).unwrap_or_default(),
+                        "price": {"amount": format!("{:.2}", s.price.unwrap()), "currency": currency}
+                    })
+                })
+                .collect();
+            call(
+                "POST",
+                format!("/product/202509/products/{tt}/partial_edit"),
+                json!({"skus": skus_json}),
+            )
+            .await
+        } else {
+            Ok(())
+        };
+        let ok_flag = r.is_ok();
+        part("sku_price", r);
+        if ok_flag {
+            for s in &price_edits {
+                sqlx::query("UPDATE product_skus SET price_sale = $2 WHERE id = $1")
+                    .bind(s.sku_id)
+                    .bind(s.price)
+                    .execute(&state.pool)
+                    .await?;
+            }
+        }
+    }
+
+    // Part 3: SKU stock.
+    let stock_edits: Vec<&EditSkuReq> = sku_reqs.iter().filter(|s| s.stock.is_some()).collect();
+    if !stock_edits.is_empty() {
+        let missing: Vec<Uuid> = stock_edits
+            .iter()
+            .filter(|s| sku_rows.get(&s.sku_id).and_then(|r| r.0.clone()).is_none())
+            .map(|s| s.sku_id)
+            .collect();
+        let r: Result<(), String> = if is_site && !missing.is_empty() {
+            Err(format!("SKU 缺少 TikTok SKU ID，未回写库存: {missing:?}"))
+        } else if is_site {
+            let skus_json: Vec<Value> = stock_edits
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": sku_rows.get(&s.sku_id).and_then(|r| r.0.clone()).unwrap_or_default(),
+                        "quantity": s.stock.unwrap()
+                    })
+                })
+                .collect();
+            call(
+                "POST",
+                format!("/product/202309/products/{tt}/inventory/update"),
+                json!({"skus": skus_json}),
+            )
+            .await
+        } else {
+            Ok(())
+        };
+        let ok_flag = r.is_ok();
+        part("sku_stock", r);
+        if ok_flag {
+            for s in &stock_edits {
+                sqlx::query("UPDATE product_skus SET stock = $2 WHERE id = $1")
+                    .bind(s.sku_id)
+                    .bind(s.stock)
+                    .execute(&state.pool)
+                    .await?;
+            }
+        }
+    }
+
+    // Recompute product-level price range / total stock after local SKU mirrors.
+    let any_sku_ok = results.iter().any(|r| {
+        r.get("ok").and_then(|v| v.as_bool()) == Some(true)
+            && matches!(r.get("part").and_then(|v| v.as_str()), Some("sku_price") | Some("sku_stock"))
+    });
+    if any_sku_ok {
+        sqlx::query(
+            "UPDATE products SET
+               price_min = (SELECT MIN(price_sale) FROM product_skus WHERE product_id = $1),
+               price_max = (SELECT MAX(price_sale) FROM product_skus WHERE product_id = $1),
+               stock_total = (SELECT COALESCE(SUM(stock), 0) FROM product_skus WHERE product_id = $1),
+               updated_at = now()
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(user.tenant_id)
+        .execute(&state.pool)
+        .await?;
+    }
+
+    Ok(ok(json!({"results": results, "local_only": local_only, "site_writeback": is_site})))
 }
 
 #[derive(Deserialize)]

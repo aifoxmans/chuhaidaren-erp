@@ -92,20 +92,45 @@ export interface ProductListItem {
 }
 
 export interface ProductSku {
+  id: string;
   sku_code: string;
   attr_vals: unknown;
   image_url: string | null;
   price_sale: number | null;
   price_cost: number | null;
+  price_buy?: number | null;
   stock: number;
 }
 
 export interface ProductDetail extends ProductListItem {
   description?: string | null;
+  desc_html?: string | null;
   images?: string[];
   variants?: unknown;
   skus: ProductSku[];
   shop_id?: string;
+  category_name?: string | null;
+  brand?: string;
+  package?: {
+    length: number | null;
+    width: number | null;
+    height: number | null;
+    weight: number | null;
+  } | null;
+  video_url?: string | null;
+  raw_payload?: Record<string, unknown> | null;
+}
+
+export interface EditProductPartResult {
+  part: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface EditProductResult {
+  results: EditProductPartResult[];
+  local_only: boolean;
+  site_writeback: boolean;
 }
 
 export interface OrderListItem {
@@ -376,6 +401,7 @@ export interface ProductTabCounts {
 }
 
 export interface SiteProductSku {
+  id: string;
   sku_code: string;
   tiktok_sku_id: string | null;
   attr_vals: unknown;
@@ -409,6 +435,7 @@ export interface SiteProductsResult {
   page: number;
   page_size: number;
   tab_counts: ProductTabCounts;
+  soldout_count: number;
 }
 
 export interface TenantMe {
@@ -759,8 +786,21 @@ export const api = {
     q?: string;
     page?: number;
     page_size?: number;
+    sort?: string;
+    stock?: string;
+    price_min?: number;
+    price_max?: number;
   }) => request<SiteProductsResult>(`/api/products${qs(params)}`),
   product: (id: string) => request<ProductDetail>(`/api/products/${id}`),
+  editProduct: (
+    id: string,
+    body: {
+      title?: string;
+      description?: string;
+      skus?: { sku_id: string; price?: number; stock?: number }[];
+      local_only?: boolean;
+    },
+  ) => api.post<EditProductResult>(`/api/products/${id}/edit`, body),
   setProductStatus: (id: string, status: ProductStatus) =>
     api.patch<ProductDetail>(`/api/products/${id}/status`, { status }),
 
