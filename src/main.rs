@@ -7,7 +7,7 @@ mod tiktok;
 mod worker;
 
 use axum::{
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use config::Config;
@@ -63,6 +63,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/content/posts", get(routes::content::list_posts).post(routes::content::create_post))
         .route("/content/posts/from-link", post(routes::content::create_post_from_link))
         .route("/content/photo-tasks", post(routes::content::create_photo_task))
+        .route("/assets/works", get(routes::assets::works))
+        .route("/assets/brands", get(routes::assets::brand_list).post(routes::assets::brand_create))
+        .route("/assets/brands/:id", put(routes::assets::brand_update).delete(routes::assets::brand_delete))
+        .route("/assets/knowledge/:product_id", get(routes::assets::knowledge_get).put(routes::assets::knowledge_put))
         .route("/content/posts/:id/refresh-status", post(routes::content::refresh_post_status))
         .route("/creators/:id/showcase", get(routes::content::creator_showcase))
         .route("/creators/:id/shop-products", get(routes::content::creator_shop_products))

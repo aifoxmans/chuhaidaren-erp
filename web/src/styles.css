@@ -339,3 +339,8 @@ table.tbl.sub th { background: #f3f4f6; }
 .rank-badge { background: #f3f4f6; color: #6b7280; border-radius: 4px; padding: 2px 8px; font-size: 12px; font-weight: 700; }
 .rank-badge.top { background: #fdf3e0; color: #b97e10; }
 .raw-json { background: #f8f9fa; border: 1px solid #eef0f3; border-radius: 6px; padding: 10px; font-size: 11.5px; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-all; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 18px; margin-bottom: 12px; }
+.form-grid label, .form-block { display: block; font-size: 13px; color: #374151; }
+.form-grid label .input, .form-grid label select.input, .form-block .input { width: 100%; margin-top: 5px; }
+.form-block { margin-bottom: 12px; }
+@media (max-width: 900px) { .form-grid { grid-template-columns: 1fr; } }

@@ -176,6 +176,54 @@ export interface OppKeyword {
   product_count: number;
 }
 
+export interface WorkAsset {
+  source: string;
+  id: string;
+  kind: string;
+  title: string;
+  url: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface BrandProfile {
+  id: string;
+  shop_id: string | null;
+  name: string;
+  logo_url: string;
+  primary_color: string;
+  visual_keywords: string;
+  positioning: string;
+  tone: string;
+  audience: string;
+  banned_words: string;
+  notes: string;
+  updated_at: string;
+}
+
+export interface BrandBody {
+  shop_id?: string | null;
+  name: string;
+  logo_url?: string;
+  primary_color?: string;
+  visual_keywords?: string;
+  positioning?: string;
+  tone?: string;
+  audience?: string;
+  banned_words?: string;
+  notes?: string;
+}
+
+export interface ProductKnowledge {
+  product_id: string;
+  selling_points: string;
+  scenarios: string;
+  audience: string;
+  faq: string;
+  materials: string;
+  updated_at: string | null;
+}
+
 export interface OrderListItem {
   id: string;
   tiktok_order_id: string;
@@ -886,6 +934,27 @@ export const api = {
     request<{ keywords: OppKeyword[]; products_checked?: number; note?: string }>(
       `/api/opportunities/keywords${qs({ shop_id: shopId })}`,
     ),
+  assetWorks: () => request<{ items: WorkAsset[] }>('/api/assets/works'),
+  brands: () => request<{ items: BrandProfile[] }>('/api/assets/brands'),
+  brandCreate: (body: BrandBody) =>
+    api.post<{ id: string }>('/api/assets/brands', body),
+  brandUpdate: (id: string, body: BrandBody) =>
+    request<{ updated: number }>(`/api/assets/brands/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  brandDelete: (id: string) =>
+    request<{ removed: number }>(`/api/assets/brands/${id}`, { method: 'DELETE' }),
+  knowledgeGet: (productId: string) =>
+    request<ProductKnowledge>(`/api/assets/knowledge/${productId}`),
+  knowledgePut: (
+    productId: string,
+    body: Omit<ProductKnowledge, 'product_id' | 'updated_at'>,
+  ) =>
+    request<{ saved: boolean }>(`/api/assets/knowledge/${productId}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   setProductStatus: (id: string, status: ProductStatus) =>
     api.patch<ProductDetail>(`/api/products/${id}/status`, { status }),
 
