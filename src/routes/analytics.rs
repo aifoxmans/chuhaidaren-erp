@@ -1,0 +1,169 @@
+use crate::{
+    auth::AuthUser,
+    error::{ok, ApiError, ApiResult},
+    routes::{creators::creator_token, shops::{load_app, shop_token}},
+    tiktok::{self, TikTokApp},
+    AppState,
+};
+use axum::{extract::{Query, State}, Json};
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+pub struct ShopCtx {
+    pub app: TikTokApp,
+    pub app_id: Uuid,
+    pub token: String,
+    pub cipher: String,
+}
+
+pub async fn load_shop_ctx(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> ApiResult<ShopCtx> {
+    let app_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT platform_app_id FROM shops WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(shop_id)
+    .bind(tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let app_id = app_id.ok_or_else(|| ApiError::not_found("shop not found"))?;
+    let app = load_app(state, app_id).await?;
+    let (token, cipher) = shop_token(state, shop_id).await?;
+    Ok(ShopCtx { app, app_id, token, cipher })
+}
+
+pub fn shop_log(state: &AppState, tenant_id: Uuid, shop_id: Uuid, app_id: Uuid) -> tiktok::ApiLogCtx {
+    tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(tenant_id),
+        shop_id: Some(shop_id),
+        platform_app_id: Some(app_id),
+        trigger: "manual",
+    }
+}
+
+fn cipher_q(ctx: &ShopCtx) -> Vec<(String, String)> {
+    vec![("shop_cipher".to_string(), ctx.cipher.clone())]
+}
+
+#[derive(Deserialize)]
+pub struct RangeQuery {
+    pub shop_id: Uuid,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+async fn shop_analytics(
+    state: &AppState,
+    user: &AuthUser,
+    q: &RangeQuery,
+    path: &str,
+) -> ApiResult<Json<Value>> {
+    let ctx = load_shop_ctx(state, user.tenant_id, q.shop_id).await?;
+    let log = shop_log(state, user.tenant_id, q.shop_id, ctx.app_id);
+    let mut query = cipher_q(&ctx);
+    query.push(("start_date".into(), q.start_date.clone()));
+    query.push(("end_date".into(), q.end_date.clone()));
+    let v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", path, &query, None, Some(&log))
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    Ok(ok(v))
+}
+
+pub async fn shop_performance(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult<Json<Value>> {
+    shop_analytics(&state, &user, &q, "/analytics/202609/shop/performance").await
+}
+
+pub async fn shop_products_performance(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult<Json<Value>> {
+    shop_analytics(&state, &user, &q, "/analytics/202605/shop_products/performance").await
+}
+
+pub async fn shop_videos_performance(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult<Json<Value>> {
+    shop_analytics(&state, &user, &q, "/analytics/202605/shop_videos/performance").await
+}
+
+#[derive(Deserialize)]
+pub struct BestsellingQuery {
+    pub shop_id: Uuid,
+    pub kind: String,
+    pub date: String,
+    pub time_slot: Option<String>,
+    pub currency: Option<String>,
+    pub author_type: Option<String>,
+}
+
+pub async fn bestselling(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<BestsellingQuery>,
+) -> ApiResult<Json<Value>> {
+    let kind = match q.kind.as_str() {
+        "products" | "creators" | "videos" | "lives" => q.kind.as_str(),
+        _ => return Err(ApiError::bad("kind must be products|creators|videos|lives")),
+    };
+    let ctx = load_shop_ctx(&state, user.tenant_id, q.shop_id).await?;
+    let log = shop_log(&state, user.tenant_id, q.shop_id, ctx.app_id);
+    let mut query = vec![
+        ("date".to_string(), q.date.clone()),
+        ("time_slot".to_string(), q.time_slot.clone().unwrap_or_else(|| "7D".to_string())),
+    ];
+    if let Some(c) = &q.currency {
+        query.push(("currency".into(), c.clone()));
+    }
+    if kind == "creators" {
+        query.push(("author_type".into(), q.author_type.clone().unwrap_or_else(|| "ALL".to_string())));
+    }
+    let path = format!("/analytics/202511/{kind}/bestselling");
+    let v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", &path, &query, None, Some(&log))
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    Ok(ok(v))
+}
+
+#[derive(Deserialize)]
+pub struct LiveRoomQuery {
+    pub creator_id: Uuid,
+    pub live_id: String,
+}
+
+/// Live room core stats for a creator-authorized account
+/// (GET /analytics/202502/live_rooms/{id}/core_stats).
+pub async fn live_room_stats(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<LiveRoomQuery>,
+) -> ApiResult<Json<Value>> {
+    let app_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT platform_app_id FROM creators WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(q.creator_id)
+    .bind(user.tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let app_id = app_id.ok_or_else(|| ApiError::not_found("creator not found"))?;
+    let app = load_app(&state, app_id).await?;
+    let token = creator_token(&state, q.creator_id).await?;
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(user.tenant_id),
+        shop_id: None,
+        platform_app_id: Some(app_id),
+        trigger: "manual",
+    };
+    let path = format!("/analytics/202502/live_rooms/{}/core_stats", q.live_id);
+    let v = tiktok::api_call(&state.http, &app, &token, "GET", &path, &[], None, Some(&log))
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    Ok(ok(v))
+}

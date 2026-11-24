@@ -6,6 +6,8 @@ import Platforms from './pages/Platforms';
 import Shops from './pages/Shops';
 import Creators from './pages/Creators';
 import Content from './pages/Content';
+import DataCenter from './pages/DataCenter';
+import Finance from './pages/Finance';
 import Products from './pages/Products';
 import ProductDetail from './pages/ProductDetail';
 import Orders from './pages/Orders';
@@ -72,6 +74,12 @@ function Layout() {
           </NavLink>
           <NavLink to="/content" className={navClass}>
             内容发布
+          </NavLink>
+          <NavLink to="/data" className={navClass}>
+            数据中心
+          </NavLink>
+          <NavLink to="/finance" className={navClass}>
+            财务
           </NavLink>
           <NavLink to="/products" className={navClass}>
             商品列表
@@ -154,6 +162,8 @@ export default function App() {
           <Route path="/shops" element={<Shops />} />
           <Route path="/creators" element={<Creators />} />
           <Route path="/content" element={<Content />} />
+          <Route path="/data" element={<DataCenter />} />
+          <Route path="/finance" element={<Finance />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetail />} />
           <Route path="/orders" element={<Orders />} />

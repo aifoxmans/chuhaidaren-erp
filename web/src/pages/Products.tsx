@@ -123,6 +123,26 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [opsBusy, setOpsBusy] = useState('');
+
+  async function toggleDelete(p: SiteProductItem) {
+    const isDeleted = p.tiktok_status === 'DELETED';
+    if (!window.confirm(isDeleted ? `确认在 TikTok 恢复商品「${p.title}」？` : `确认在 TikTok 删除商品「${p.title}」？删除后可在已删除页签恢复。`)) return;
+    setOpsBusy(p.id);
+    setError('');
+    try {
+      if (isDeleted) {
+        await api.opsRecoverProduct(p.id);
+      } else {
+        await api.opsDeleteProduct(p.id);
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setOpsBusy('');
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -288,6 +308,13 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                           onClick={() => navigate(`/products/${p.id}`)}
                         >
                           详情
+                        </button>{' '}
+                        <button
+                          className="btn small"
+                          disabled={opsBusy !== ''}
+                          onClick={() => void toggleDelete(p)}
+                        >
+                          {opsBusy === p.id ? '处理中…' : p.tiktok_status === 'DELETED' ? '恢复' : '删除'}
                         </button>
                       </td>
                     </tr>

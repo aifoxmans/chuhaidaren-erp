@@ -605,6 +605,41 @@ export const api = {
   refreshContentPostStatus: (id: string) =>
     api.post<{ id: string; status: string }>(`/api/content/posts/${id}/refresh-status`),
 
+  analyticsShopPerformance: (shopId: string, start: string, end: string) =>
+    request<unknown>(`/api/analytics/shop-performance?shop_id=${shopId}&start_date=${start}&end_date=${end}`),
+  analyticsShopProducts: (shopId: string, start: string, end: string) =>
+    request<unknown>(`/api/analytics/shop-products?shop_id=${shopId}&start_date=${start}&end_date=${end}`),
+  analyticsShopVideos: (shopId: string, start: string, end: string) =>
+    request<unknown>(`/api/analytics/shop-videos?shop_id=${shopId}&start_date=${start}&end_date=${end}`),
+  analyticsBestselling: (shopId: string, kind: string, date: string, timeSlot = '7D') =>
+    request<unknown>(
+      `/api/analytics/bestselling?shop_id=${shopId}&kind=${kind}&date=${date}&time_slot=${timeSlot}`,
+    ),
+  analyticsLiveRoom: (creatorId: string, liveId: string) =>
+    request<unknown>(`/api/analytics/live-room?creator_id=${creatorId}&live_id=${encodeURIComponent(liveId)}`),
+
+  financeStatements: (shopId: string, days = 30) =>
+    request<unknown>(`/api/finance/statements?shop_id=${shopId}&days=${days}`),
+  financePayments: (shopId: string, days = 30) =>
+    request<unknown>(`/api/finance/payments?shop_id=${shopId}&days=${days}`),
+  financeWithdrawals: (shopId: string) =>
+    request<unknown>(`/api/finance/withdrawals?shop_id=${shopId}`),
+
+  opsDeleteProduct: (id: string) => api.post<unknown>(`/api/ops/products/${id}/delete`),
+  opsRecoverProduct: (id: string) => api.post<unknown>(`/api/ops/products/${id}/recover`),
+  opsDeactivateActivity: (shopId: string, activityId: string) =>
+    api.post<unknown>(`/api/ops/promotions/${shopId}/activities/${encodeURIComponent(activityId)}/deactivate`),
+  opsRemoveActivityProducts: (shopId: string, activityId: string, productIds: string[]) =>
+    api.post<unknown>(`/api/ops/promotions/${shopId}/activities/${encodeURIComponent(activityId)}/remove-products`, {
+      product_ids: productIds,
+    }),
+  opsCombinePackages: (orderId: string, packageIds: string[]) =>
+    api.post<unknown>(`/api/ops/orders/${orderId}/packages/combine`, { package_ids: packageIds }),
+  opsUncombinePackage: (orderId: string, packageId: string) =>
+    api.post<unknown>(`/api/ops/orders/${orderId}/packages/uncombine`, { package_id: packageId }),
+  opsDeliverPackages: (orderId: string, body: unknown) =>
+    api.post<unknown>(`/api/ops/orders/${orderId}/packages/deliver`, body),
+
   products: (params: {
     status?: string;
     shop_id?: string;

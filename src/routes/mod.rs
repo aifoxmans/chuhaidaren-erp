@@ -1,6 +1,9 @@
 pub mod admin;
 pub mod catalog;
+pub mod analytics;
 pub mod content;
+pub mod finance;
+pub mod ops;
 pub mod creators;
 pub mod shops;
 pub mod webhooks;

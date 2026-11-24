@@ -110,3 +110,78 @@ export function StatusBadge({ status }: { status: string }) {
   }
   return <span className={cls}>{statusLabel(status)}</span>;
 }
+
+function findArray(data: unknown, depth: number): Record<string, unknown>[] | null {
+  if (Array.isArray(data)) {
+    return data.length > 0 && typeof data[0] === 'object' && data[0] !== null
+      ? (data as Record<string, unknown>[])
+      : null;
+  }
+  if (depth <= 0 || typeof data !== 'object' || data === null) return null;
+  for (const v of Object.values(data as Record<string, unknown>)) {
+    const found = findArray(v, depth - 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') {
+    const s = JSON.stringify(v);
+    return s.length > 80 ? `${s.slice(0, 80)}…` : s;
+  }
+  return String(v);
+}
+
+/// Renders platform analytics/finance payloads whose exact shape varies by
+/// endpoint: a table for the first list of objects found, key/value rows for
+/// flat objects, raw JSON as the fallback. Nothing is hidden or invented.
+export function GenericData({ data }: { data: unknown }) {
+  if (data === null || data === undefined) return <div className="empty">暂无数据</div>;
+  const arr = findArray(data, 2);
+  if (arr) {
+    const keys: string[] = [];
+    for (const row of arr) {
+      for (const k of Object.keys(row)) {
+        if (!keys.includes(k) && keys.length < 9) keys.push(k);
+      }
+    }
+    return (
+      <div className="tbl-wrap">
+        <table className="tbl">
+          <thead>
+            <tr>
+              {keys.map((k) => (
+                <th key={k}>{k}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {arr.slice(0, 100).map((row, i) => (
+              <tr key={i}>
+                {keys.map((k) => (
+                  <td key={k}>{cellText(row[k])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  if (typeof data === 'object') {
+    const entries = Object.entries(data as Record<string, unknown>);
+    return (
+      <dl className="detail-list">
+        {entries.map(([k, v]) => (
+          <div key={k} style={{ display: 'contents' }}>
+            <dt>{k}</dt>
+            <dd>{cellText(v)}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  return <div>{String(data)}</div>;
+}

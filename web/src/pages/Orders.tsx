@@ -46,6 +46,46 @@ export default function Orders() {
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const [recipientBusy, setRecipientBusy] = useState(false);
+  const [pkgInput, setPkgInput] = useState('');
+  const [opsBusy, setOpsBusy] = useState('');
+  const [opsMsg, setOpsMsg] = useState('');
+
+  async function runPackageOp(orderId: string, kind: 'combine' | 'uncombine' | 'deliver') {
+    const ids = pkgInput.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
+    if (kind === 'combine' && ids.length < 2) {
+      setOpsMsg('合并需要至少两个包裹 ID（逗号分隔）');
+      return;
+    }
+    if (kind === 'uncombine' && ids.length !== 1) {
+      setOpsMsg('拆分请只填一个包裹 ID');
+      return;
+    }
+    if (kind === 'deliver' && ids.length < 1) {
+      setOpsMsg('请填包裹 ID');
+      return;
+    }
+    if (!window.confirm('确认执行该履约操作？操作将直接提交到 TikTok 平台。')) return;
+    setOpsBusy(kind);
+    setOpsMsg('');
+    try {
+      if (kind === 'combine') {
+        await api.opsCombinePackages(orderId, ids);
+        setOpsMsg('包裹已合并');
+      } else if (kind === 'uncombine') {
+        await api.opsUncombinePackage(orderId, ids[0]);
+        setOpsMsg('包裹已拆分');
+      } else {
+        await api.opsDeliverPackages(orderId, {
+          packages: ids.map((id) => ({ package_id: id, delivery_status: 'DELIVERED' })),
+        });
+        setOpsMsg('配送状态已更新');
+      }
+    } catch (err) {
+      setOpsMsg(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setOpsBusy('');
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -332,6 +372,28 @@ export default function Orders() {
                       </dd>
                     </>
                   ) : null}
+                  <dt>履约操作</dt>
+                  <dd>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        className="input"
+                        placeholder="包裹 ID（多个用逗号分隔）"
+                        value={pkgInput}
+                        onChange={(e) => setPkgInput(e.target.value)}
+                        style={{ minWidth: 240 }}
+                      />
+                      <button className="btn small" disabled={opsBusy !== ''} onClick={() => void runPackageOp(detail.id, 'combine')}>
+                        合并包裹
+                      </button>
+                      <button className="btn small" disabled={opsBusy !== ''} onClick={() => void runPackageOp(detail.id, 'uncombine')}>
+                        拆分包裹
+                      </button>
+                      <button className="btn small" disabled={opsBusy !== ''} onClick={() => void runPackageOp(detail.id, 'deliver')}>
+                        标记已送达
+                      </button>
+                    </div>
+                    {opsMsg && <div className="sub-text">{opsMsg}</div>}
+                  </dd>
                   {detail.recipient ? (
                     <>
                       <dt>收件人（平台脱敏）</dt>
