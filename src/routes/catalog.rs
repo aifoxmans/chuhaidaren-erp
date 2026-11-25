@@ -390,9 +390,41 @@ pub struct EditSkuReq {
 pub struct EditProductReq {
     pub title: Option<String>,
     pub description: Option<String>,
+    /// Rich-text HTML from the editor; when present it is the description
+    /// sent to the platform and stored in desc_html.
+    pub description_html: Option<String>,
     pub skus: Option<Vec<EditSkuReq>>,
+    pub attributes: Option<Vec<EditAttrReq>>,
+    pub package: Option<EditPackageReq>,
+    /// Compliance answers ({contains_chemical, contains_carcinogen,
+    /// is_dangerous_good}); the platform exposes no compliance write-back
+    /// API, so these are stored locally in raw_payload.compliance.
+    pub compliance: Option<Value>,
     /// true = 只存本地（官方编辑页的「另存为草稿」语义）；false = 回写 TikTok。
     pub local_only: Option<bool>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct EditAttrVal {
+    pub id: Option<String>,
+    pub name: String,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct EditAttrReq {
+    pub id: String,
+    pub name: Option<String>,
+    pub values: Vec<EditAttrVal>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct EditPackageReq {
+    pub weight_value: Option<String>,
+    pub weight_unit: Option<String>,
+    pub length: Option<String>,
+    pub width: Option<String>,
+    pub height: Option<String>,
+    pub dim_unit: Option<String>,
 }
 
 /// POST /api/products/:id/edit — title/description + SKU price/stock editing.
@@ -488,10 +520,15 @@ pub async fn edit_product(
         }
     };
 
-    // Part 1: title / description.
-    if req.title.is_some() || req.description.is_some() {
+    // Part 1: title / description (rich-text HTML wins when provided).
+    if req.title.is_some() || req.description.is_some() || req.description_html.is_some() {
         let new_title = req.title.clone().unwrap_or(cur_title.clone());
-        let new_desc = req.description.clone().unwrap_or(cur_desc.clone());
+        let new_desc = req
+            .description_html
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| req.description.clone())
+            .unwrap_or(cur_desc.clone());
         let r: Result<(), String> = if new_title.trim().is_empty() {
             Err("title is empty".to_string())
         } else if is_site {
@@ -509,6 +546,7 @@ pub async fn edit_product(
         if ok_flag {
             sqlx::query(
                 "UPDATE products SET title = $3, description = $4,
+                   desc_html = CASE WHEN $5 THEN $4 ELSE desc_html END,
                    raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
                                       THEN jsonb_set(jsonb_set(raw_payload, '{title}', to_jsonb($3::text)), '{description}', to_jsonb($4::text))
                                       ELSE raw_payload END,
@@ -519,6 +557,7 @@ pub async fn edit_product(
             .bind(user.tenant_id)
             .bind(&new_title)
             .bind(&new_desc)
+            .bind(req.description_html.is_some())
             .execute(&state.pool)
             .await?;
         }
@@ -606,6 +645,129 @@ pub async fn edit_product(
                     .await?;
             }
         }
+    }
+
+    // Part 4: product attributes (partial_edit, shape per product APIs;
+    // platform errors surface verbatim, local mirror only on success).
+    if let Some(attrs) = &req.attributes {
+        let build_vals = |a: &EditAttrReq| -> Vec<Value> {
+            a.values
+                .iter()
+                .map(|v| match &v.id {
+                    Some(vid) => json!({"id": vid, "name": v.name}),
+                    None => json!({"name": v.name}),
+                })
+                .collect()
+        };
+        let attrs_json: Vec<Value> = attrs
+            .iter()
+            .map(|a| json!({"id": a.id, "values": build_vals(a)}))
+            .collect();
+        // Local mirror keeps the attribute name (the edit page needs it);
+        // the platform payload above intentionally omits it.
+        let mirror_json: Vec<Value> = attrs
+            .iter()
+            .map(|a| json!({"id": a.id, "name": a.name.clone().unwrap_or_default(), "values": build_vals(a)}))
+            .collect();
+        let r: Result<(), String> = if is_site {
+            call(
+                "POST",
+                format!("/product/202509/products/{tt}/partial_edit"),
+                json!({"product_attributes": attrs_json}),
+            )
+            .await
+        } else {
+            Ok(())
+        };
+        let ok_flag = r.is_ok();
+        part("attributes", r);
+        if ok_flag {
+            sqlx::query(
+                "UPDATE products SET
+                   raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
+                                      THEN jsonb_set(raw_payload, '{product_attributes}', $3)
+                                      ELSE raw_payload END,
+                   updated_at = now()
+                 WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(user.tenant_id)
+            .bind(json!(mirror_json))
+            .execute(&state.pool)
+            .await?;
+        }
+    }
+
+    // Part 5: package weight / dimensions (partial_edit; mirror to the
+    // package_* columns + raw_payload on success).
+    if let Some(pkg) = &req.package {
+        let weight = json!({
+            "value": pkg.weight_value.clone().unwrap_or_default(),
+            "unit": pkg.weight_unit.clone().unwrap_or_else(|| "GRAM".to_string()),
+        });
+        let dims = json!({
+            "length": pkg.length.clone().unwrap_or_default(),
+            "width": pkg.width.clone().unwrap_or_default(),
+            "height": pkg.height.clone().unwrap_or_default(),
+            "unit": pkg.dim_unit.clone().unwrap_or_else(|| "CENTIMETER".to_string()),
+        });
+        let r: Result<(), String> = if is_site {
+            call(
+                "POST",
+                format!("/product/202509/products/{tt}/partial_edit"),
+                json!({"package_weight": weight.clone(), "package_dimensions": dims.clone()}),
+            )
+            .await
+        } else {
+            Ok(())
+        };
+        let ok_flag = r.is_ok();
+        part("package", r);
+        if ok_flag {
+            let parse = |s: &Option<String>| s.as_deref().and_then(|x| x.parse::<f64>().ok());
+            sqlx::query(
+                "UPDATE products SET package_weight = $3, package_length = $4,
+                   package_width = $5, package_height = $6,
+                   raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
+                                      THEN jsonb_set(jsonb_set(raw_payload, '{package_weight}', $7), '{package_dimensions}', $8)
+                                      ELSE raw_payload END,
+                   updated_at = now()
+                 WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(user.tenant_id)
+            .bind(parse(&pkg.weight_value))
+            .bind(parse(&pkg.length))
+            .bind(parse(&pkg.width))
+            .bind(parse(&pkg.height))
+            .bind(weight)
+            .bind(dims)
+            .execute(&state.pool)
+            .await?;
+        }
+    }
+
+    // Part 6: compliance — no platform write-back API exists; stored
+    // locally in raw_payload.compliance so the answers persist in the ERP.
+    if let Some(comp) = &req.compliance {
+        sqlx::query(
+            "UPDATE products SET
+               raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
+                                  THEN jsonb_set(raw_payload, '{compliance}', $3)
+                                  ELSE raw_payload END,
+               updated_at = now()
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(user.tenant_id)
+        .bind(comp.clone())
+        .execute(&state.pool)
+        .await?;
+        results.push(json!({
+            "part": "compliance",
+            "ok": true,
+            "note": "已本地保存（平台未开放合规字段回写接口）",
+        }));
     }
 
     // Recompute product-level price range / total stock after local SKU mirrors.

@@ -125,6 +125,7 @@ export interface EditProductPartResult {
   part: string;
   ok: boolean;
   error?: string;
+  note?: string;
 }
 
 export interface EditProductResult {
@@ -914,7 +915,22 @@ export const api = {
     body: {
       title?: string;
       description?: string;
+      description_html?: string;
       skus?: { sku_id: string; price?: number; stock?: number }[];
+      attributes?: {
+        id: string;
+        name?: string;
+        values: { id?: string; name: string }[];
+      }[];
+      package?: {
+        weight_value?: string;
+        weight_unit?: string;
+        length?: string;
+        width?: string;
+        height?: string;
+        dim_unit?: string;
+      };
+      compliance?: Record<string, boolean>;
       local_only?: boolean;
     },
   ) => api.post<EditProductResult>(`/api/products/${id}/edit`, body),

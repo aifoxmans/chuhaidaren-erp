@@ -57,32 +57,143 @@ interface AttrPair {
   value: string;
 }
 
-/** 商品属性（基本信息区只读展示） */
-function productAttributes(p: ProductDetail): AttrPair[] {
+export interface EditAttr {
+  id: string;
+  name: string;
+  values: { id?: string; name: string }[];
+}
+
+/** 商品属性（可编辑形态：保留属性 id 与枚举值 id） */
+function editableAttributes(p: ProductDetail): EditAttr[] {
   const raw = asRecord(p.raw_payload);
   const list = (raw?.product_attributes ?? raw?.attributes) as unknown;
   if (!Array.isArray(list)) return [];
-  const out: AttrPair[] = [];
+  const out: EditAttr[] = [];
   for (const item of list) {
     const r = asRecord(item);
     if (!r) continue;
+    const id = strOf(r.id) || strOf(r.attribute_id);
     const name = strOf(r.name) || strOf(r.attribute_name);
+    if (!name) continue;
+    const values: { id?: string; name: string }[] = [];
     const vals = r.values;
-    let value = '';
     if (Array.isArray(vals)) {
-      value = vals
-        .map((v) => {
-          const vr = asRecord(v);
-          return vr ? strOf(vr.name) || strOf(vr.value) : strOf(v);
-        })
-        .filter(Boolean)
-        .join('、');
-    } else {
-      value = strOf(r.value);
+      for (const v of vals) {
+        const vr = asRecord(v);
+        if (vr) {
+          const vn = strOf(vr.name) || strOf(vr.value);
+          if (vn) values.push({ id: strOf(vr.id) || undefined, name: vn });
+        } else if (strOf(v)) {
+          values.push({ name: strOf(v) });
+        }
+      }
+    } else if (strOf(r.value)) {
+      values.push({ name: strOf(r.value) });
     }
-    if (name) out.push({ name, value: value || '—' });
+    out.push({ id, name, values: values.length > 0 ? values : [{ name: '' }] });
   }
   return out;
+}
+
+interface PkgState {
+  weight_value: string;
+  weight_unit: string;
+  length: string;
+  width: string;
+  height: string;
+  dim_unit: string;
+}
+
+function initialPackage(p: ProductDetail): PkgState {
+  const raw = asRecord(p.raw_payload);
+  const w = asRecord(raw?.package_weight);
+  const d = asRecord(raw?.package_dimensions);
+  const num = (v: number | null | undefined) =>
+    v !== null && v !== undefined ? String(v) : '';
+  return {
+    weight_value: strOf(w?.value) || num(p.package?.weight),
+    weight_unit: strOf(w?.unit) || 'GRAM',
+    length: strOf(d?.length) || num(p.package?.length),
+    width: strOf(d?.width) || num(p.package?.width),
+    height: strOf(d?.height) || num(p.package?.height),
+    dim_unit: strOf(d?.unit) || 'CENTIMETER',
+  };
+}
+
+interface CompState {
+  contains_chemical: boolean;
+  contains_carcinogen: boolean;
+  is_dangerous_good: boolean;
+}
+
+function initialCompliance(p: ProductDetail): CompState {
+  const raw = asRecord(p.raw_payload);
+  const c = asRecord(raw?.compliance);
+  return {
+    contains_chemical: c?.contains_chemical === true,
+    contains_carcinogen: c?.contains_carcinogen === true,
+    is_dangerous_good: c?.is_dangerous_good === true,
+  };
+}
+
+function textToHtml(text: string): string {
+  if (!text.trim()) return '';
+  return text
+    .split(/\n{2,}/)
+    .map(
+      (para) =>
+        `<p>${para.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br/>')}</p>`,
+    )
+    .join('');
+}
+
+/** 轻量富文本编辑器（execCommand 工具栏 + contentEditable） */
+function RichTextEditor({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (html: string) => void;
+}) {
+  const ref = (el: HTMLDivElement | null) => {
+    if (el && el.innerHTML !== value && document.activeElement !== el) {
+      el.innerHTML = value;
+    }
+  };
+  function exec(cmd: string) {
+    document.execCommand(cmd, false);
+  }
+  return (
+    <div className="rte">
+      <div className="rte-bar">
+        <button type="button" onClick={() => exec('bold')} title="加粗">
+          <b>B</b>
+        </button>
+        <button type="button" onClick={() => exec('italic')} title="斜体">
+          <i>I</i>
+        </button>
+        <button type="button" onClick={() => exec('underline')} title="下划线">
+          <u>U</u>
+        </button>
+        <button type="button" onClick={() => exec('insertUnorderedList')} title="无序列表">
+          • 列表
+        </button>
+        <button type="button" onClick={() => exec('insertOrderedList')} title="有序列表">
+          1. 列表
+        </button>
+        <button type="button" onClick={() => exec('removeFormat')} title="清除格式">
+          清除格式
+        </button>
+      </div>
+      <div
+        className="rte-body"
+        contentEditable
+        suppressContentEditableWarning
+        ref={ref}
+        onInput={(e) => onChange((e.target as HTMLDivElement).innerHTML)}
+      />
+    </div>
+  );
 }
 
 /** SKU 的规格键值对（兼容 ERP attr_vals 与 TikTok sales_attributes 两种形态） */
@@ -114,37 +225,6 @@ function skuSpecText(sku: ProductSku): string {
   return sku.sku_code || '-';
 }
 
-function packageInfo(p: ProductDetail): { weight: string; dims: string } {
-  const pkg = p.package;
-  if (pkg && (pkg.weight !== null || pkg.length !== null)) {
-    return {
-      weight: pkg.weight !== null && pkg.weight !== undefined ? `${pkg.weight} g` : '—',
-      dims:
-        pkg.length !== null && pkg.length !== undefined
-          ? `${pkg.length} × ${pkg.width ?? '—'} × ${pkg.height ?? '—'} cm`
-          : '—',
-    };
-  }
-  const raw = asRecord(p.raw_payload);
-  const w = asRecord(raw?.package_weight);
-  const weight = w
-    ? `${strOf(w.value)} ${strOf(w.unit)}`.trim()
-    : strOf(raw?.package_weight);
-  const d = asRecord(raw?.package_dimensions);
-  const dims = d
-    ? `${strOf(d.length)} × ${strOf(d.width)} × ${strOf(d.height)} ${strOf(d.unit)}`.trim()
-    : '';
-  return { weight: weight || '—', dims: dims || '—' };
-}
-
-function stripHtml(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 const SECTIONS = [
   { key: 'basic', label: '基本信息' },
   { key: 'sales', label: '销售信息' },
@@ -162,7 +242,25 @@ export default function ProductEdit() {
   const [activeSec, setActiveSec] = useState<string>('basic');
 
   const [title, setTitle] = useState('');
-  const [desc, setDesc] = useState('');
+  const [descHtml, setDescHtml] = useState('');
+  const [descInit, setDescInit] = useState('');
+  const [attrEdits, setAttrEdits] = useState<EditAttr[]>([]);
+  const [attrInit, setAttrInit] = useState('');
+  const [pkg, setPkg] = useState<PkgState>({
+    weight_value: '',
+    weight_unit: 'GRAM',
+    length: '',
+    width: '',
+    height: '',
+    dim_unit: 'CENTIMETER',
+  });
+  const [pkgInit, setPkgInit] = useState('');
+  const [comp, setComp] = useState<CompState>({
+    contains_chemical: false,
+    contains_carcinogen: false,
+    is_dangerous_good: false,
+  });
+  const [compInit, setCompInit] = useState('');
   const [skuEdits, setSkuEdits] = useState<Record<string, { price: string; stock: string }>>({});
   const [pvIndex, setPvIndex] = useState(0);
   const [pvSel, setPvSel] = useState<Record<string, string>>({});
@@ -174,7 +272,18 @@ export default function ProductEdit() {
       const p = await api.product(id);
       setProduct(p);
       setTitle(p.title);
-      setDesc(p.description ?? (p.desc_html ? stripHtml(p.desc_html) : ''));
+      const html = p.desc_html || textToHtml(p.description ?? '');
+      setDescHtml(html);
+      setDescInit(html);
+      const attrs = editableAttributes(p);
+      setAttrEdits(attrs);
+      setAttrInit(JSON.stringify(attrs));
+      const pk = initialPackage(p);
+      setPkg(pk);
+      setPkgInit(JSON.stringify(pk));
+      const cp = initialCompliance(p);
+      setComp(cp);
+      setCompInit(JSON.stringify(cp));
       setSkuEdits({});
       setError('');
     } catch (err) {
@@ -236,8 +345,6 @@ export default function ProductEdit() {
   const ttStatus = strOf(raw?.status);
   const ttId = strOf(raw?.id);
   const isSite = product.source === 'tiktok_sync';
-  const attrs = productAttributes(product);
-  const pkg = packageInfo(product);
   const sym = currencySymbol(product.currency);
 
   function skuEditOf(sku: ProductSku) {
@@ -262,21 +369,41 @@ export default function ProductEdit() {
       .filter((x): x is { sku_id: string; price?: number; stock?: number } => x !== null);
   }
 
+  const PART_LABEL: Record<string, string> = {
+    title_description: '标题/描述',
+    sku_price: 'SKU 价格',
+    sku_stock: 'SKU 库存',
+    attributes: '属性',
+    package: '物流包裹',
+    compliance: '商品合规',
+  };
+
   async function save(localOnly: boolean) {
     if (!id || !product) return;
-    const body: {
-      title?: string;
-      description?: string;
-      skus?: { sku_id: string; price?: number; stock?: number }[];
-      local_only?: boolean;
-    } = { local_only: localOnly };
-    if (title !== product.title || desc !== (product.description ?? '')) {
-      body.title = title;
-      body.description = desc;
-    }
+    const body: Parameters<typeof api.editProduct>[1] = { local_only: localOnly };
+    if (title !== product.title) body.title = title;
+    if (descHtml !== descInit) body.description_html = descHtml;
     const skus = changedSkus();
     if (skus.length > 0) body.skus = skus;
-    if (body.title === undefined && !body.skus) {
+    if (JSON.stringify(attrEdits) !== attrInit) {
+      body.attributes = attrEdits
+        .filter((a) => a.id)
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          values: a.values.filter((v) => v.name.trim() !== ''),
+        }));
+    }
+    if (JSON.stringify(pkg) !== pkgInit) body.package = { ...pkg };
+    if (JSON.stringify(comp) !== compInit) body.compliance = { ...comp };
+    const hasChange =
+      body.title !== undefined ||
+      body.description_html !== undefined ||
+      body.skus !== undefined ||
+      body.attributes !== undefined ||
+      body.package !== undefined ||
+      body.compliance !== undefined;
+    if (!hasChange) {
       setNotice('没有需要保存的修改');
       return;
     }
@@ -286,17 +413,20 @@ export default function ProductEdit() {
     try {
       const res = await api.editProduct(id, body);
       const failed = res.results.filter((r) => !r.ok);
+      const notes = res.results
+        .filter((r) => r.ok && r.note)
+        .map((r) => `${PART_LABEL[r.part] ?? r.part}：${r.note}`);
       if (failed.length > 0) {
         setError(
-          `部分回写失败：${failed.map((f) => `${f.part} — ${f.error ?? ''}`).join('；')}（成功部分已保存）`,
+          `部分回写失败：${failed.map((f) => `${PART_LABEL[f.part] ?? f.part} — ${f.error ?? ''}`).join('；')}（成功部分已保存）`,
         );
       } else {
         setNotice(
-          localOnly
+          (localOnly
             ? '已保存到本地（未回写 TikTok）'
             : isSite
               ? '已更新并回写 TikTok'
-              : '已保存',
+              : '已保存') + (notes.length > 0 ? `。${notes.join('；')}` : ''),
         );
       }
       await load();
@@ -393,20 +523,37 @@ export default function ProductEdit() {
 
             <div className="form-row">
               <label className="req">描述</label>
-              <textarea className="input" rows={8} style={{ width: '100%' }} value={desc} onChange={(e) => setDesc(e.target.value)} />
-              <div className="field-hint">官方为富文本编辑器；ERP 以纯文本编辑，回写时按纯文本提交。</div>
+              <RichTextEditor value={descHtml} onChange={setDescHtml} />
+              <div className="field-hint">富文本编辑（加粗/斜体/列表）；回写时以 HTML 提交，与官方编辑器一致。</div>
             </div>
 
-            {attrs.length > 0 && (
+            {attrEdits.length > 0 && (
               <div>
                 <div style={{ fontWeight: 600, margin: '6px 0 10px' }}>属性</div>
                 <div className="attr-grid">
-                  {attrs.map((a, i) => (
+                  {attrEdits.map((a, i) => (
                     <div className="attr-item" key={i}>
                       <label>{a.name}</label>
-                      <div className="attr-val">{a.value}</div>
+                      {a.values.map((v, vi) => (
+                        <input
+                          key={vi}
+                          className="input"
+                          style={{ width: '100%', marginBottom: vi < a.values.length - 1 ? 6 : 0 }}
+                          value={v.name}
+                          onChange={(e) => {
+                            const next = [...attrEdits];
+                            const vals = [...next[i].values];
+                            vals[vi] = { ...vals[vi], name: e.target.value };
+                            next[i] = { ...next[i], values: vals };
+                            setAttrEdits(next);
+                          }}
+                        />
+                      ))}
                     </div>
                   ))}
+                </div>
+                <div className="field-hint">
+                  属性回写走 partial_edit 的 product_attributes（形状以平台返回为准，失败会在保存结果中逐项提示）；同步数据未包含的属性不在此列。
                 </div>
               </div>
             )}
@@ -517,21 +664,72 @@ export default function ProductEdit() {
           {/* 物流信息 */}
           <div className="edit-card" id="sec-logistics">
             <h3>物流信息</h3>
-            <dl className="kv">
-              <dt className="req">包裹重量</dt>
-              <dd>{pkg.weight}</dd>
-              <dt className="req">包裹尺寸</dt>
-              <dd>{pkg.dims}</dd>
-            </dl>
-            <div className="field-hint">来自 TikTok 同步数据；官方编辑页可改，ERP 暂无已验证的回写接口，此处只读。</div>
+            <div className="form-row">
+              <label className="req">包裹重量</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  style={{ width: 160 }}
+                  value={pkg.weight_value}
+                  onChange={(e) => setPkg({ ...pkg, weight_value: e.target.value })}
+                />
+                <select
+                  value={pkg.weight_unit}
+                  onChange={(e) => setPkg({ ...pkg, weight_unit: e.target.value })}
+                >
+                  <option value="GRAM">克 (g)</option>
+                  <option value="KILOGRAM">千克 (kg)</option>
+                </select>
+              </div>
+            </div>
+            <div className="form-row">
+              <label className="req">包裹尺寸</label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input className="input" type="number" min={0} step="0.1" style={{ width: 100 }} placeholder="长" value={pkg.length} onChange={(e) => setPkg({ ...pkg, length: e.target.value })} />
+                <span>×</span>
+                <input className="input" type="number" min={0} step="0.1" style={{ width: 100 }} placeholder="宽" value={pkg.width} onChange={(e) => setPkg({ ...pkg, width: e.target.value })} />
+                <span>×</span>
+                <input className="input" type="number" min={0} step="0.1" style={{ width: 100 }} placeholder="高" value={pkg.height} onChange={(e) => setPkg({ ...pkg, height: e.target.value })} />
+                <select value={pkg.dim_unit} onChange={(e) => setPkg({ ...pkg, dim_unit: e.target.value })}>
+                  <option value="CENTIMETER">厘米 (cm)</option>
+                  <option value="INCH">英寸 (in)</option>
+                </select>
+              </div>
+            </div>
+            <div className="field-hint">回写走 partial_edit 的 package_weight / package_dimensions（形状以平台返回为准）；跨境物流成本与预估运费由平台按包裹数据计算。</div>
           </div>
 
           {/* 商品合规 */}
           <div className="edit-card" id="sec-compliance">
             <h3>商品合规</h3>
-            <div className="empty" style={{ padding: 18 }}>
-              同步数据中暂无合规字段（是否含有化学物质 / 致癌物质 / 危险品），请在官方卖家中心查看。
-            </div>
+            {(
+              [
+                ['contains_chemical', '是否含有化学物质'],
+                ['contains_carcinogen', '是否含有致癌物质'],
+                ['is_dangerous_good', '是否为危险品'],
+              ] as [keyof CompState, string][]
+            ).map(([key, label]) => (
+              <div className="form-row" key={key}>
+                <label className="req">{label}</label>
+                <div style={{ display: 'flex', gap: 16 }}>
+                  {([true, false] as boolean[]).map((v) => (
+                    <label key={String(v)} style={{ display: 'flex', gap: 5, alignItems: 'center', fontWeight: 400 }}>
+                      <input
+                        type="radio"
+                        name={`comp-${key}`}
+                        checked={comp[key] === v}
+                        onChange={() => setComp({ ...comp, [key]: v })}
+                      />
+                      {v ? '是' : '否'}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <div className="field-hint">平台未开放合规字段的回写接口，答案保存在 ERP 本地（raw_payload.compliance），供内部核对与后续发品使用。</div>
           </div>
         </div>
 
