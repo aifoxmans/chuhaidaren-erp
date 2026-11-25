@@ -154,6 +154,7 @@ pub async fn chat(state: &AppState, s: &AiSettings, system: &str, user: &str) ->
         .bearer_auth(&s.api_key)
         .json(&json!({
             "model": s.text_model,
+            "max_tokens": 2048,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -174,10 +175,47 @@ pub async fn chat(state: &AppState, s: &AiSettings, system: &str, user: &str) ->
             .unwrap_or("unknown error");
         return Err(ApiError::bad(format!("AI 网关返回 {status}: {msg}")));
     }
-    v.pointer("/choices/0/message/content")
-        .and_then(|c| c.as_str())
-        .map(|s| s.to_string())
+    extract_chat_content(&v)
         .ok_or_else(|| ApiError::bad("AI 网关响应缺少 choices[0].message.content"))
+}
+
+/// Extract assistant text from a chat-completions response, tolerating the
+/// shapes different models/gateways return: content as a plain string,
+/// content as an array of parts ({type:"text", text}), legacy
+/// choices[0].text, and top-level output_text.
+pub fn extract_chat_content(v: &Value) -> Option<String> {
+    if let Some(c) = v.pointer("/choices/0/message/content") {
+        if let Some(s) = c.as_str() {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        }
+        if let Some(parts) = c.as_array() {
+            let joined: String = parts
+                .iter()
+                .filter_map(|p| {
+                    p.get("text")
+                        .and_then(|t| t.as_str())
+                        .or_else(|| p.as_str())
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            if !joined.trim().is_empty() {
+                return Some(joined);
+            }
+        }
+    }
+    if let Some(s) = v.pointer("/choices/0/text").and_then(|t| t.as_str()) {
+        if !s.trim().is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    if let Some(s) = v.get("output_text").and_then(|t| t.as_str()) {
+        if !s.trim().is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    None
 }
 
 /// Submit an async task (image via /v1/responses, video via /v1/videos).

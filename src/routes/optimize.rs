@@ -173,14 +173,141 @@ pub struct GenerateBody {
     pub extra_instructions: Option<String>,
 }
 
-fn parse_ai_json(text: &str) -> Option<Value> {
-    let t = text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-    if let Ok(v) = serde_json::from_str::<Value>(t) {
-        return Some(v);
+/// Escape raw control characters that appear INSIDE JSON string literals
+/// (models often emit literal newlines/tabs in long description strings,
+/// which strict JSON forbids) and drop trailing commas before } or ].
+fn repair_json_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_str {
+            if escaped {
+                out.push(c);
+                escaped = false;
+                continue;
+            }
+            match c {
+                '\\' => {
+                    out.push(c);
+                    escaped = true;
+                }
+                '"' => {
+                    out.push(c);
+                    in_str = false;
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        } else {
+            match c {
+                '"' => {
+                    out.push(c);
+                    in_str = true;
+                }
+                ',' => {
+                    // look ahead: skip whitespace; if next is } or ], drop comma
+                    let mut look = String::new();
+                    let mut drop = false;
+                    let mut probe = chars.clone();
+                    while let Some(&n) = probe.peek() {
+                        if n.is_whitespace() {
+                            look.push(probe.next().unwrap());
+                        } else {
+                            drop = n == '}' || n == ']';
+                            break;
+                        }
+                    }
+                    if drop {
+                        // consume the whitespace we peeked, emit nothing for comma
+                        for _ in look.chars() {
+                            chars.next();
+                        }
+                    } else {
+                        out.push(c);
+                    }
+                }
+                c => out.push(c),
+            }
+        }
     }
-    let start = t.find('{')?;
-    let end = t.rfind('}')?;
-    serde_json::from_str::<Value>(&t[start..=end]).ok()
+    out
+}
+
+/// Extract the first balanced {...} span (string/escape aware).
+fn first_balanced_object(s: &str) -> Option<String> {
+    let start = s.find('{')?;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, c) in s.char_indices().skip_while(|(i, _)| *i < start) {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(s[start..=i].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_ai_json(text: &str) -> Option<Value> {
+    // strip code fences wherever they lead the payload
+    let mut t = text.trim().to_string();
+    if let Some(idx) = t.find("```") {
+        if idx == 0 {
+            t = t
+                .trim_start_matches("```json")
+                .trim_start_matches("```")
+                .trim()
+                .to_string();
+        }
+    }
+    let candidates: Vec<String> = {
+        let mut v = vec![t.clone()];
+        if let Some(obj) = first_balanced_object(&t) {
+            v.push(obj);
+        }
+        if let (Some(a), Some(b)) = (t.find('{'), t.rfind('}')) {
+            if b > a {
+                v.push(t[a..=b].to_string());
+            }
+        }
+        v
+    };
+    for cand in &candidates {
+        if let Ok(v) = serde_json::from_str::<Value>(cand) {
+            if v.is_object() {
+                return Some(v);
+            }
+        }
+        let repaired = repair_json_text(cand);
+        if let Ok(v) = serde_json::from_str::<Value>(&repaired) {
+            if v.is_object() {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 /// POST /api/products/:id/optimize/generate — AI draft (title + description),
@@ -216,8 +343,27 @@ pub async fn generate(
         prompt.push_str(&format!("\nExtra instructions from the seller:\n{extra}\n"));
     }
     let raw_out = ai::chat(&state, &settings, system, &prompt).await?;
-    let parsed = parse_ai_json(&raw_out)
-        .ok_or_else(|| ApiError::bad("AI 返回内容无法解析为 JSON，请重试"))?;
+    let parsed = match parse_ai_json(&raw_out) {
+        Some(v) => v,
+        None => {
+            // One retry with a stricter format instruction; some models wrap
+            // or truncate the first attempt.
+            eprintln!(
+                "[optimize] AI JSON parse failed, retrying. raw excerpt: {}",
+                raw_out.chars().take(400).collect::<String>()
+            );
+            let retry_prompt = format!(
+                "{prompt}\n\nIMPORTANT: Your previous reply could not be parsed. Reply with ONE single-line strict JSON object only — no markdown fences, no explanations, no literal line breaks inside strings (use \\n if needed). Keys: title, description, used_words, notes."
+            );
+            let raw2 = ai::chat(&state, &settings, system, &retry_prompt).await?;
+            parse_ai_json(&raw2).ok_or_else(|| {
+                let excerpt: String = raw2.chars().take(200).collect();
+                ApiError::bad(format!(
+                    "AI 返回内容无法解析为 JSON（已自动重试一次）。返回开头：{excerpt}"
+                ))
+            })?
+        }
+    };
     let new_title = parsed.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let new_desc = parsed.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if new_title.is_empty() {
@@ -399,4 +545,41 @@ pub async fn records(
             "id": r.0, "status": r.1, "before": r.2, "after": r.3, "created_at": r.4,
         })).collect::<Vec<_>>()
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ai_json;
+
+    #[test]
+    fn parses_plain_json() {
+        let v = parse_ai_json(r#"{"title":"T","description":"D","used_words":["a"],"notes":""}"#).unwrap();
+        assert_eq!(v["title"], "T");
+    }
+
+    #[test]
+    fn parses_fenced_with_preamble() {
+        let s = "Here is the result:\n```json\n{\"title\":\"T\",\"description\":\"D\"}\n```\nDone.";
+        let v = parse_ai_json(s).unwrap();
+        assert_eq!(v["title"], "T");
+    }
+
+    #[test]
+    fn parses_literal_newlines_in_strings() {
+        let s = "{\"title\":\"T\",\"description\":\"line1\nline2\tend\"}";
+        let v = parse_ai_json(s).unwrap();
+        assert!(v["description"].as_str().unwrap().contains("line1"));
+    }
+
+    #[test]
+    fn parses_trailing_commas() {
+        let s = r#"{"title":"T","used_words":["a","b",],"notes":"x",}"#;
+        let v = parse_ai_json(s).unwrap();
+        assert_eq!(v["used_words"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_ai_json("no json here").is_none());
+    }
 }
