@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, attrValsText, formatPrice, formatTime, imgSrc } from '../api';
 import type { ProductDetail as ProductDetailType, ProductStatus } from '../api';
-import { ErrorBox, Loading, StatusBadge } from '../components';
+import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
+import { ProductPhonePreview } from '../PhonePreview';
 
 const NEXT: Record<ProductStatus, { to: ProductStatus; label: string } | null> = {
   draft: { to: 'pending_publish', label: '提交为待发布' },
@@ -89,7 +90,8 @@ export default function ProductDetail() {
       </h1>
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}
-      <div className="card">
+      <div style={{ display: 'flex', gap: 18, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <div className="card" style={{ flex: '1 1 380px' }}>
         <dl className="kv">
           <dt>状态</dt>
           <dd>
@@ -128,13 +130,24 @@ export default function ProductDetail() {
           )}
         </div>
       </div>
+      <div>
+        <div className="sub-text" style={{ textAlign: 'center', marginBottom: 8 }}>手机端展示效果</div>
+        <ProductPhonePreview
+          images={images}
+          title={product.title}
+          priceText={formatPrice(product.currency, product.price_min, product.price_max)}
+          shopName={product.shop_name}
+          descriptionHtml={product.desc_html || undefined}
+        />
+      </div>
+      </div>
 
       {images.length > 0 && (
         <div className="card">
           <h3>商品图片</h3>
           <div className="img-grid">
             {images.map((src, i) => (
-              <img key={i} src={imgSrc(src)} alt={`商品图 ${i + 1}`} />
+              <SafeImg key={i} src={imgSrc(src)} alt={`商品图 ${i + 1}`} />
             ))}
           </div>
         </div>
@@ -167,7 +180,7 @@ export default function ProductDetail() {
               {product.skus.map((sku, i) => (
                 <tr key={`${sku.sku_code}-${i}`}>
                   <td>
-                    {sku.image_url ? <img className="thumb" src={imgSrc(sku.image_url)} alt="" /> : '-'}
+                    {sku.image_url ? <SafeImg className="thumb" src={imgSrc(sku.image_url)} alt="" /> : '-'}
                   </td>
                   <td className="mono">{sku.sku_code}</td>
                   <td>{attrValsText(sku.attr_vals)}</td>

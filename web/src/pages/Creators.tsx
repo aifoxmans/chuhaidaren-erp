@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatTime, imgSrc } from '../api';
 import type { AuthorizeApp, Creator } from '../api';
-import { ErrorBox, Loading, StatusBadge } from '../components';
+import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
+import { CreatorPhonePreview } from '../PhonePreview';
 
 export default function Creators() {
   const [creators, setCreators] = useState<Creator[]>([]);
@@ -11,6 +12,24 @@ export default function Creators() {
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string>('');
+  const [preview, setPreview] = useState<Creator | null>(null);
+  const [previewImgs, setPreviewImgs] = useState<string[]>([]);
+
+  async function openPreview(c: Creator) {
+    setPreview(c);
+    setPreviewImgs([]);
+    try {
+      const data = (await api.creatorShowcase(c.id)) as {
+        products?: { image?: { url?: string }; image_url?: string; main_image_url?: string }[];
+      } | null;
+      const imgs = (data?.products ?? [])
+        .map((p) => p.image?.url || p.image_url || p.main_image_url || '')
+        .filter(Boolean);
+      setPreviewImgs(imgs);
+    } catch {
+      /* 橱窗拉取失败时预览只显示主页头部 */
+    }
+  }
 
   const load = useCallback(async () => {
     const [c, a] = await Promise.all([api.creators(), api.authorizeApps()]);
@@ -122,7 +141,7 @@ export default function Creators() {
                 <td>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     {c.avatar_url && (
-                      <img
+                      <SafeImg
                         src={imgSrc(c.avatar_url)}
                         alt=""
                         style={{ width: 28, height: 28, borderRadius: '50%' }}
@@ -140,6 +159,9 @@ export default function Creators() {
                 <td>{formatTime(c.authorized_at)}</td>
                 <td>{formatTime(c.token_expires_at)}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
+                  <button className="btn small" onClick={() => void openPreview(c)}>
+                    手机预览
+                  </button>{' '}
                   <button
                     className="btn small"
                     disabled={busyId !== ''}
@@ -153,6 +175,31 @@ export default function Creators() {
           </tbody>
         </table>
       </div>
+
+      {preview && (
+        <>
+          <div className="sc-drawer-mask" onClick={() => setPreview(null)} />
+          <div className="sc-drawer" style={{ width: 400 }}>
+            <div className="sc-drawer-head">
+              <span>手机端展示效果 · 达人主页</span>
+              <button className="btn" onClick={() => setPreview(null)}>
+                ×
+              </button>
+            </div>
+            <div className="sc-drawer-body">
+              <CreatorPhonePreview
+                name={preview.nickname || preview.username || preview.creator_open_id}
+                avatarUrl={preview.avatar_url}
+                openId={preview.username}
+                productImages={previewImgs}
+              />
+              <div className="sub-text" style={{ marginTop: 10, textAlign: 'center' }}>
+                橱窗商品封面来自达人橱窗接口；拉取失败或为空时只展示主页头部。
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

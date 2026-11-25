@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, OppKeyword, Shop, SiteProductItem } from '../api';
-import { ErrorBox, Loading } from '../components';
+import { ErrorBox, Loading, SafeImg } from '../components';
 
 type Tab = 'hot' | 'keywords' | 'rankings' | 'favorites' | 'submissions';
 
@@ -159,7 +159,7 @@ function OppDetailDrawer({
         <div className="sc-drawer-body">
           <div className="cell-flex" style={{ alignItems: 'flex-start' }}>
             {item.image ? (
-              <img
+              <SafeImg
                 src={imgSrc(item.image)}
                 alt=""
                 style={{ width: 120, height: 120, objectFit: 'cover', borderRadius: 8 }}
@@ -340,7 +340,7 @@ function KeywordDrawer({
                       <td>
                         <div className="cell-flex">
                           {p.image ? (
-                            <img className="thumb" src={imgSrc(p.image)} alt="" />
+                            <SafeImg className="thumb" src={imgSrc(p.image)} alt="" />
                           ) : (
                             <div className="thumb" />
                           )}
@@ -635,7 +635,7 @@ export default function Opportunities() {
                 <div className="opp-card" key={item.key}>
                   <div className="opp-card-main">
                     {item.image ? (
-                      <img
+                      <SafeImg
                         className="opp-img"
                         src={imgSrc(item.image)}
                         alt=""
@@ -793,7 +793,7 @@ export default function Opportunities() {
                     <td>
                       <div className="cell-flex">
                         {item.image ? (
-                          <img
+                          <SafeImg
                             className="thumb"
                             src={imgSrc(item.image)}
                             alt=""

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, currencySymbol, imgSrc } from '../api';
 import type { ProductDetail, ProductSku } from '../api';
-import { ErrorBox, Loading, StatusBadge } from '../components';
+import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
+import { ProductPhonePreview } from '../PhonePreview';
 
 const TT_STATUS_LABEL: Record<string, string> = {
   ACTIVATE: '在售',
@@ -443,7 +444,6 @@ export default function ProductEdit() {
   }
 
   const pvPrice = pvSku?.price_sale ?? product.price_min;
-  const pvImage = pvSku?.image_url ?? images[pvIndex] ?? product.main_image_url ?? '';
 
   return (
     <div>
@@ -493,7 +493,7 @@ export default function ProductEdit() {
               {images.length === 0 && <span className="muted">暂无图片</span>}
               {images.map((src, i) => (
                 <div className="img-cell" key={i}>
-                  <img src={imgSrc(src)} alt="" />
+                  <SafeImg src={imgSrc(src)} alt="" />
                   {i === 0 && <div className="main-tag">主图</div>}
                 </div>
               ))}
@@ -629,7 +629,7 @@ export default function ProductEdit() {
                     <tr key={sku.id}>
                       <td>
                         <div className="sku-row-line">
-                          {sku.image_url ? <img className="thumb small" src={imgSrc(sku.image_url)} alt="" /> : <div className="thumb small" />}
+                          {sku.image_url ? <SafeImg className="thumb small" src={imgSrc(sku.image_url)} alt="" /> : <div className="thumb small" />}
                           <span>{skuSpecText(sku)}</span>
                         </div>
                       </td>
@@ -735,46 +735,25 @@ export default function ProductEdit() {
 
         {/* 右侧预览栏 */}
         <div className="preview-rail">
-          <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
+          <div style={{ display: 'flex', gap: 4, marginBottom: 10, justifyContent: 'center' }}>
             <span className="badge" style={{ background: '#e6f5f4', color: '#009995' }}>详情</span>
             <span className="badge gray">直播</span>
+            <span className="sub-text">手机端展示效果</span>
           </div>
-          {pvImage ? <img className="pv-img" src={imgSrc(pvImage)} alt="" /> : <div className="pv-img" />}
-          {images.length > 1 && (
-            <div className="pv-thumbs">
-              {images.map((src, i) => (
-                <img
-                  key={i}
-                  src={imgSrc(src)}
-                  alt=""
-                  className={i === pvIndex && !pvSku ? 'active' : ''}
-                  onClick={() => { setPvIndex(i); setPvSel({}); }}
-                />
-              ))}
-            </div>
-          )}
-          <div className="pv-price">
-            {pvPrice !== null && pvPrice !== undefined ? `${sym}${pvPrice.toFixed(2)}` : '—'}
-          </div>
-          <div className="pv-title clamp2">{title}</div>
-          {attrGroups.map((g) => (
-            <div key={g.name}>
-              <div className="pv-opt-label">{g.name}</div>
-              <div className="pv-pills">
-                {g.options.map((o) => (
-                  <button
-                    key={o}
-                    className={pvSel[g.name] === o ? 'active' : ''}
-                    onClick={() => setPvSel((prev) => ({ ...prev, [g.name]: o }))}
-                  >
-                    {o}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
+          <ProductPhonePreview
+            images={images}
+            title={title}
+            priceText={pvPrice !== null && pvPrice !== undefined ? `${sym}${pvPrice.toFixed(2)}` : ''}
+            shopName={product.shop_name}
+            attrGroups={attrGroups}
+            selected={pvSel}
+            onSelect={(g, v) => setPvSel((prev) => ({ ...prev, [g]: v }))}
+            descriptionHtml={descHtml}
+            imageIndex={pvIndex}
+            onImageIndex={(i) => { setPvIndex(i); setPvSel({}); }}
+          />
           {pvSku && (
-            <div className="sub-text" style={{ marginTop: 12 }}>
+            <div className="sub-text" style={{ marginTop: 12, textAlign: 'center' }}>
               所选 SKU 库存：{pvSku.stock}
               {pvSku.sku_code ? ` · 商家 SKU：${pvSku.sku_code}` : ''}
             </div>

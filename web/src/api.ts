@@ -1113,9 +1113,14 @@ export function imgSrc(u: string | null | undefined): string {
   if (!u) return '';
   try {
     const url = new URL(u);
-    const cdn = /(^|\.)(ibyteimg\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|snssdk\.com|muscdn\.com)$/;
-    if (url.protocol === 'https:' && cdn.test(url.hostname)) {
-      return `/img-proxy?u=${encodeURIComponent(u)}`;
+    const cdn = /(^|\.)(ibyteimg\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|snssdk\.com|muscdn\.com|ibytedtos\.com)$/;
+    if (cdn.test(url.hostname)) {
+      // Upgrade http CDN URLs to https: the ERP is served over https, so
+      // plain-http images would be blocked as mixed content.
+      if (url.protocol === 'http:') url.protocol = 'https:';
+      if (url.protocol === 'https:') {
+        return `/img-proxy?u=${encodeURIComponent(url.toString())}`;
+      }
     }
   } catch {
     /* not an absolute URL: pass through */

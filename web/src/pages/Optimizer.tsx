@@ -7,7 +7,7 @@ import type {
   OptimizerResult,
   Shop,
 } from '../api';
-import { ErrorBox, Loading, Pagination } from '../components';
+import { ErrorBox, Loading, Pagination, SafeImg } from '../components';
 
 const PAGE_SIZE = 50;
 
@@ -139,7 +139,7 @@ function OptimizeDrawer({
         <div className="sc-drawer-head">
           <div className="cell-flex" style={{ minWidth: 0 }}>
             {images[0] ? (
-              <img className="thumb" src={imgSrc(images[0])} alt="" />
+              <SafeImg className="thumb" src={imgSrc(images[0])} alt="" />
             ) : (
               <div className="thumb" />
             )}
@@ -181,7 +181,7 @@ function OptimizeDrawer({
                   <div className="img-strip">
                     {images.map((u, i) => (
                       <span className="img-cell" key={i}>
-                        <img src={imgSrc(u)} alt="" />
+                        <SafeImg src={imgSrc(u)} alt="" />
                         {i === 0 && <span className="main-tag">主图</span>}
                       </span>
                     ))}
@@ -575,7 +575,7 @@ export default function Optimizer() {
                   <td>
                     <div className="cell-flex">
                       {p.main_image_url ? (
-                        <img className="thumb" src={imgSrc(p.main_image_url)} alt="" />
+                        <SafeImg className="thumb" src={imgSrc(p.main_image_url)} alt="" />
                       ) : (
                         <div className="thumb" />
                       )}

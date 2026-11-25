@@ -1,5 +1,32 @@
+import { useEffect, useState } from 'react';
+import type { ImgHTMLAttributes } from 'react';
+
 export function Loading() {
   return <div className="empty">加载中…</div>;
+}
+
+/** 灰色占位图（图片加载失败/无图时展示，避免破图图标） */
+export const IMG_PLACEHOLDER =
+  'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'120\' height=\'120\'%3E%3Crect width=\'120\' height=\'120\' fill=\'%23eef0f3\'/%3E%3Cg fill=\'none\' stroke=\'%239ca3af\' stroke-width=\'3\'%3E%3Crect x=\'28\' y=\'32\' width=\'64\' height=\'52\' rx=\'4\'/%3E%3Ccircle cx=\'44\' cy=\'48\' r=\'5\'/%3E%3Cpath d=\'M32 80 L52 60 L66 72 L76 62 L88 76\'/%3E%3C/g%3E%3C/svg%3E';
+
+/** 带破图兜底的 <img>：加载失败自动换占位图，src 变化时重置。 */
+export function SafeImg(props: ImgHTMLAttributes<HTMLImageElement>) {
+  const [bad, setBad] = useState(false);
+  useEffect(() => {
+    setBad(false);
+  }, [props.src]);
+  const src = bad || !props.src ? IMG_PLACEHOLDER : props.src;
+  return (
+    <img
+      {...props}
+      src={src}
+      alt={props.alt ?? ''}
+      onError={(e) => {
+        setBad(true);
+        props.onError?.(e);
+      }}
+    />
+  );
 }
 
 export function ErrorBox({ message }: { message: string }) {

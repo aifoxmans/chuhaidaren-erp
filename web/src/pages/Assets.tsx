@@ -8,7 +8,7 @@ import type {
   SiteProductItem,
   WorkAsset,
 } from '../api';
-import { ErrorBox, Loading, StatusBadge } from '../components';
+import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 
 type Tab = 'works' | 'brands' | 'knowledge';
 
@@ -217,7 +217,7 @@ export default function Assets() {
               <div className="opp-card" key={b.id}>
                 <div className="opp-card-main">
                   {b.logo_url ? (
-                    <img className="opp-img" src={imgSrc(b.logo_url)} alt="" style={{ width: 72, height: 72 }} />
+                    <SafeImg className="opp-img" src={imgSrc(b.logo_url)} alt="" style={{ width: 72, height: 72 }} />
                   ) : (
                     <div className="opp-img" style={{ width: 72, height: 72 }} />
                   )}

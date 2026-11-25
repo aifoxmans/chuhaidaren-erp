@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, formatTime } from '../api';
 import type { ContentPost, Creator } from '../api';
 import { ErrorBox, Loading, StatusBadge } from '../components';
+import { ContentPhonePreview } from '../PhonePreview';
 
 interface ShopProduct {
   id?: string;
@@ -21,6 +22,7 @@ export default function Content() {
   const [creators, setCreators] = useState<Creator[]>([]);
   const [creatorId, setCreatorId] = useState('');
   const [posts, setPosts] = useState<ContentPost[]>([]);
+  const [previewPost, setPreviewPost] = useState<ContentPost | null>(null);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
   const [productId, setProductId] = useState('');
   const [fileId, setFileId] = useState('');
@@ -338,6 +340,9 @@ export default function Content() {
                 <td>{p.precheck_status ?? ''}</td>
                 <td>{formatTime(p.created_at)}</td>
                 <td>
+                  <button className="btn small" onClick={() => setPreviewPost(p)}>
+                    手机预览
+                  </button>{' '}
                   {p.kind === 'video' ? (
                     <button className="btn small" disabled={busy !== ''} onClick={() => void refreshStatus(p.id)}>
                       {busy === `status:${p.id}` ? '刷新中…' : '刷新状态'}
@@ -351,6 +356,42 @@ export default function Content() {
           </tbody>
         </table>
       </div>
+
+      {previewPost && (
+        <>
+          <div className="sc-drawer-mask" onClick={() => setPreviewPost(null)} />
+          <div className="sc-drawer" style={{ width: 400 }}>
+            <div className="sc-drawer-head">
+              <span>手机端展示效果</span>
+              <button className="btn" onClick={() => setPreviewPost(null)}>
+                ×
+              </button>
+            </div>
+            <div className="sc-drawer-body">
+              <ContentPhonePreview
+                images={previewPost.kind === 'photo' ? previewPost.payload?.image_urls : undefined}
+                caption={previewPost.caption || previewPost.anchor_title || ''}
+                authorName={
+                  creators.find((c) => c.id === previewPost.creator_id)?.nickname ||
+                  creators.find((c) => c.id === previewPost.creator_id)?.username
+                }
+                authorAvatar={creators.find((c) => c.id === previewPost.creator_id)?.avatar_url}
+                product={
+                  previewPost.anchor_title
+                    ? { title: previewPost.anchor_title }
+                    : undefined
+                }
+                isPhoto={previewPost.kind === 'photo'}
+              />
+              <div className="sub-text" style={{ marginTop: 10, textAlign: 'center' }}>
+                {previewPost.kind === 'photo'
+                  ? '图文在 TikTok App 内的展示效果（图片可点选切换）'
+                  : '视频在 TikTok App 内的展示效果（封面为示意，实际以发布视频为准）'}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

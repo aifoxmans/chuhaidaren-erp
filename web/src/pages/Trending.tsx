@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, Shop } from '../api';
-import { ErrorBox, Loading } from '../components';
+import { ErrorBox, Loading, SafeImg } from '../components';
+import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
 
@@ -386,64 +387,38 @@ export default function Trending() {
           ) : visible.length === 0 ? (
             <div className="empty">{note || '暂无数据'}</div>
           ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>排名</th>
-                  <th>内容</th>
-                  <th>关键指标</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((item, i) => (
-                  <tr key={item.key}>
-                    <td>
-                      <span className={`rank-badge${i < 3 ? ' top' : ''}`}>
-                        TOP {i + 1}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="cell-flex">
-                        {item.image ? (
-                          <img
-                            className="thumb"
-                            src={imgSrc(item.image)}
-                            alt=""
-                          />
-                        ) : (
-                          <div className="thumb" />
-                        )}
-                        <div className="title-cell">
-                          <div className="truncate-line" title={item.title}>
-                            {item.title}
-                          </div>
-                          <div className="sub-text mono">{item.key}</div>
-                        </div>
+            <div className="mob-grid">
+              {visible.map((item, i) => (
+                <div className="mob-card" key={item.key} onClick={() => setDetail(item)}>
+                  <SafeImg src={imgSrc(item.image)} alt="" />
+                  <div className="mob-shade" />
+                  <span className={`rank-badge mob-rank${i < 3 ? ' top' : ''}`}>TOP {i + 1}</span>
+                  <button
+                    className="mob-fav"
+                    title={favKeys.has(item.key) ? '取消收藏' : '收藏'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleFav(item);
+                    }}
+                  >
+                    {favKeys.has(item.key) ? '★' : '☆'}
+                  </button>
+                  {(kind === 'videos' || kind === 'lives') && <div className="mob-play">▶</div>}
+                  <div className="mob-info">
+                    <div className="mob-title">{item.title}</div>
+                    {item.stats.length > 0 && (
+                      <div className="mob-meta">
+                        {item.stats.slice(0, 3).map((s) => (
+                          <span key={s.label}>
+                            {s.label} {s.value}
+                          </span>
+                        ))}
                       </div>
-                    </td>
-                    <td>
-                      {item.stats.length === 0
-                        ? '—'
-                        : item.stats
-                            .map((s) => `${s.label} ${s.value}`)
-                            .join(' · ')}
-                    </td>
-                    <td>
-                      <button className="btn" onClick={() => setDetail(item)}>
-                        详情
-                      </button>{' '}
-                      <button
-                        className={`btn${favKeys.has(item.key) ? ' teal' : ''}`}
-                        onClick={() => void toggleFav(item)}
-                      >
-                        {favKeys.has(item.key) ? '已收藏' : '收藏'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </>
       )}
@@ -459,18 +434,19 @@ export default function Trending() {
               </button>
             </div>
             <div className="sc-drawer-body">
-              {detail.image && (
-                <img
-                  src={imgSrc(detail.image)}
-                  alt=""
-                  style={{
-                    width: '100%',
-                    borderRadius: 8,
-                    marginBottom: 12,
-                    background: '#f3f4f6',
-                  }}
+              <div className="sub-text" style={{ textAlign: 'center', marginBottom: 8 }}>
+                手机端展示效果
+              </div>
+              {kind === 'products' ? (
+                <ProductPhonePreview
+                  images={detail.image ? [detail.image] : []}
+                  title={detail.title}
+                  priceText={detail.stats.find((s) => s.label.includes('价'))?.value ?? ''}
                 />
+              ) : (
+                <ContentPhonePreview coverUrl={detail.image} caption={detail.title} />
               )}
+              <div style={{ height: 14 }} />
               <div style={{ fontWeight: 600, lineHeight: 1.5 }}>
                 {detail.title}
               </div>

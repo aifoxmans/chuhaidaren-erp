@@ -300,20 +300,33 @@ pub async fn img_proxy(
     use axum::response::IntoResponse;
     let url = reqwest::Url::parse(&q.u).map_err(|_| ApiError::bad("bad image url"))?;
     let host = url.host_str().unwrap_or_default().to_string();
-    let allowed = ["ibyteimg.com", "byteimg.com", "tiktokcdn.com", "tiktokcdn-us.com", "snssdk.com", "muscdn.com"]
+    let allowed = ["ibyteimg.com", "byteimg.com", "tiktokcdn.com", "tiktokcdn-us.com", "snssdk.com", "muscdn.com", "ibytedtos.com"]
         .iter()
         .any(|d| host == *d || host.ends_with(&format!(".{d}")));
-    if url.scheme() != "https" || !allowed {
+    if !allowed || (url.scheme() != "https" && url.scheme() != "http") {
         return Err(ApiError::bad("image host not allowed"));
     }
-    let resp = state
-        .http
-        .get(url.clone())
-        .header("referer", "https://seller.tiktokshop.com/")
-        .header("user-agent", "Mozilla/5.0")
-        .send()
+    // Some CDN edges reject the seller-center referer; retry once with the
+    // main-site referer before giving up.
+    let fetch = |referer: &'static str| {
+        state
+            .http
+            .get(url.clone())
+            .header("referer", referer)
+            .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+            .send()
+    };
+    let resp = fetch("https://seller.tiktokshop.com/")
         .await
         .map_err(|e| ApiError::internal(format!("image fetch failed: {e}")))?;
+    let resp = if resp.status().is_success() {
+        resp
+    } else {
+        fetch("https://www.tiktok.com/")
+            .await
+            .map_err(|e| ApiError::internal(format!("image fetch failed: {e}")))?
+    };
     if !resp.status().is_success() {
         return Err(ApiError::bad(format!("image upstream {}", resp.status())));
     }

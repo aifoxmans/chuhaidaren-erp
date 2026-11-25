@@ -11,7 +11,7 @@ import type {
   SiteProductItem,
   SiteProductSku,
 } from '../api';
-import { ErrorBox, Loading, Pagination, StatusBadge } from '../components';
+import { ErrorBox, Loading, Pagination, StatusBadge, SafeImg } from '../components';
 
 const PAGE_SIZE = 100;
 
@@ -499,7 +499,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                       <td>
                         <div className="cell-flex">
                           {p.main_image_url ? (
-                            <img className="thumb" src={imgSrc(p.main_image_url)} alt="" />
+                            <SafeImg className="thumb" src={imgSrc(p.main_image_url)} alt="" />
                           ) : (
                             <div className="thumb" />
                           )}
@@ -628,7 +628,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                                     <td>
                                       <div className="sku-row-line">
                                         {sku.image_url ? (
-                                          <img className="thumb small" src={imgSrc(sku.image_url)} alt="" />
+                                          <SafeImg className="thumb small" src={imgSrc(sku.image_url)} alt="" />
                                         ) : (
                                           <div className="thumb small" />
                                         )}
@@ -884,7 +884,7 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
                   <td>
                     <div className="cell-flex">
                       {p.main_image_url ? (
-                        <img className="thumb" src={imgSrc(p.main_image_url)} alt="" />
+                        <SafeImg className="thumb" src={imgSrc(p.main_image_url)} alt="" />
                       ) : (
                         <div className="thumb" />
                       )}

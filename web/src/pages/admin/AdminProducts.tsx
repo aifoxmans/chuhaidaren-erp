@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, formatTime } from '../../api';
+import { api, formatTime, imgSrc } from '../../api';
 import type { AdminProduct } from '../../api';
-import { ErrorBox, Loading, StatusBadge } from '../../components';
+import { ErrorBox, Loading, StatusBadge, SafeImg } from '../../components';
 
 export default function AdminProducts() {
   const [items, setItems] = useState<AdminProduct[]>([]);
@@ -82,7 +82,7 @@ export default function AdminProducts() {
                   <td>
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                       {p.main_image_url ? (
-                        <img className="thumb" src={p.main_image_url} alt="" />
+                        <SafeImg className="thumb" src={imgSrc(p.main_image_url)} alt="" />
                       ) : (
                         <div className="thumb" />
                       )}
