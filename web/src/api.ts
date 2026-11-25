@@ -136,6 +136,8 @@ export interface EditProductResult {
 export interface OptimizerProduct {
   id: string;
   title: string;
+  description: string;
+  images: string[];
   main_image_url: string;
   tiktok_product_id: string | null;
   currency: string;
@@ -915,7 +917,14 @@ export const api = {
       local_only?: boolean;
     },
   ) => api.post<EditProductResult>(`/api/products/${id}/edit`, body),
-  optimizerProducts: (params: { shop_id?: string; q?: string; page?: number; page_size?: number }) =>
+  optimizerProducts: (params: {
+    shop_id?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+    quality?: string;
+    issue?: string;
+  }) =>
     request<OptimizerResult>(`/api/optimizer/products${qs(params)}`),
   oppFavorites: (kind?: string) =>
     request<{ items: OppFavorite[] }>(`/api/opportunities/favorites${qs({ kind })}`),

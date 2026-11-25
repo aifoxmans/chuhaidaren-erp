@@ -23,12 +23,16 @@ pub struct OptimizerQuery {
     pub q: Option<String>,
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+    pub quality: Option<String>,
+    pub issue: Option<String>,
 }
 
 #[derive(FromRow)]
 struct OptRow {
     id: Uuid,
     title: String,
+    description: String,
+    images: Value,
     main_image_url: String,
     tiktok_product_id: Option<String>,
     currency: String,
@@ -43,6 +47,32 @@ struct OptRow {
     ai_enabled: bool,
 }
 
+fn image_urls(images: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = images.as_array() {
+        for it in arr {
+            if let Some(s) = it.as_str() {
+                if !s.is_empty() {
+                    out.push(s.to_string());
+                }
+            } else if let Some(o) = it.as_object() {
+                for k in ["url", "uri", "image_url"] {
+                    if let Some(s) = o.get(k).and_then(|v| v.as_str()) {
+                        if !s.is_empty() {
+                            out.push(s.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            if out.len() >= 9 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// GET /api/optimizer/products
 /// 发品质量/待改进部分为 ERP 本地规则评估（官方诊断在单品优化页内调官方接口）：
 /// 图片 <3 → 图片；标题 <40 字 → 商品名称；描述 <100 字 → 描述。
@@ -54,24 +84,18 @@ pub async fn optimizer_products(
 ) -> ApiResult<Json<Value>> {
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(50).clamp(1, 100);
-    let offset = (page - 1) * page_size;
     let needle = q.q.clone().unwrap_or_default();
-
-    let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM products
-         WHERE tenant_id = $1 AND source = 'tiktok_sync'
-           AND ($2::uuid IS NULL OR shop_id = $2)
-           AND ($3 = '' OR title ILIKE '%' || $3 || '%'
-                OR tiktok_product_id = $3)",
-    )
-    .bind(user.tenant_id)
-    .bind(q.shop_id)
-    .bind(&needle)
-    .fetch_one(&state.pool)
-    .await?;
+    // 发品质量/待改进部分是计算字段：带筛选时先取候选集（上限 1000）在内存里
+    // 过滤再分页；无筛选时走 SQL 分页。
+    let filtering = q.quality.is_some() || q.issue.is_some();
+    let (fetch_limit, fetch_offset) = if filtering {
+        (1000i64, 0i64)
+    } else {
+        (page_size, (page - 1) * page_size)
+    };
 
     let rows: Vec<OptRow> = sqlx::query_as(
-        "SELECT p.id, p.title, p.main_image_url, p.tiktok_product_id, p.currency,
+        "SELECT p.id, p.title, p.description, p.images, p.main_image_url, p.tiktok_product_id, p.currency,
                 p.price_min::float8 AS price_min, p.stock_total,
                 char_length(p.title)::int AS title_len,
                 char_length(p.description)::int AS desc_len,
@@ -80,9 +104,15 @@ pub async fn optimizer_products(
                 COALESCE(s.orders, 0) AS orders_count,
                 (SELECT r.status FROM optimization_records r
                   WHERE r.product_id = p.id ORDER BY r.created_at DESC LIMIT 1) AS last_opt_status,
-                EXISTS (SELECT 1 FROM opportunity_favorites f
-                        WHERE f.tenant_id = p.tenant_id AND f.kind = 'ai_enabled'
-                          AND f.item_key = p.id::text) AS ai_enabled
+                COALESCE(
+                    (SELECT COALESCE((f.payload->>'enabled')::boolean, true)
+                     FROM opportunity_favorites f
+                     WHERE f.tenant_id = p.tenant_id AND f.kind = 'ai_enabled'
+                       AND f.item_key = p.id::text),
+                    EXISTS (SELECT 1 FROM opportunity_favorites f
+                            WHERE f.tenant_id = p.tenant_id AND f.kind = 'ai_enabled'
+                              AND f.item_key = '__default__')
+                ) AS ai_enabled
          FROM products p
          LEFT JOIN (
              SELECT oi.tiktok_product_id AS tt_id,
@@ -101,12 +131,12 @@ pub async fn optimizer_products(
     .bind(user.tenant_id)
     .bind(q.shop_id)
     .bind(&needle)
-    .bind(page_size)
-    .bind(offset)
+    .bind(fetch_limit)
+    .bind(fetch_offset)
     .fetch_all(&state.pool)
     .await?;
 
-    let items: Vec<Value> = rows
+    let mut all_items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
             let mut issues: Vec<&str> = Vec::new();
@@ -124,9 +154,12 @@ pub async fn optimizer_products(
                 1 => "一般",
                 _ => "低质",
             };
+            let desc_preview: String = r.description.chars().take(500).collect();
             json!({
                 "id": r.id,
                 "title": r.title,
+                "description": desc_preview,
+                "images": image_urls(&r.images),
                 "main_image_url": r.main_image_url,
                 "tiktok_product_id": r.tiktok_product_id,
                 "currency": r.currency,
@@ -142,6 +175,42 @@ pub async fn optimizer_products(
             })
         })
         .collect();
+
+    let (items, total): (Vec<Value>, i64) = if filtering {
+        if let Some(want_q) = &q.quality {
+            all_items.retain(|it| it.get("quality").and_then(|v| v.as_str()) == Some(want_q.as_str()));
+        }
+        if let Some(want_i) = &q.issue {
+            all_items.retain(|it| {
+                it.get("issues")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().any(|x| x.as_str() == Some(want_i.as_str())))
+                    .unwrap_or(false)
+            });
+        }
+        let total = all_items.len() as i64;
+        let start = ((page - 1) * page_size) as usize;
+        let items = all_items
+            .into_iter()
+            .skip(start)
+            .take(page_size as usize)
+            .collect();
+        (items, total)
+    } else {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM products
+             WHERE tenant_id = $1 AND source = 'tiktok_sync'
+               AND ($2::uuid IS NULL OR shop_id = $2)
+               AND ($3 = '' OR title ILIKE '%' || $3 || '%'
+                    OR tiktok_product_id = $3)",
+        )
+        .bind(user.tenant_id)
+        .bind(q.shop_id)
+        .bind(&needle)
+        .fetch_one(&state.pool)
+        .await?;
+        (all_items, total)
+    };
 
     // 优化效果（ERP 本地统计：optimization_records）
     let stats: (i64, i64, i64) = sqlx::query_as(
