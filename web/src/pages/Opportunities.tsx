@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, OppKeyword, Shop, SiteProductItem } from '../api';
 import { ErrorBox, Loading } from '../components';
@@ -10,6 +11,8 @@ interface OppItem {
   title: string;
   image: string;
   stats: string;
+  price: string;
+  metrics: { label: string; value: string }[];
   raw: Record<string, unknown>;
 }
 
@@ -73,20 +76,309 @@ function toOppItem(o: Record<string, unknown>, idx: number): OppItem {
     if (Array.isArray(imgs) && typeof imgs[0] === 'string') image = imgs[0];
   }
   const parts: string[] = [];
+  const metrics: { label: string; value: string }[] = [];
   for (const [k, label] of Object.entries(STAT_LABELS)) {
     const v = o[k];
-    if (typeof v === 'number') parts.push(`${v} ${label}`);
-    else if (typeof v === 'string' && v && !Number.isNaN(Number(v)))
+    if (typeof v === 'number') {
       parts.push(`${v} ${label}`);
+      metrics.push({ label, value: String(v) });
+    } else if (typeof v === 'string' && v && !Number.isNaN(Number(v))) {
+      parts.push(`${v} ${label}`);
+      metrics.push({ label, value: v });
+    }
     if (parts.length >= 3) break;
   }
   const price = firstStr(o, ['price', 'sale_price', 'min_price']);
   if (price) parts.unshift(`$${price}`);
-  return { key, title, image, stats: parts.join(' | '), raw: o };
+  const rating = firstStr(o, ['rating', 'star_rating', 'score']);
+  if (rating) metrics.push({ label: '评分', value: rating });
+  const reviews = firstStr(o, ['review_count', 'reviews', 'comment_count']);
+  if (reviews) metrics.push({ label: '评价数', value: reviews });
+  const shopName = firstStr(o, ['shop_name', 'seller_name', 'store_name']);
+  if (shopName) metrics.push({ label: '店铺', value: shopName });
+  return {
+    key,
+    title,
+    image,
+    stats: parts.join(' | '),
+    price,
+    metrics,
+    raw: o,
+  };
 }
 
 function todayStr(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+const SUBMIT_GUIDE = [
+  '绑定的本店商品须为在售（ACTIVATE）状态，下架或草稿商品无法通过提报审核。',
+  '库存需大于 0，且提报后保持可售，避免因缺货被驳回。',
+  '商品图片应为机会商品的同款或同类实拍/白底图，不要盗用他人图片。',
+  '商品类目需与机会商品类目一致；提报提交后在「我的提报」里跟踪状态。',
+];
+
+function OppDetailDrawer({
+  item,
+  rank,
+  isFav,
+  isSubmitted,
+  ownProducts,
+  onClose,
+  onToggleFav,
+  onEnsureOwnProducts,
+  onSubmit,
+}: {
+  item: OppItem;
+  rank: number;
+  isFav: boolean;
+  isSubmitted: boolean;
+  ownProducts: SiteProductItem[];
+  onClose: () => void;
+  onToggleFav: (item: OppItem) => void;
+  onEnsureOwnProducts: () => void;
+  onSubmit: (item: OppItem, ownId: string) => void;
+}) {
+  const [pick, setPick] = useState('');
+  const [showRaw, setShowRaw] = useState(false);
+  useEffect(() => {
+    onEnsureOwnProducts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <>
+      <div className="sc-drawer-mask" onClick={onClose} />
+      <div className="sc-drawer" style={{ width: 560 }}>
+        <div className="sc-drawer-head">
+          <span>机会详情</span>
+          <button className="btn" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <div className="sc-drawer-body">
+          <div className="cell-flex" style={{ alignItems: 'flex-start' }}>
+            {item.image ? (
+              <img
+                src={imgSrc(item.image)}
+                alt=""
+                style={{ width: 120, height: 120, objectFit: 'cover', borderRadius: 8 }}
+              />
+            ) : (
+              <div className="opp-img" style={{ width: 120, height: 120 }} />
+            )}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, lineHeight: 1.5 }}>{item.title}</div>
+              <div style={{ marginTop: 6 }}>
+                <span className="sc-chip">ID: {item.key}</span>{' '}
+                <span className="sc-chip">畅销榜 TOP {rank + 1}</span>{' '}
+                {rank < 3 && <span className="opp-tag">需求量大</span>}
+              </div>
+              <div style={{ marginTop: 10 }}>
+                参考价：
+                <span style={{ fontWeight: 600 }}>
+                  {item.price ? `$${item.price}` : '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {item.metrics.length > 0 && (
+            <div className="opt-sec" style={{ marginTop: 14 }}>
+              <div className="opt-sec-title">关键指标（官方畅销榜数据）</div>
+              <div className="opt-stats-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                {item.metrics.map((m) => (
+                  <div key={m.label}>
+                    <div className="opt-stat-num" style={{ fontSize: 17 }}>
+                      {m.value}
+                    </div>
+                    <div className="muted">{m.label}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="field-hint">
+                官方详情的趋势图（市场 GMV / 销量 / 库存可用性）为平台内部数据，无开放接口；
+                此处展示榜单接口实际返回的指标。
+              </div>
+            </div>
+          )}
+
+          <div className="opt-sec">
+            <div className="opt-sec-title">同款商品发品要求</div>
+            <table className="table">
+              <tbody>
+                <tr>
+                  <td className="muted" style={{ width: 90 }}>品牌</td>
+                  <td>无需提供</td>
+                </tr>
+                <tr>
+                  <td className="muted">商品状态</td>
+                  <td>
+                    <span className="status-dot" /> 可售
+                  </td>
+                </tr>
+                <tr>
+                  <td className="muted">库存</td>
+                  <td>&gt; 0</td>
+                </tr>
+                <tr>
+                  <td className="muted">商品图片</td>
+                  <td>是机会的同款商品</td>
+                </tr>
+                <tr>
+                  <td className="muted">类目</td>
+                  <td>榜单接口未返回类目（以提报时平台校验为准）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="opt-sec">
+            <div className="opt-sec-title">提报指南</div>
+            <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 1.9 }}>
+              {SUBMIT_GUIDE.map((g) => (
+                <li key={g}>{g}</li>
+              ))}
+            </ol>
+          </div>
+
+          {!isSubmitted && (
+            <div className="opt-sec">
+              <div className="opt-sec-title">绑定现有商品提报</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <select
+                  value={pick}
+                  onChange={(e) => setPick(e.target.value)}
+                  style={{ flex: 1 }}
+                >
+                  <option value="">选择本店在售商品…</option>
+                  {ownProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn teal"
+                  disabled={!pick}
+                  onClick={() => onSubmit(item, pick)}
+                >
+                  提交提报
+                </button>
+              </div>
+            </div>
+          )}
+          {isSubmitted && <div className="alert success">已提报（审核中），可在「我的提报」查看。</div>}
+
+          <button className="link-btn" onClick={() => setShowRaw((s) => !s)}>
+            {showRaw ? '收起原始数据' : '查看原始数据'}
+          </button>
+          {showRaw && (
+            <pre className="raw-json">{JSON.stringify(item.raw, null, 2)}</pre>
+          )}
+          <div className="field-hint" style={{ marginTop: 8 }}>
+            「一键发品」：ERP 的发品链路是插件采集 → 草稿 → 发布，暂不在此页直接发品。
+          </div>
+        </div>
+        <div className="sc-drawer-foot">
+          <button className="btn" onClick={onClose}>
+            关闭
+          </button>
+          <button
+            className={`btn${isFav ? '' : ' teal'}`}
+            onClick={() => onToggleFav(item)}
+          >
+            {isFav ? '取消收藏' : '收藏'}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function KeywordDrawer({
+  kw,
+  isFav,
+  onClose,
+  onToggleFav,
+}: {
+  kw: OppKeyword;
+  isFav: boolean;
+  onClose: () => void;
+  onToggleFav: (kw: OppKeyword) => void;
+}) {
+  return (
+    <>
+      <div className="sc-drawer-mask" onClick={onClose} />
+      <div className="sc-drawer" style={{ width: 520 }}>
+        <div className="sc-drawer-head">
+          <span>关键词详情</span>
+          <button className="btn" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <div className="sc-drawer-body">
+          <div style={{ fontSize: 18, fontWeight: 600 }}># {kw.text}</div>
+          <div className="sub-text" style={{ marginTop: 4 }}>
+            本店 {kw.product_count} 个在售商品的官方 SEO 词包含该词
+          </div>
+          <div className="field-hint" style={{ marginTop: 10 }}>
+            官方关键词详情的搜索次数、参考图片、类目与线索来源来自平台搜索数据，无开放接口；
+            ERP 详情以本店实际覆盖为准——覆盖商品越多，说明该词已在本店标题/属性中生效。
+          </div>
+          <div className="opt-sec" style={{ marginTop: 12 }}>
+            <div className="opt-sec-title">覆盖商品（{(kw.products ?? []).length}）</div>
+            {(kw.products ?? []).length === 0 ? (
+              <div className="muted">
+                未能定位到具体商品（官方 SEO 词响应未带商品 ID）。
+              </div>
+            ) : (
+              <table className="table">
+                <tbody>
+                  {(kw.products ?? []).map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <div className="cell-flex">
+                          {p.image ? (
+                            <img className="thumb" src={imgSrc(p.image)} alt="" />
+                          ) : (
+                            <div className="thumb" />
+                          )}
+                          <div className="title-cell">
+                            <div className="truncate-line" title={p.title}>
+                              {p.title}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <Link className="link-btn teal" to={`/products/${p.id}/edit`}>
+                          编辑
+                        </Link>{' '}
+                        <Link className="link-btn teal" to="/optimizer">
+                          去优化
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+        <div className="sc-drawer-foot">
+          <button className="btn" onClick={onClose}>
+            关闭
+          </button>
+          <button
+            className={`btn${isFav ? '' : ' teal'}`}
+            onClick={() => onToggleFav(kw)}
+          >
+            {isFav ? '取消收藏' : '收藏'}
+          </button>
+        </div>
+      </div>
+    </>
+  );
 }
 
 export default function Opportunities() {
@@ -104,6 +396,8 @@ export default function Opportunities() {
   const [ownProducts, setOwnProducts] = useState<SiteProductItem[]>([]);
   const [submitFor, setSubmitFor] = useState('');
   const [submitPick, setSubmitPick] = useState('');
+  const [detail, setDetail] = useState<{ item: OppItem; rank: number } | null>(null);
+  const [kwDetail, setKwDetail] = useState<OppKeyword | null>(null);
 
   const favKeys = new Set(
     favorites.filter((f) => f.kind === 'product').map((f) => f.item_key),
@@ -215,9 +509,7 @@ export default function Opportunities() {
     }
   }
 
-  async function openSubmit(item: OppItem) {
-    setSubmitFor(item.key);
-    setSubmitPick('');
+  const ensureOwnProducts = useCallback(async () => {
     if (ownProducts.length === 0 && shopId) {
       try {
         const r = await api.productsOfficial({
@@ -231,10 +523,16 @@ export default function Opportunities() {
         /* picker stays empty */
       }
     }
+  }, [ownProducts.length, shopId]);
+
+  async function openSubmit(item: OppItem) {
+    setSubmitFor(item.key);
+    setSubmitPick('');
+    await ensureOwnProducts();
   }
 
-  async function doSubmit(item: OppItem) {
-    const own = ownProducts.find((p) => p.id === submitPick);
+  async function submitWith(item: OppItem, ownId: string) {
+    const own = ownProducts.find((p) => p.id === ownId);
     if (!own) {
       setError('先选择要绑定的本店商品');
       return;
@@ -256,6 +554,10 @@ export default function Opportunities() {
     } catch (err) {
       setError(err instanceof Error ? err.message : '提报失败');
     }
+  }
+
+  async function doSubmit(item: OppItem) {
+    await submitWith(item, submitPick);
   }
 
   async function removeFav(f: OppFavorite) {
@@ -345,11 +647,22 @@ export default function Opportunities() {
                         {i < 3 && <span className="opp-tag">需求量大</span>}
                         <span className="opp-tag plain">畅销榜 TOP {i + 1}</span>
                       </div>
-                      <div className="opp-title" title={item.title}>
+                      <div
+                        className="opp-title"
+                        title={item.title}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => setDetail({ item, rank: i })}
+                      >
                         {item.title}
                       </div>
                       <div className="sub-text">{item.stats || '—'}</div>
                       <div className="opp-actions">
+                        <button
+                          className="btn"
+                          onClick={() => setDetail({ item, rank: i })}
+                        >
+                          详情
+                        </button>
                         <button
                           className={`btn${favKeys.has(item.key) ? ' teal' : ''}`}
                           onClick={() => void toggleFav(item)}
@@ -431,6 +744,9 @@ export default function Opportunities() {
                     </td>
                     <td>{kw.product_count} 个</td>
                     <td>
+                      <button className="btn" onClick={() => setKwDetail(kw)}>
+                        查看详情
+                      </button>{' '}
                       <button
                         className="btn"
                         onClick={() => void toggleKwFav(kw)}
@@ -493,6 +809,12 @@ export default function Opportunities() {
                     </td>
                     <td>{item.stats || '—'}</td>
                     <td>
+                      <button
+                        className="btn"
+                        onClick={() => setDetail({ item, rank: i })}
+                      >
+                        详情
+                      </button>{' '}
                       <button
                         className={`btn${favKeys.has(item.key) ? ' teal' : ''}`}
                         onClick={() => void toggleFav(item)}
@@ -583,6 +905,28 @@ export default function Opportunities() {
             )}
           </tbody>
         </table>
+      )}
+
+      {detail && (
+        <OppDetailDrawer
+          item={detail.item}
+          rank={detail.rank}
+          isFav={favKeys.has(detail.item.key)}
+          isSubmitted={submittedKeys.has(detail.item.key)}
+          ownProducts={ownProducts}
+          onClose={() => setDetail(null)}
+          onToggleFav={(it) => void toggleFav(it)}
+          onEnsureOwnProducts={() => void ensureOwnProducts()}
+          onSubmit={(it, ownId) => void submitWith(it, ownId)}
+        />
+      )}
+      {kwDetail && (
+        <KeywordDrawer
+          kw={kwDetail}
+          isFav={kwFavKeys.has(kwDetail.text)}
+          onClose={() => setKwDetail(null)}
+          onToggleFav={(kw) => void toggleKwFav(kw)}
+        />
       )}
     </div>
   );

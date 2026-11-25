@@ -176,6 +176,7 @@ export interface OppFavorite {
 export interface OppKeyword {
   text: string;
   product_count: number;
+  products: { id: string; title: string; image: string }[];
 }
 
 export interface WorkAsset {

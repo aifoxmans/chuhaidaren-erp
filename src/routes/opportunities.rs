@@ -398,13 +398,21 @@ pub async fn keywords(
     .map_err(|e| ApiError::bad(e.to_string()))?;
 
     // data.products[].seo_words[].text（结构按官方文档；解析做防御处理）
-    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    // 同时记录每个词来自哪些商品（供关键词详情抽屉展示覆盖商品）。
+    let mut word_products: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(products) = v
         .get("data")
         .and_then(|d| d.get("products"))
         .and_then(|p| p.as_array())
     {
-        for p in products {
+        for (pi, p) in products.iter().enumerate() {
+            let pid = p
+                .get("product_id")
+                .and_then(|x| x.as_str())
+                .or_else(|| p.get("id").and_then(|x| x.as_str()))
+                .map(|s| s.to_string())
+                // 响应未带 product_id 时用占位保住计数（详情列表会自然过滤掉）
+                .unwrap_or_else(|| format!("__anon_{pi}"));
             if let Some(words) = p.get("seo_words").and_then(|w| w.as_array()) {
                 let mut seen: Vec<String> = Vec::new();
                 for w in words {
@@ -416,14 +424,56 @@ pub async fn keywords(
                     }
                 }
                 for t in seen {
-                    *counts.entry(t).or_insert(0) += 1;
+                    word_products.entry(t).or_default().push(pid.clone());
                 }
             }
         }
     }
-    let mut kws: Vec<Value> = counts
+    // tt id → 本地商品（标题/主图/本地 id）
+    #[derive(FromRow)]
+    struct LocalProd {
+        id: Uuid,
+        tiktok_product_id: Option<String>,
+        title: String,
+        main_image_url: String,
+    }
+    let locals: Vec<LocalProd> = sqlx::query_as(
+        "SELECT id, tiktok_product_id, title, main_image_url FROM products
+         WHERE tenant_id = $1 AND tiktok_product_id = ANY($2)",
+    )
+    .bind(user.tenant_id)
+    .bind(&ids)
+    .fetch_all(&state.pool)
+    .await?;
+    let local_map: BTreeMap<String, Value> = locals
         .into_iter()
-        .map(|(text, c)| json!({ "text": text, "product_count": c }))
+        .filter_map(|lp| {
+            lp.tiktok_product_id.map(|tt| {
+                (
+                    tt,
+                    json!({
+                        "id": lp.id,
+                        "title": lp.title,
+                        "image": lp.main_image_url,
+                    }),
+                )
+            })
+        })
+        .collect();
+    let mut kws: Vec<Value> = word_products
+        .into_iter()
+        .map(|(text, tt_ids)| {
+            let products: Vec<Value> = tt_ids
+                .iter()
+                .filter_map(|tt| local_map.get(tt).cloned())
+                .take(20)
+                .collect();
+            json!({
+                "text": text,
+                "product_count": tt_ids.len(),
+                "products": products,
+            })
+        })
         .collect();
     kws.sort_by(|a, b| {
         b["product_count"]
