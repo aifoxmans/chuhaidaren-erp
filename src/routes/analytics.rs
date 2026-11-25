@@ -52,6 +52,12 @@ pub struct RangeQuery {
     pub end_date: String,
 }
 
+/// Latest date (UTC, YYYY-MM-DD) the analytics APIs can serve: `lag_days`
+/// before today. ISO dates compare lexicographically = chronologically.
+fn latest_available(lag_days: i64) -> String {
+    (chrono::Utc::now().date_naive() - chrono::Duration::days(lag_days)).to_string()
+}
+
 async fn shop_analytics(
     state: &AppState,
     user: &AuthUser,
@@ -60,9 +66,15 @@ async fn shop_analytics(
 ) -> ApiResult<Json<Value>> {
     let ctx = load_shop_ctx(state, user.tenant_id, q.shop_id).await?;
     let log = shop_log(state, user.tenant_id, q.shop_id, ctx.app_id);
+    // Performance analytics are daily-aggregated: end_date must be before
+    // today. Clamp instead of surfacing a platform Invalid Parameter error
+    // for the common "range ends today" default.
+    let latest = latest_available(1);
+    let end = if q.end_date > latest { latest.clone() } else { q.end_date.clone() };
+    let start = if q.start_date > end { end.clone() } else { q.start_date.clone() };
     let mut query = cipher_q(&ctx);
-    query.push(("start_date".into(), q.start_date.clone()));
-    query.push(("end_date".into(), q.end_date.clone()));
+    query.push(("start_date".into(), start));
+    query.push(("end_date".into(), end));
     let v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", path, &query, None, Some(&log))
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
@@ -117,7 +129,12 @@ pub async fn bestselling(
     // The platform requires shop_cipher on ALL bestselling kinds (verified
     // live 2026-11-25: products/videos return 106013 without it).
     let mut query = cipher_q(&ctx);
-    query.push(("date".to_string(), q.date.clone()));
+    // Bestselling data lags ~2 days: the platform rejects later dates with
+    // 28001022 ("date must be on or before <today-2>"). Clamp to the latest
+    // available date so default "today" queries return data, not an error.
+    let latest = latest_available(2);
+    let date = if q.date > latest { latest } else { q.date.clone() };
+    query.push(("date".to_string(), date));
     query.push((
         "time_slot".to_string(),
         q.time_slot.clone().unwrap_or_else(|| "7D".to_string()),

@@ -108,7 +108,8 @@ function toOppItem(o: Record<string, unknown>, idx: number): OppItem {
 }
 
 function todayStr(): string {
-  return new Date().toISOString().slice(0, 10);
+  // 畅销榜数据约滞后 2 天，平台拒绝更新的日期（28001022）；默认取最新可用日。
+  return new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
 }
 
 const SUBMIT_GUIDE = [

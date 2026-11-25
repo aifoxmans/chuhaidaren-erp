@@ -31,7 +31,7 @@ export default function ContentOps() {
   const [precheck, setPrecheck] = useState(true);
 
   const [start, setStart] = useState(isoDaysAgo(7));
-  const [end, setEnd] = useState(isoDaysAgo(0));
+  const [end, setEnd] = useState(isoDaysAgo(1));
   const [perf, setPerf] = useState<unknown>(null);
 
   const [error, setError] = useState('');

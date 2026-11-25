@@ -13,7 +13,7 @@ export default function DataCenter() {
   const [creators, setCreators] = useState<Creator[]>([]);
   const [shopId, setShopId] = useState('');
   const [start, setStart] = useState(isoDaysAgo(7));
-  const [end, setEnd] = useState(isoDaysAgo(0));
+  const [end, setEnd] = useState(isoDaysAgo(1));
   const [kind, setKind] = useState('products');
   const [creatorId, setCreatorId] = useState('');
   const [liveId, setLiveId] = useState('');
