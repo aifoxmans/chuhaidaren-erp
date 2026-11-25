@@ -1,0 +1,121 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { api, imgSrc } from '../api';
+import type { Shop, WorkAsset } from '../api';
+import { ErrorBox, Loading, SafeImg } from '../components';
+
+interface MediaItem {
+  url: string;
+  productId: string;
+  title: string;
+}
+
+export default function MediaCenter() {
+  const [shops, setShops] = useState<Shop[]>([]);
+  useEffect(() => {
+    api.shops().then(setShops).catch(() => setShops([]));
+  }, []);
+  const navigate = useNavigate();
+  const [shopId, setShopId] = useState('');
+  const [media, setMedia] = useState<MediaItem[]>([]);
+  const [works, setWorks] = useState<WorkAsset[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [res, w] = await Promise.all([
+        api.productsOfficial({ tab: 'live', shop_id: shopId || undefined, page: 1, page_size: 100 }),
+        api.assetWorks().catch(() => ({ items: [] as WorkAsset[] })),
+      ]);
+      const out: MediaItem[] = [];
+      for (const p of res.items) {
+        const urls = new Set<string>();
+        if (p.main_image_url) urls.add(p.main_image_url);
+        for (const s of p.skus) if (s.image_url) urls.add(s.image_url);
+        for (const u of urls) out.push({ url: u, productId: p.id, title: p.title });
+      }
+      setMedia(out);
+      setWorks(w.items);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [shopId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <div>
+      <h1 className="page-title">媒体中心</h1>
+      <div className="sub-text" style={{ marginBottom: 12 }}>
+        官方媒体中心是店铺素材库；平台未开放素材库接口，ERP 以已同步的商品图片与创作资产聚合展示（点击图片进对应商品编辑页）。
+      </div>
+      <ErrorBox message={error} />
+      <div className="toolbar">
+        <select value={shopId} onChange={(e) => setShopId(e.target.value)}>
+          <option value="">全部店铺</option>
+          {shops.map((s) => (
+            <option key={s.id} value={s.id}>{s.shop_name || s.shop_id_external}</option>
+          ))}
+        </select>
+        <span className="muted">商品图片 {media.length} 张</span>
+        <div className="spacer" />
+        <button className="btn" onClick={() => void load()}>刷新</button>
+      </div>
+      {loading ? (
+        <Loading />
+      ) : (
+        <>
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>商品图片</h3>
+            {media.length === 0 ? (
+              <div className="empty">暂无图片（先在商品管理点「同步产品」）</div>
+            ) : (
+              <div className="media-grid">
+                {media.map((m, i) => (
+                  <button
+                    key={`${m.productId}-${i}`}
+                    onClick={() => navigate(`/products/${m.productId}/edit`)}
+                    title={m.title}
+                    style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
+                  >
+                    <SafeImg src={imgSrc(m.url)} alt={m.title} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>创作资产</h3>
+            {works.length === 0 ? (
+              <div className="empty">暂无创作资产（发布内容/AI 产出后在此沉淀，详见「资产资料」）</div>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr><th>来源</th><th>标题</th><th>类型</th><th>状态</th><th>时间</th></tr>
+                </thead>
+                <tbody>
+                  {works.slice(0, 50).map((w) => (
+                    <tr key={`${w.source}-${w.id}`}>
+                      <td>{w.source === 'post' ? '创作发布' : 'AI 任务'}</td>
+                      <td>{w.title}</td>
+                      <td>{w.kind}</td>
+                      <td>{w.status}</td>
+                      <td>{new Date(w.created_at).toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

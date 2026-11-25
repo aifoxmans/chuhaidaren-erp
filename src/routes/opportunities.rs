@@ -296,7 +296,7 @@ pub async fn favorites_add(
 ) -> ApiResult<Json<Value>> {
     let kind_ok = matches!(
         body.kind.as_str(),
-        "product" | "keyword" | "submission" | "ai_enabled"
+        "product" | "keyword" | "submission" | "ai_enabled" | "discount_plan" | "pricing_appeal"
     ) || body.kind.starts_with("trend_");
     if !kind_ok {
         return Err(ApiError::bad(

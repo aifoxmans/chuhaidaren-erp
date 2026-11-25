@@ -146,6 +146,11 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   const [draftStock, setDraftStock] = useState<'' | 'soldout' | 'low'>('');
   const [draftPriceMin, setDraftPriceMin] = useState('');
   const [draftPriceMax, setDraftPriceMax] = useState('');
+  const [quality, setQuality] = useState('');
+  const [draftQuality, setDraftQuality] = useState('');
+  const [discountFor, setDiscountFor] = useState<SiteProductItem | null>(null);
+  const [discountPct, setDiscountPct] = useState('10');
+  const [discountDays, setDiscountDays] = useState('7');
   const [menu, setMenu] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -169,6 +174,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
         stock: stockFilter || undefined,
         price_min: priceMin ? Number(priceMin) : undefined,
         price_max: priceMax ? Number(priceMax) : undefined,
+        quality: quality || undefined,
       });
       setItems(res.items);
       setTotal(res.total);
@@ -180,7 +186,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
     } finally {
       setLoading(false);
     }
-  }, [tab, shopId, q, page, sort, stockFilter, priceMin, priceMax]);
+  }, [tab, shopId, q, page, sort, stockFilter, priceMin, priceMax, quality]);
 
   useEffect(() => {
     void load();
@@ -221,9 +227,53 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
     });
   }
 
+  async function cloneItem(p: SiteProductItem) {
+    setBusy(p.id);
+    setError('');
+    setNotice('');
+    try {
+      await api.cloneProduct(p.id);
+      setNotice(`已复制「${p.title}」为本地草稿（在「草稿」模式/待发布列表查看；上架走正常发布流程）。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '复制失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function saveDiscountPlan() {
+    if (!discountFor) return;
+    setBusy(discountFor.id);
+    setError('');
+    try {
+      await api.oppFavoriteAdd({
+        kind: 'discount_plan',
+        item_key: discountFor.id,
+        payload: {
+          title: discountFor.title,
+          tiktok_product_id: discountFor.tiktok_product_id,
+          pct: Number(discountPct) || 0,
+          days: Number(discountDays) || 0,
+          price_min: discountFor.price_min,
+          currency: discountFor.currency,
+        },
+        status: '待执行（本地记录）',
+      });
+      setNotice(
+        `折扣计划已保存为本地记录（${discountPct}% / ${discountDays} 天）：平台促销创建接口未在本应用验证，暂不直接回写 TikTok；已有促销可在「数据/财务」侧停用管理。`,
+      );
+      setDiscountFor(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
   async function toggleDelete(p: SiteProductItem) {
     const isDeleted = p.tiktok_status === 'DELETED';
-    if (!window.confirm(isDeleted ? `确认在 TikTok 恢复商品「${p.title}」？` : `确认在 TikTok 删除商品「${p.title}」？删除后可在已删除页签恢复。`)) return;
+    const verb = isDeleted ? '恢复' : p.tiktok_status === 'ACTIVATE' ? '下架' : '删除';
+    if (!window.confirm(isDeleted ? `确认在 TikTok 恢复商品「${p.title}」？` : `确认在 TikTok ${verb}商品「${p.title}」？（经平台删除接口执行，之后可在已删除页签恢复。）`)) return;
     setBusy(p.id);
     setError('');
     try {
@@ -341,7 +391,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
     });
   }
 
-  const filtersActive = stockFilter !== '' || priceMin !== '' || priceMax !== '';
+  const filtersActive = stockFilter !== '' || priceMin !== '' || priceMax !== '' || quality !== '';
   const allChecked = items.length > 0 && items.every((p) => selected.has(p.id));
 
   return (
@@ -415,6 +465,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
             setDraftStock(stockFilter);
             setDraftPriceMin(priceMin);
             setDraftPriceMax(priceMax);
+            setDraftQuality(quality);
             setDrawerOpen(true);
           }}
         >
@@ -552,13 +603,48 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/optimize`); }}>AI 优化</button>
+                              <button disabled={busy !== ''} onClick={() => { setMenu(null); void cloneItem(p); }}>复制</button>
+                              <div className="sc-menu-sep" />
+                              <button onClick={() => { setMenu(null); setDiscountPct('10'); setDiscountDays('7'); setDiscountFor(p); }}>设置折扣</button>
+                              <button
+                                onClick={() => {
+                                  setMenu(null);
+                                  setNotice('达人合作设置：TikTok Shop 开放平台未开放单商品达人合作设置接口（合作佣金/定向计划在联盟后台内配置），ERP 暂不支持；达人授权与橱窗管理见「达人账号」。');
+                                }}
+                              >
+                                达人合作设置
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setMenu(null);
+                                  setNotice('创建广告：广告投放在 TikTok 广告平台（API for Business），不在 TikTok Shop 开放平台范围内，ERP 暂不支持。');
+                                }}
+                              >
+                                创建广告
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setMenu(null);
+                                  setNotice('虚拟组合商品 / 加入 FBT：组合商品与 FBT 履约无本应用可用的开放接口，ERP 暂不支持。');
+                                }}
+                              >
+                                更改为商品级别的虚拟组合商品
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setMenu(null);
+                                  setNotice('虚拟组合商品 / 加入 FBT：组合商品与 FBT 履约无本应用可用的开放接口，ERP 暂不支持。');
+                                }}
+                              >
+                                加入 FBT
+                              </button>
                               <div className="sc-menu-sep" />
                               <button
                                 className={p.tiktok_status === 'DELETED' ? '' : 'danger'}
                                 disabled={busy !== ''}
                                 onClick={() => { setMenu(null); void toggleDelete(p); }}
                               >
-                                {p.tiktok_status === 'DELETED' ? '恢复' : '删除'}
+                                {p.tiktok_status === 'DELETED' ? '恢复' : p.tiktok_status === 'ACTIVATE' ? '下架' : '删除'}
                               </button>
                             </div>
                           )}
@@ -688,6 +774,42 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
         </div>
       )}
 
+      {discountFor && (
+        <div>
+          <div className="sc-drawer-mask" onClick={() => setDiscountFor(null)} />
+          <div className="sc-drawer" style={{ width: 440 }}>
+            <div className="sc-drawer-head">
+              <span>设置折扣</span>
+              <button className="link-btn" onClick={() => setDiscountFor(null)}>✕</button>
+            </div>
+            <div className="sc-drawer-body">
+              <div style={{ fontWeight: 600, lineHeight: 1.5 }}>{discountFor.title}</div>
+              <div className="sub-text" style={{ marginBottom: 12 }}>
+                当前价格 {currencySymbol(discountFor.currency)}
+                {discountFor.price_min?.toFixed(2) ?? '—'}
+              </div>
+              <div className="form-block">
+                <label>折扣百分比（%）</label>
+                <input className="input" type="number" min={1} max={90} value={discountPct} onChange={(e) => setDiscountPct(e.target.value)} />
+              </div>
+              <div className="form-block">
+                <label>持续天数</label>
+                <input className="input" type="number" min={1} max={90} value={discountDays} onChange={(e) => setDiscountDays(e.target.value)} />
+              </div>
+              <div className="field-hint">
+                说明：平台促销活动的创建接口未在本应用验证，本功能先把折扣计划保存为 ERP 本地记录（待执行），不直接回写 TikTok，避免用未验证的请求体误建活动。已有促销活动的停用/移除商品已在运维接口中实现。
+              </div>
+            </div>
+            <div className="sc-drawer-foot">
+              <button className="btn" onClick={() => setDiscountFor(null)}>取消</button>
+              <button className="btn teal" disabled={busy !== ''} onClick={() => void saveDiscountPlan()}>
+                保存计划（本地）
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {drawerOpen && (
         <div>
           <div className="sc-drawer-mask" onClick={() => setDrawerOpen(false)} />
@@ -697,6 +819,34 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
               <button className="link-btn" onClick={() => setDrawerOpen(false)}>✕</button>
             </div>
             <div className="sc-drawer-body">
+              <div className="sc-filter-sec">
+                <div className="sec-title">发品质量</div>
+                <div className="sc-radio-row">
+                  {['', '低质', '一般', '优质'].map((qv) => (
+                    <label key={qv || 'any'}>
+                      <input
+                        type="radio"
+                        name="d-quality"
+                        checked={draftQuality === qv}
+                        onChange={() => setDraftQuality(qv)}
+                      />
+                      {qv === '' ? '不限' : qv}
+                    </label>
+                  ))}
+                </div>
+                <div className="field-hint">按 ERP 本地规则评估（图片 &lt;3 / 标题 &lt;40 字 / 描述 &lt;100 字计为待改进项），与商品优化工具一致；官方发品质量为平台内部评估，无开放接口。</div>
+              </div>
+              <div className="sc-filter-sec">
+                <div className="sec-title">商品标签</div>
+                <div className="sc-radio-row">
+                  {['虚拟组合商品', '非卖品', '拍卖商品', '爆款商品', '合并商品'].map((t) => (
+                    <label key={t} className="muted">
+                      <input type="checkbox" disabled /> {t}
+                    </label>
+                  ))}
+                </div>
+                <div className="field-hint">同步数据中无商品标签字段，暂不可筛。</div>
+              </div>
               <div className="sc-filter-sec">
                 <div className="sec-title">价格</div>
                 <div className="sc-price-range">
@@ -725,12 +875,56 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                 </div>
                 <div className="field-hint">官方按每个 SKU 的警报阈值标红；ERP 无阈值数据，以总库存 ≤10 近似。</div>
               </div>
+              <div className="sc-filter-sec">
+                <div className="sec-title">联盟合作</div>
+                <div className="sc-radio-row">
+                  {['联盟合作', '联盟机会'].map((t) => (
+                    <label key={t} className="muted">
+                      <input type="radio" disabled /> {t}
+                    </label>
+                  ))}
+                </div>
+                <div className="field-hint">同步数据中无联盟合作标记，暂不可筛。</div>
+              </div>
+              <div className="sc-filter-sec">
+                <div className="sec-title">订阅</div>
+                <div className="sc-radio-row">
+                  {['已加入', '符合条件', '未加入和已暂停'].map((t) => (
+                    <label key={t} className="muted">
+                      <input type="radio" disabled /> {t}
+                    </label>
+                  ))}
+                </div>
+                <div className="field-hint">订阅（如 FBT 等计划）状态无开放接口，暂不可筛。</div>
+              </div>
+              <div className="sc-filter-sec">
+                <div className="sec-title">定时状态</div>
+                <div className="sc-radio-row">
+                  {['已定时', '未定时'].map((t) => (
+                    <label key={t} className="muted">
+                      <input type="radio" disabled /> {t}
+                    </label>
+                  ))}
+                </div>
+                <div className="field-hint">同步数据中无定时上下架字段，暂不可筛。</div>
+              </div>
+              <div className="sc-filter-sec">
+                <div className="sec-title">仓库</div>
+                <div className="sc-radio-row">
+                  {['ZHD-CA', 'ZHD-NY', 'ZHD-GA', 'ZHD-TX', '眼镜-新泽西C2'].map((t) => (
+                    <label key={t} className="muted">
+                      <input type="checkbox" disabled /> {t}
+                    </label>
+                  ))}
+                </div>
+                <div className="field-hint">库存未按仓同步（同步接口只回总库存），暂不可按仓筛。</div>
+              </div>
             </div>
             <div className="sc-drawer-foot">
               <button
                 className="link-btn teal"
                 style={{ marginRight: 'auto' }}
-                onClick={() => { setDraftStock(''); setDraftPriceMin(''); setDraftPriceMax(''); }}
+                onClick={() => { setDraftStock(''); setDraftPriceMin(''); setDraftPriceMax(''); setDraftQuality(''); }}
               >
                 重置
               </button>
@@ -741,6 +935,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                   setStockFilter(draftStock);
                   setPriceMin(draftPriceMin);
                   setPriceMax(draftPriceMax);
+                  setQuality(draftQuality);
                   setPage(1);
                   setDrawerOpen(false);
                 }}

@@ -108,6 +108,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/products/:id", get(routes::catalog::get_product))
         .route("/products/:id/status", patch(routes::catalog::update_product_status))
         .route("/products/:id/edit", post(routes::catalog::edit_product))
+        .route("/products/:id/clone", post(routes::catalog::clone_product))
         .route("/products/:id/publish", post(routes::catalog::publish_product))
         .route("/orders", get(routes::catalog::list_orders))
         .route("/orders/:id", get(routes::catalog::get_order))

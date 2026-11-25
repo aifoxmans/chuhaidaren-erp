@@ -113,6 +113,10 @@ pub struct ListQuery {
     pub stock: Option<String>,
     pub price_min: Option<f64>,
     pub price_max: Option<f64>,
+    /// Official 筛选条件 quality filter （低质|一般|优质）, computed with the
+    /// same local rules as the optimizer: images < 3 / title < 40 chars /
+    /// description < 100 chars count as issues; 0 = 优质， 1 = 一般， 2+ = 低质.
+    pub quality: Option<String>,
 }
 
 /// Map an official lifecycle tab to the raw TikTok product statuses it covers.
@@ -177,6 +181,14 @@ pub async fn list_products(
                    AND ($9::text IS NULL
                         OR ($9 = 'soldout' AND p.stock_total = 0)
                         OR ($9 = 'low' AND p.stock_total > 0 AND p.stock_total <= 10))
+                   AND ($12::text IS NULL OR
+                        CASE WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
+                                 + (char_length(p.title) < 40)::int
+                                 + (char_length(COALESCE(p.description, '')) < 100)::int) = 0 THEN '优质'
+                             WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
+                                 + (char_length(p.title) < 40)::int
+                                 + (char_length(COALESCE(p.description, '')) < 100)::int) = 1 THEN '一般'
+                             ELSE '低质' END = $12)
                  ORDER BY
                    CASE WHEN $11 = 'updated_asc' THEN p.updated_at END ASC,
                    CASE WHEN $11 = 'price_desc' THEN p.price_min END DESC NULLS LAST,
@@ -197,6 +209,7 @@ pub async fn list_products(
             .bind(q.stock.clone())
             .bind(&raw_q)
             .bind(&sort_key)
+            .bind(q.quality.clone())
             .fetch_all(&state.pool)
             .await?;
         // Sold count / sales amount for exactly this page's products, one pass.
@@ -230,7 +243,15 @@ pub async fn list_products(
                AND ($7::float8 IS NULL OR p.price_min <= $7)
                AND ($8::text IS NULL
                     OR ($8 = 'soldout' AND p.stock_total = 0)
-                    OR ($8 = 'low' AND p.stock_total > 0 AND p.stock_total <= 10))",
+                    OR ($8 = 'low' AND p.stock_total > 0 AND p.stock_total <= 10))
+               AND ($9::text IS NULL OR
+                    CASE WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
+                             + (char_length(p.title) < 40)::int
+                             + (char_length(COALESCE(p.description, '')) < 100)::int) = 0 THEN '优质'
+                         WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
+                             + (char_length(p.title) < 40)::int
+                             + (char_length(COALESCE(p.description, '')) < 100)::int) = 1 THEN '一般'
+                         ELSE '低质' END = $9)",
         )
         .bind(user.tenant_id)
         .bind(tab_statuses(&tab))
@@ -240,6 +261,7 @@ pub async fn list_products(
         .bind(q.price_min)
         .bind(q.price_max)
         .bind(q.stock.clone())
+        .bind(q.quality.clone())
         .fetch_one(&state.pool)
         .await?;
         // 售罄 chip count: sold-out products inside the same tab/shop/search scope
@@ -367,6 +389,78 @@ pub async fn list_products(
             "ext_code": r.9, "from_plat": r.10, "shop_name": r.11, "updated_at": r.12, "sku_count": r.13
         })).collect::<Vec<_>>()
     })))
+}
+
+/// Official 商品管理 row action 复制： clone a product (site or draft) into a
+/// NEW local draft, SKUs included. Purely local — the copy goes live only
+/// through the normal draft publish flow.
+pub async fn clone_product(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let src = sqlx::query_as::<_, (Uuid, String, String, Option<String>, Value, Option<String>, Option<f64>, Option<f64>, String, i64, Value)>(
+        "SELECT shop_id, title, COALESCE(description, ''), desc_html, images, main_image_url, price_min::float8, price_max::float8, currency, stock_total, raw_payload
+         FROM products WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(user.tenant_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| crate::error::ApiError::not_found("product not found"))?;
+    let (shop_id, title, description, desc_html, images, main_image_url, price_min, price_max, currency, stock_total, raw_payload) = src;
+    let new_id = Uuid::new_v4();
+    let mut raw = raw_payload.clone();
+    if let Some(obj) = raw.as_object_mut() {
+        obj.remove("status");
+        obj.remove("tiktok_create");
+    }
+    let skus = sqlx::query_as::<_, (Option<String>, Option<f64>, Option<f64>, Option<f64>, String, i64, Value, Option<String>)>(
+        "SELECT sku_code, price_cost::float8, price_buy::float8, price_sale::float8, currency, stock, attr_vals, image_url FROM product_skus WHERE product_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO products (id, tenant_id, shop_id, source, status, title, description, desc_html, images, main_image_url, price_min, price_max, currency, stock_total, raw_payload)
+         VALUES ($1, $2, $3, 'erp_clone', 'draft', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+    )
+    .bind(new_id)
+    .bind(user.tenant_id)
+    .bind(shop_id)
+    .bind(format!("{title}（副本）"))
+    .bind(&description)
+    .bind(&desc_html)
+    .bind(&images)
+    .bind(&main_image_url)
+    .bind(price_min)
+    .bind(price_max)
+    .bind(&currency)
+    .bind(stock_total)
+    .bind(&raw)
+    .execute(&mut *tx)
+    .await?;
+    for (sku_code, price_cost, price_buy, price_sale, sku_currency, stock, attr_vals, image_url) in skus {
+        sqlx::query(
+            "INSERT INTO product_skus (id, product_id, sku_code, price_cost, price_buy, price_sale, currency, stock, attr_vals, image_url)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(new_id)
+        .bind(&sku_code)
+        .bind(price_cost)
+        .bind(price_buy)
+        .bind(price_sale)
+        .bind(&sku_currency)
+        .bind(stock)
+        .bind(&attr_vals)
+        .bind(&image_url)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(ok(json!({ "id": new_id, "status": "draft" })))
 }
 
 pub async fn get_product(

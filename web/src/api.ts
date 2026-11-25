@@ -908,8 +908,11 @@ export const api = {
     stock?: string;
     price_min?: number;
     price_max?: number;
+    quality?: string;
   }) => request<SiteProductsResult>(`/api/products${qs(params)}`),
   product: (id: string) => request<ProductDetail>(`/api/products/${id}`),
+  cloneProduct: (id: string) =>
+    api.post<{ id: string; status: string }>(`/api/products/${id}/clone`, {}),
   editProduct: (
     id: string,
     body: {

@@ -19,6 +19,12 @@ import ProductDetail from './pages/ProductDetail';
 import ProductEdit from './pages/ProductEdit';
 import Optimizer from './pages/Optimizer';
 import Opportunities from './pages/Opportunities';
+import Pricing from './pages/Pricing';
+import Ratings from './pages/Ratings';
+import MediaCenter from './pages/MediaCenter';
+import Inventory from './pages/Inventory';
+import Growth from './pages/Growth';
+import SearchOpt from './pages/SearchOpt';
 import Trending from './pages/Trending';
 import ContentOps from './pages/ContentOps';
 import Assets from './pages/Assets';
@@ -71,6 +77,12 @@ const TENANT_GROUPS: MenuGroup[] = [
       { to: '/products', label: '商品管理' },
       { to: '/optimizer', label: '商品优化工具' },
       { to: '/opportunities', label: '商品机会' },
+      { to: '/pricing', label: '定价机会' },
+      { to: '/ratings', label: '商品评分' },
+      { to: '/media', label: '媒体中心' },
+      { to: '/inventory', label: '管理库存' },
+      { to: '/growth', label: '商品成长' },
+      { to: '/search-opt', label: '搜索优化' },
     ],
   },
   { label: '订单', items: [{ to: '/orders', label: '订单列表' }] },
@@ -246,6 +258,12 @@ export default function App() {
           <Route path="/products/:id/optimize" element={<Optimize />} />
           <Route path="/optimizer" element={<Optimizer />} />
           <Route path="/opportunities" element={<Opportunities />} />
+          <Route path="/pricing" element={<Pricing />} />
+          <Route path="/ratings" element={<Ratings />} />
+          <Route path="/media" element={<MediaCenter />} />
+          <Route path="/inventory" element={<Inventory />} />
+          <Route path="/growth" element={<Growth />} />
+          <Route path="/search-opt" element={<SearchOpt />} />
           <Route path="/orders" element={<Orders />} />
           <Route element={<RequireAdmin />}>
             <Route path="/platforms" element={<Platforms />} />
