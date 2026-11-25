@@ -245,7 +245,7 @@ function OppDetailDrawer({
             <div className="opt-sec">
               <div className="opt-sec-title">绑定现有商品提报</div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <select
+                <select className="input"
                   value={pick}
                   onChange={(e) => setPick(e.target.value)}
                   style={{ flex: 1 }}
@@ -578,7 +578,7 @@ export default function Opportunities() {
           商机中心
         </h1>
         <span className="spacer" />
-        <select value={shopId} onChange={(e) => setShopId(e.target.value)}>
+        <select className="input" value={shopId} onChange={(e) => setShopId(e.target.value)}>
           {shops.map((s) => (
             <option key={s.id} value={s.id}>
               {s.shop_name}
@@ -684,7 +684,7 @@ export default function Opportunities() {
                   </div>
                   {submitFor === item.key && (
                     <div className="opp-submit">
-                      <select
+                      <select className="input"
                         value={submitPick}
                         onChange={(e) => setSubmitPick(e.target.value)}
                       >

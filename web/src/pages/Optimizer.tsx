@@ -491,7 +491,7 @@ export default function Optimizer() {
       </div>
 
       <div className="toolbar">
-        <input
+        <input className="input"
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
@@ -500,7 +500,7 @@ export default function Optimizer() {
           placeholder="商品名称或 ID"
           style={{ width: 220 }}
         />
-        <select
+        <select className="input"
           value={shopId}
           onChange={(e) => {
             setShopId(e.target.value);
@@ -514,7 +514,7 @@ export default function Optimizer() {
             </option>
           ))}
         </select>
-        <select
+        <select className="input"
           value={quality}
           onChange={(e) => {
             setQuality(e.target.value);
@@ -526,7 +526,7 @@ export default function Optimizer() {
           <option value="一般">一般</option>
           <option value="低质">低质</option>
         </select>
-        <select
+        <select className="input"
           value={issue}
           onChange={(e) => {
             setIssue(e.target.value);

@@ -341,25 +341,25 @@ export default function Trending() {
           </div>
 
           <div className="toolbar">
-            <select value={shopId} onChange={(e) => setShopId(e.target.value)}>
+            <select className="input" value={shopId} onChange={(e) => setShopId(e.target.value)}>
               {shops.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.shop_name}
                 </option>
               ))}
             </select>
-            <input
+            <input className="input"
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
             />
-            <select value={slot} onChange={(e) => setSlot(e.target.value)}>
+            <select className="input" value={slot} onChange={(e) => setSlot(e.target.value)}>
               <option value="1D">近 1 天</option>
               <option value="7D">近 7 天</option>
               <option value="30D">近 30 天</option>
             </select>
             {kind === 'creators' && (
-              <select
+              <select className="input"
                 value={authorType}
                 onChange={(e) => setAuthorType(e.target.value)}
                 title="达人类型（随榜单请求提交，接口侧生效）"
@@ -369,7 +369,7 @@ export default function Trending() {
                 <option value="SELLER">商家</option>
               </select>
             )}
-            <input
+            <input className="input"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="在结果中搜索标题 / ID"

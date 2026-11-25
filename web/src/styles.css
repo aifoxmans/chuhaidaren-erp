@@ -63,7 +63,7 @@ a.menu-top:hover { text-decoration: none; color: #fff; }
 .view-switch { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #d1d5db; }
 .view-switch select {
   padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px;
-  background: #fff; max-width: 170px;
+  background: #fff; max-width: 170px; appearance: auto; -webkit-appearance: auto;
 }
 .content-wrap { flex: 1; width: 100%; max-width: 1600px; margin: 0 auto; }
 .content { padding: 24px; }
@@ -80,6 +80,11 @@ a.menu-top:hover { text-decoration: none; color: #fff; }
 table.tbl { width: 100%; border-collapse: collapse; background: #fff; }
 table.tbl th, table.tbl td { padding: 10px 12px; border-bottom: 1px solid #eef0f3; text-align: left; vertical-align: middle; }
 table.tbl th { background: #f9fafb; color: #374151; font-weight: 600; white-space: nowrap; }
+/* .table 与 .tbl 同款（多页历史命名，曾长期无样式导致表格裸奔） */
+table.table { width: 100%; border-collapse: collapse; background: #fff; }
+table.table th, table.table td { padding: 10px 12px; border-bottom: 1px solid #eef0f3; text-align: left; vertical-align: middle; }
+table.table th { background: #f9fafb; color: #374151; font-weight: 600; white-space: nowrap; }
+table.table tr.clickable { cursor: pointer; }
 table.tbl tr.clickable { cursor: pointer; }
 table.tbl tr.clickable:hover { background: #f0faf9; }
 .tbl-wrap { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; overflow-x: auto; }
@@ -101,6 +106,31 @@ table.tbl tr.clickable:hover { background: #f0faf9; }
   background: #fff; min-width: 0;
 }
 .input:focus { outline: 2px solid #bfe8e4; border-color: #009995; }
+
+/* ---- 全站表单控件统一 ----
+   未显式带 .input 类的原生控件也与 .input 同款，避免各页选择框/输入框
+   渲染成浏览器默认样式（高度、边框、箭头不一致）。类选择器
+   （.sku-edit-input 等）与更具体的规则（.view-switch select）优先。 */
+select {
+  padding: 8px 28px 8px 10px; border: 1px solid #d1d5db; border-radius: 6px;
+  font-size: 14px; background-color: #fff; color: #1f2937; min-width: 0;
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%236b7280' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center;
+}
+select:focus { outline: 2px solid #bfe8e4; border-color: #009995; }
+select:disabled { opacity: .55; cursor: not-allowed; }
+input[type="text"], input[type="search"], input[type="date"], input[type="number"],
+input[type="email"], input[type="password"], input[type="url"], input[type="datetime-local"] {
+  padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px;
+  background: #fff; color: #1f2937; min-width: 0;
+}
+input[type="text"]:focus, input[type="search"]:focus, input[type="date"]:focus,
+input[type="number"]:focus, input[type="email"]:focus, input[type="password"]:focus,
+input[type="url"]:focus, input[type="datetime-local"]:focus {
+  outline: 2px solid #bfe8e4; border-color: #009995;
+}
+input[type="checkbox"], input[type="radio"] { accent-color: #009995; width: 15px; height: 15px; }
 .form-row { margin-bottom: 14px; }
 .form-row label { display: block; margin-bottom: 6px; font-weight: 600; color: #374151; }
 .form-row .input { width: 100%; }
@@ -153,6 +183,9 @@ table.tbl tr.clickable:hover { background: #f0faf9; }
 .kv { display: grid; grid-template-columns: 140px 1fr; row-gap: 8px; margin-bottom: 16px; }
 .kv dt { color: #6b7280; }
 .kv dd { margin: 0; }
+.detail-list { display: grid; grid-template-columns: 180px 1fr; row-gap: 7px; column-gap: 14px; margin: 0; }
+.detail-list dt { color: #6b7280; word-break: break-all; }
+.detail-list dd { margin: 0; word-break: break-all; }
 .empty { padding: 36px; text-align: center; color: #9ca3af; }
 
 /* 官方列表风格：通用小字 / 布局 */
