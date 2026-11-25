@@ -300,7 +300,7 @@ pub async fn img_proxy(
     use axum::response::IntoResponse;
     let url = reqwest::Url::parse(&q.u).map_err(|_| ApiError::bad("bad image url"))?;
     let host = url.host_str().unwrap_or_default().to_string();
-    let allowed = ["ibyteimg.com", "byteimg.com", "tiktokcdn.com", "tiktokcdn-us.com", "snssdk.com", "muscdn.com", "ibytedtos.com"]
+    let allowed = ["ibyteimg.com", "byteimg.com", "tiktokcdn.com", "tiktokcdn-us.com", "ttcdn.com", "ttcdn-us.com", "snssdk.com", "muscdn.com", "ibytedtos.com"]
         .iter()
         .any(|d| host == *d || host.ends_with(&format!(".{d}")));
     if !allowed || (url.scheme() != "https" && url.scheme() != "http") {

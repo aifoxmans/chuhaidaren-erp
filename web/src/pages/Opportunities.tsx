@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, formatDateTime, imgSrc } from '../api';
+import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, OppKeyword, Shop, SiteProductItem } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
 
@@ -63,18 +63,7 @@ function toOppItem(o: Record<string, unknown>, idx: number): OppItem {
     firstStr(o, ['product_id', 'id', 'item_id']) || `row-${idx}`;
   const title =
     firstStr(o, ['title', 'product_name', 'name', 'product_title']) || '(无标题)';
-  let image = firstStr(o, [
-    'image_url',
-    'main_image_url',
-    'cover_url',
-    'cover',
-    'product_image_url',
-    'image',
-  ]);
-  if (!image) {
-    const imgs = o['images'];
-    if (Array.isArray(imgs) && typeof imgs[0] === 'string') image = imgs[0];
-  }
+  const image = extractImageUrl(o);
   const parts: string[] = [];
   const metrics: { label: string; value: string }[] = [];
   for (const [k, label] of Object.entries(STAT_LABELS)) {
@@ -92,6 +81,9 @@ function toOppItem(o: Record<string, unknown>, idx: number): OppItem {
   if (price) parts.unshift(`$${price}`);
   const rating = firstStr(o, ['rating', 'star_rating', 'score']);
   if (rating) metrics.push({ label: '评分', value: rating });
+  if (typeof o['gmv_range'] === 'string' && o['gmv_range']) {
+    metrics.unshift({ label: 'GMV', value: o['gmv_range'] });
+  }
   const reviews = firstStr(o, ['review_count', 'reviews', 'comment_count']);
   if (reviews) metrics.push({ label: '评价数', value: reviews });
   const shopName = firstStr(o, ['shop_name', 'seller_name', 'store_name']);

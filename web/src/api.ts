@@ -1113,7 +1113,7 @@ export function imgSrc(u: string | null | undefined): string {
   if (!u) return '';
   try {
     const url = new URL(u);
-    const cdn = /(^|\.)(ibyteimg\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|snssdk\.com|muscdn\.com|ibytedtos\.com)$/;
+    const cdn = /(^|\.)(ibyteimg\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ttcdn\.com|ttcdn-us\.com|snssdk\.com|muscdn\.com|ibytedtos\.com)$/;
     if (cdn.test(url.hostname)) {
       // Upgrade http CDN URLs to https: the ERP is served over https, so
       // plain-http images would be blocked as mixed content.
@@ -1126,4 +1126,60 @@ export function imgSrc(u: string | null | undefined): string {
     /* not an absolute URL: pass through */
   }
   return u;
+}
+
+/**
+ * Extract an image URL from an analytics/API record. TikTok returns image
+ * fields in several shapes: a plain URL string, or an object like
+ * product_image: { urls: [...], thumb_urls: [...] } (verified live on the
+ * bestselling endpoint, 2026-11-25), or an array of either. Checks the
+ * common field names first, then falls back to any nested urls/thumb_urls.
+ */
+export function extractImageUrl(o: Record<string, unknown>): string {
+  const fromValue = (v: unknown): string => {
+    if (typeof v === 'string') return v.startsWith('http') ? v : '';
+    if (Array.isArray(v)) {
+      for (const el of v) {
+        const s = fromValue(el);
+        if (s) return s;
+      }
+      return '';
+    }
+    if (v && typeof v === 'object') {
+      const r = v as Record<string, unknown>;
+      return (
+        fromValue(r['urls']) ||
+        fromValue(r['thumb_urls']) ||
+        fromValue(r['url']) ||
+        fromValue(r['cover']) ||
+        fromValue(r['cover_url'])
+      );
+    }
+    return '';
+  };
+  const keys = [
+    'product_image',
+    'cover_url',
+    'cover',
+    'image_url',
+    'main_image_url',
+    'product_image_url',
+    'image',
+    'images',
+    'thumbnail_url',
+    'thumbnail',
+    'avatar_url',
+    'avatar',
+  ];
+  for (const k of keys) {
+    const s = fromValue(o[k]);
+    if (s) return s;
+  }
+  for (const v of Object.values(o)) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const s = fromValue(v);
+      if (s) return s;
+    }
+  }
+  return '';
 }

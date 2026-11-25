@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, formatDateTime, imgSrc } from '../api';
+import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, Shop } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
 import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
@@ -80,21 +80,7 @@ function toItem(o: Record<string, unknown>, kind: Kind, idx: number): TrendItem 
       'room_title',
       'live_title',
     ]) || '(无标题)';
-  let image = firstStr(o, [
-    'cover_url',
-    'cover',
-    'image_url',
-    'main_image_url',
-    'avatar_url',
-    'avatar',
-    'thumbnail_url',
-    'product_image_url',
-    'image',
-  ]);
-  if (!image) {
-    const imgs = o['images'];
-    if (Array.isArray(imgs) && typeof imgs[0] === 'string') image = imgs[0];
-  }
+  const image = extractImageUrl(o);
   const stats: { label: string; value: string }[] = [];
   for (const [k, label] of Object.entries(STAT_LABELS)) {
     const v = o[k];
@@ -102,6 +88,9 @@ function toItem(o: Record<string, unknown>, kind: Kind, idx: number): TrendItem 
     else if (typeof v === 'string' && v && !Number.isNaN(Number(v)))
       stats.push({ label, value: v });
     if (stats.length >= 4) break;
+  }
+  if (typeof o['gmv_range'] === 'string' && o['gmv_range']) {
+    stats.unshift({ label: 'GMV', value: o['gmv_range'] });
   }
   return { key, title, image, stats, raw: o };
 }
