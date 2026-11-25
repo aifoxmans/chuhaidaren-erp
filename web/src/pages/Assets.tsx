@@ -181,8 +181,16 @@ export default function Assets() {
                 <tr key={`${w.source}-${w.id}`}>
                   <td>{w.source === 'post' ? '内容发布' : 'AI 生成'}</td>
                   <td>
-                    <div className="truncate-line" title={w.title} style={{ maxWidth: 340 }}>
-                      {w.title || '（无标题）'}
+                    <div className="cell-flex">
+                      {(w.cover_url || (w.url && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(w.url))) && (
+                        <SafeImg className="thumb" src={imgSrc(w.cover_url || w.url)} alt="" />
+                      )}
+                      {w.url && /\.(mp4|mov|webm)(\?|$)/i.test(w.url) && (
+                        <video src={w.url} controls preload="metadata" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 6 }} />
+                      )}
+                      <div className="truncate-line" title={w.title} style={{ maxWidth: 340 }}>
+                        {w.title || '（无标题）'}
+                      </div>
                     </div>
                   </td>
                   <td>{w.kind}</td>

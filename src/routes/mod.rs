@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod menu;
 pub mod catalog;
 pub mod analytics;
 pub mod content;
@@ -293,6 +294,9 @@ pub struct ImgProxyQuery {
 /// TikTok's image CDN rejects hotlinking from other domains (ERP pages showed
 /// broken thumbnails), so product/order images are fetched server-side with a
 /// seller-center referer and streamed back. Host-allowlisted to TikTok CDNs.
+/// NOTE: keep this allowlist in sync with the imgSrc CDN regex in
+/// web/src/api.ts — a domain missing on either side re-creates the
+/// ttcdn-us.com failure (proxy 400 / browser hotlink block).
 pub async fn img_proxy(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<ImgProxyQuery>,

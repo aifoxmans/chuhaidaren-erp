@@ -563,6 +563,18 @@ export default function ProductEdit() {
               <span className="set-chip">
                 视频 <span className={`chip-state${product.video_url ? ' on' : ''}`}>{product.video_url ? '已添加' : '未添加'}</span>
               </span>
+              {product.video_url && (
+                <div style={{ marginTop: 10 }}>
+                  <video
+                    src={product.video_url}
+                    controls
+                    preload="metadata"
+                    poster={images[0] ? imgSrc(images[0]) : undefined}
+                    style={{ width: 320, maxWidth: '100%', borderRadius: 8, background: '#000' }}
+                  />
+                  <div className="sub-text">商品视频（来自平台同步数据，仅预览，暂不支持在此替换）</div>
+                </div>
+              )}
             </div>
           </div>
 

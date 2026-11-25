@@ -369,6 +369,7 @@ export default function Content() {
             </div>
             <div className="sc-drawer-body">
               <ContentPhonePreview
+                coverUrl={previewPost.kind !== 'photo' ? (previewPost.cover_url ?? undefined) : undefined}
                 images={previewPost.kind === 'photo' ? previewPost.payload?.image_urls : undefined}
                 caption={previewPost.caption || previewPost.anchor_title || ''}
                 authorName={
@@ -386,7 +387,9 @@ export default function Content() {
               <div className="sub-text" style={{ marginTop: 10, textAlign: 'center' }}>
                 {previewPost.kind === 'photo'
                   ? '图文在 TikTok App 内的展示效果（图片可点选切换）'
-                  : '视频在 TikTok App 内的展示效果（封面为示意，实际以发布视频为准）'}
+                  : previewPost.cover_url
+                    ? '视频在 TikTok App 内的展示效果（封面来自平台状态同步）'
+                    : '视频在 TikTok App 内的展示效果（平台未回封面，封面为示意；点「刷新状态」后如平台返回封面将自动显示）'}
               </div>
             </div>
           </div>

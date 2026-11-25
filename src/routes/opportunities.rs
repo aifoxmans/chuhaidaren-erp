@@ -52,17 +52,16 @@ fn image_urls(images: &Value) -> Vec<String> {
     if let Some(arr) = images.as_array() {
         for it in arr {
             if let Some(s) = it.as_str() {
-                if !s.is_empty() {
+                if s.starts_with("http") {
                     out.push(s.to_string());
                 }
-            } else if let Some(o) = it.as_object() {
-                for k in ["url", "uri", "image_url"] {
-                    if let Some(s) = o.get(k).and_then(|v| v.as_str()) {
-                        if !s.is_empty() {
-                            out.push(s.to_string());
-                            break;
-                        }
-                    }
+            } else if it.is_object() {
+                // Full shape coverage (urls/thumb_urls arrays included);
+                // bare TOS uri paths are rejected by the http check inside
+                // the caller — img_from returns them, so filter here.
+                let u = crate::worker::img_from(it);
+                if u.starts_with("http") {
+                    out.push(u);
                 }
             }
             if out.len() >= 9 {

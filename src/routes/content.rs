@@ -370,9 +370,9 @@ pub async fn list_posts(
     user: AuthUser,
     Query(q): Query<ListPostsQuery>,
 ) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, chrono::DateTime<chrono::Utc>)> =
+    let rows: Vec<(Uuid, Uuid, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, Option<String>, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as(
-            "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, payload, created_at
+            "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, payload, cover_url, created_at
              FROM content_posts
              WHERE tenant_id = $1
                AND ($2::text IS NULL OR status = $2)
@@ -391,7 +391,8 @@ pub async fn list_posts(
             "product_id_external": r.4, "anchor_title": r.5, "tiktok_video_id": r.6,
             "status": r.7, "precheck_status": r.8, "error": r.9, "file_id": r.10,
             "payload": r.11,
-            "created_at": r.12
+            "cover_url": r.12,
+            "created_at": r.13
         }))
         .collect::<Vec<_>>()))
 }
@@ -429,12 +430,48 @@ pub async fn sync_post_status(state: &AppState, tenant_id: Uuid, post_id: Uuid) 
         .or_else(|| v.get("message").and_then(|x| x.as_str()))
         .unwrap_or_default()
         .to_string();
-    let _ = sqlx::query("UPDATE content_posts SET status = $1, error = $2, updated_at = now() WHERE id = $3")
-        .bind(status)
-        .bind(if status == "failed" && !fail_reason.is_empty() { Some(fail_reason) } else { None })
-        .bind(post_id)
-        .execute(&state.pool)
-        .await;
+    // Harvest a cover image if the status payload carries one (any of the
+    // usual shapes, nested objects included); previously every field other
+    // than status/fail_reason was discarded, so published videos never had
+    // a preview. Store the whole status payload in payload.status_raw too,
+    // so future fields stay inspectable.
+    let mut cover = String::new();
+    for k in ["cover_url", "cover", "thumbnail_url", "thumbnail", "video_cover", "poster_url"] {
+        if let Some(cv) = v.get(k) {
+            let u = crate::worker::img_from(cv);
+            if u.starts_with("http") {
+                cover = u;
+                break;
+            }
+        }
+    }
+    if cover.is_empty() {
+        if let Some(vi) = v.get("video_info").or_else(|| v.get("video")) {
+            for k in ["cover_url", "cover", "thumbnail_url", "thumbnail"] {
+                if let Some(cv) = vi.get(k) {
+                    let u = crate::worker::img_from(cv);
+                    if u.starts_with("http") {
+                        cover = u;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let _ = sqlx::query(
+        "UPDATE content_posts SET status = $1, error = $2,
+                cover_url = COALESCE(NULLIF($4, ''), cover_url),
+                payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{status_raw}', $5),
+                updated_at = now()
+         WHERE id = $3",
+    )
+    .bind(status)
+    .bind(if status == "failed" && !fail_reason.is_empty() { Some(fail_reason) } else { None })
+    .bind(post_id)
+    .bind(&cover)
+    .bind(&v)
+    .execute(&state.pool)
+    .await;
     Ok(status.to_string())
 }
 

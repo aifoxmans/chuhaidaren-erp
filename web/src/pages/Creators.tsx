@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, formatTime, imgSrc } from '../api';
+import { api, extractImageUrl, formatTime, imgSrc } from '../api';
 import type { AuthorizeApp, Creator } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { CreatorPhonePreview } from '../PhonePreview';
@@ -20,11 +20,9 @@ export default function Creators() {
     setPreviewImgs([]);
     try {
       const data = (await api.creatorShowcase(c.id)) as {
-        products?: { image?: { url?: string }; image_url?: string; main_image_url?: string }[];
+        products?: Record<string, unknown>[];
       } | null;
-      const imgs = (data?.products ?? [])
-        .map((p) => p.image?.url || p.image_url || p.main_image_url || '')
-        .filter(Boolean);
+      const imgs = (data?.products ?? []).map((p) => extractImageUrl(p)).filter(Boolean);
       setPreviewImgs(imgs);
     } catch {
       /* 橱窗拉取失败时预览只显示主页头部 */

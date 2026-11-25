@@ -25,6 +25,7 @@ import MediaCenter from './pages/MediaCenter';
 import Inventory from './pages/Inventory';
 import Growth from './pages/Growth';
 import SearchOpt from './pages/SearchOpt';
+import MenuConfig from './pages/MenuConfig';
 import Trending from './pages/Trending';
 import ContentOps from './pages/ContentOps';
 import Assets from './pages/Assets';
@@ -56,17 +57,17 @@ function Home() {
   return <Dashboard />;
 }
 
-interface MenuItem {
+export interface MenuItem {
   to: string;
   label: string;
   end?: boolean;
 }
-interface MenuGroup {
+export interface MenuGroup {
   label: string;
   items: MenuItem[];
 }
 
-const TENANT_GROUPS: MenuGroup[] = [
+export const TENANT_GROUPS: MenuGroup[] = [
   { label: '店铺', items: [
     { to: '/shops', label: '店铺授权' },
     { to: '/creators', label: '达人账号' },
@@ -116,6 +117,7 @@ const ADMIN_GROUPS: MenuGroup[] = [
     { to: '/admin/orders', label: '全部订单' },
     { to: '/admin/scheduler', label: '调度状态' },
     { to: '/platforms', label: '平台配置' },
+    { to: '/admin/menu-config', label: '菜单权限' },
     { to: '/tenant', label: '租户设置' },
   ]},
   { label: '系统日志', items: [
@@ -141,6 +143,8 @@ function Layout() {
   const isAdmin = !!user?.is_platform_admin;
   const [tenants, setTenants] = useState<AdminTenant[]>([]);
   const viewTenant = getViewTenant();
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [disabledKeys, setDisabledKeys] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -149,6 +153,21 @@ function Layout() {
       .then(setTenants)
       .catch(() => undefined);
   }, [isAdmin]);
+
+  // Menu permission config (platform admin): effective disabled keys for
+  // this user (global + tenant). Refetched on navigation so changes made
+  // in the config page apply immediately; the user menu closes on nav too.
+  useEffect(() => {
+    setUserMenuOpen(false);
+    api
+      .menuConfig()
+      .then((r) => setDisabledKeys(new Set(r.disabled_keys)))
+      .catch(() => undefined);
+  }, [location.pathname]);
+
+  const groupDisabled = (g: MenuGroup) => disabledKeys.has(`g:${g.label}`);
+  const itemDisabled = (g: MenuGroup, it: MenuItem) =>
+    groupDisabled(g) || disabledKeys.has(`i:${it.to}`);
 
   function logout() {
     clearAuth();
@@ -160,7 +179,14 @@ function Layout() {
     window.location.reload();
   }
 
-  const groups = isAdmin ? [...TENANT_GROUPS, ...ADMIN_GROUPS] : TENANT_GROUPS;
+  const visibleTenantGroups = TENANT_GROUPS.filter((g) => !groupDisabled(g))
+    .map((g) => ({ ...g, items: g.items.filter((it) => !itemDisabled(g, it)) }))
+    .filter((g) => g.items.length > 0);
+  const groups = isAdmin ? [...visibleTenantGroups, ...ADMIN_GROUPS] : visibleTenantGroups;
+  const currentEntry = TENANT_GROUPS.flatMap((g) =>
+    g.items.map((it) => ({ g, it })),
+  ).find(({ it }) => itemActive(location.pathname, it));
+  const currentBlocked = currentEntry ? itemDisabled(currentEntry.g, currentEntry.it) : false;
   const viewTenantName = viewTenant ? tenants.find((t) => t.id === viewTenant)?.name : undefined;
 
   return (
@@ -200,34 +226,62 @@ function Layout() {
             )}
           </nav>
           <div className="topnav-right">
-            {isAdmin && (
-              <label className="view-switch" title="以所选租户的视角查看全部业务页面">
-                租户视角
-                <select value={viewTenant} onChange={(e) => changeViewTenant(e.target.value)}>
-                  <option value="">平台自身</option>
-                  {tenants
-                    .filter((t) => t.id !== tenant?.id)
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            )}
-            <span className="tenant-name">
-              {viewTenant ? `视角：${viewTenantName ?? '…'}` : (tenant?.name ?? '')}
+            <span className="sc-menu-wrap">
+              <button className="user-chip" onClick={() => setUserMenuOpen(!userMenuOpen)} title={user?.email ?? ''}>
+                <span className="user-avatar">{(user?.email ?? '?').slice(0, 1).toUpperCase()}</span>
+                <span className="user-chip-name">
+                  {viewTenant ? `视角·${viewTenantName ?? '…'}` : (user?.email?.split('@')[0] ?? '')}
+                </span>
+                <span className="user-chip-caret">▾</span>
+              </button>
+              {userMenuOpen && (
+                <>
+                  <div className="menu-overlay" onClick={() => setUserMenuOpen(false)} />
+                  <div className="sc-menu align-right user-menu">
+                    <div className="user-menu-head">
+                      <div className="user-menu-email">{user?.email ?? ''}</div>
+                      <div className="sub-text">
+                        {isAdmin ? '平台超管' : '租户用户'} · {tenant?.name ?? ''}
+                        {viewTenant ? ` · 视角：${viewTenantName ?? '…'}` : ''}
+                      </div>
+                    </div>
+                    {isAdmin && (
+                      <label className="view-switch user-menu-switch" title="以所选租户的视角查看全部业务页面">
+                        租户视角
+                        <select value={viewTenant} onChange={(e) => changeViewTenant(e.target.value)}>
+                          <option value="">平台自身</option>
+                          {tenants
+                            .filter((t) => t.id !== tenant?.id)
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    )}
+                    <div className="sc-menu-sep" />
+                    <button onClick={logout}>退出登录</button>
+                  </div>
+                </>
+              )}
             </span>
-            <span className="user-email">{user?.email ?? ''}</span>
-            <button className="btn small" onClick={logout}>
-              退出登录
-            </button>
           </div>
         </div>
       </header>
       <main className="content-wrap">
         <div className="content">
-          <Outlet />
+          {currentBlocked ? (
+            <div className="card" style={{ textAlign: 'center', padding: 40 }}>
+              <h3 style={{ marginTop: 0 }}>该功能已被禁用</h3>
+              <p className="muted">
+                「{currentEntry?.it.label}」已被平台管理员在菜单权限配置中禁用（全局或针对当前租户）。
+                如需使用请联系平台管理员开启。
+              </p>
+            </div>
+          ) : (
+            <Outlet />
+          )}
         </div>
       </main>
     </div>
@@ -275,6 +329,7 @@ export default function App() {
           <Route element={<RequireAdmin />}>
             <Route path="/admin" element={<AdminOverview />} />
             <Route path="/admin/tenants" element={<AdminTenants />} />
+            <Route path="/admin/menu-config" element={<MenuConfig />} />
             <Route path="/admin/shops" element={<AdminShops />} />
             <Route path="/admin/products" element={<AdminProducts />} />
             <Route path="/admin/orders" element={<AdminOrders />} />

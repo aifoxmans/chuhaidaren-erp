@@ -87,6 +87,29 @@ fn ts(v: &Value, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
 }
 
+/// Extract an image URL from any of TikTok's image value shapes: a plain
+/// string, or an object with urls / thumb_urls / url_list arrays or a url
+/// string (the OEC product_image shape included).
+pub fn img_from(im: &Value) -> String {
+    if let Some(u) = im.as_str() {
+        return u.to_string();
+    }
+    for key in ["urls", "thumb_urls", "url_list"] {
+        if let Some(u) = im
+            .get(key)
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+        {
+            return u.to_string();
+        }
+    }
+    im.get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
 async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: &str) -> Result<(i64, i64)> {
     let (app, token, cipher, tenant_id, app_id) = shop_ctx(state, shop_id).await?;
     let log = log_ctx(state, tenant_id, shop_id, app_id, trigger);
@@ -116,15 +139,7 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                 }
             };
             fn img_url(im: &Value) -> String {
-                if let Some(u) = im.as_str() {
-                    return u.to_string();
-                }
-                for key in ["urls", "thumb_urls", "url_list"] {
-                    if let Some(u) = im.get(key).and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                        return u.to_string();
-                    }
-                }
-                im.get("url").and_then(|v| v.as_str()).unwrap_or_default().to_string()
+                img_from(im)
             }
             let mut images: Vec<String> = Vec::new();
             for key in ["main_images", "images"] {
@@ -138,6 +153,47 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                 }
                 if !images.is_empty() {
                     break;
+                }
+            }
+            if images.is_empty() {
+                // Single-object image fields (main_image / product_image
+                // object / main_image_url string) — same class of miss as
+                // the 2026-11-24 Queens Realm empty-images incident.
+                for key in ["main_image", "product_image", "image", "main_image_url"] {
+                    if let Some(im) = full.get(key) {
+                        let u = img_url(im);
+                        if u.starts_with("http") {
+                            images.push(u);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Product video (B2): the products.video_url column existed but
+            // nothing ever wrote it. Extract defensively from the detail
+            // payload's videos[] / video shapes.
+            let mut video_url = String::new();
+            if let Some(vids) = full.get("videos").and_then(|v| v.as_array()) {
+                for v in vids {
+                    let u = v
+                        .get("url")
+                        .and_then(|x| x.as_str())
+                        .or_else(|| v.as_str())
+                        .unwrap_or_default();
+                    if !u.is_empty() {
+                        video_url = u.to_string();
+                        break;
+                    }
+                }
+            }
+            if video_url.is_empty() {
+                if let Some(v) = full.get("video") {
+                    video_url = v
+                        .get("url")
+                        .and_then(|x| x.as_str())
+                        .or_else(|| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
                 }
             }
             let mut skus = full.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -179,12 +235,13 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                 .to_string();
             let id: Uuid = sqlx::query_scalar(
                 "INSERT INTO products (tenant_id, shop_id, source, status, tiktok_product_id, title, currency,
-                                       price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price)
-                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                                       price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price, video_url)
+                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
                  ON CONFLICT (shop_id, tiktok_product_id) WHERE tiktok_product_id IS NOT NULL
                  DO UPDATE SET title = EXCLUDED.title, price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max,
                                stock_total = EXCLUDED.stock_total, main_image_url = EXCLUDED.main_image_url,
                                images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload,
+                               video_url = COALESCE(NULLIF(EXCLUDED.video_url, ''), products.video_url),
                                promo_price = COALESCE(EXCLUDED.promo_price, products.promo_price), updated_at = now()
                  RETURNING id",
             )
@@ -200,6 +257,7 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
             .bind(json!(images))
             .bind(&full)
             .bind(raw_promo)
+            .bind(&video_url)
             .fetch_one(&state.pool)
             .await?;
             sqlx::query("DELETE FROM product_skus WHERE product_id = $1").bind(id).execute(&state.pool).await?;
@@ -222,30 +280,14 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                         }));
                         if sku_img.is_empty() {
                             if let Some(si) = at.get("sku_img") {
-                                sku_img = si
-                                    .get("urls")
-                                    .and_then(|v| v.as_array())
-                                    .and_then(|a| a.first())
-                                    .and_then(|v| v.as_str())
-                                    .or_else(|| si.get("url").and_then(|v| v.as_str()))
-                                    .or_else(|| si.as_str())
-                                    .unwrap_or_default()
-                                    .to_string();
+                                sku_img = img_url(si);
                             }
                         }
                     }
                 }
                 if sku_img.is_empty() {
                     if let Some(si) = sk.get("image").or_else(|| sk.get("sku_image")) {
-                        sku_img = si
-                            .get("urls")
-                            .and_then(|v| v.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|v| v.as_str())
-                            .or_else(|| si.get("url").and_then(|v| v.as_str()))
-                            .or_else(|| si.as_str())
-                            .unwrap_or_default()
-                            .to_string();
+                        sku_img = img_url(si);
                     }
                 }
                 sqlx::query(
@@ -472,7 +514,15 @@ async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &st
                     .bind(li.get("sku_id").and_then(|v| v.as_str()).unwrap_or_default())
                     .bind(li.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
                     .bind(li.get("product_name").and_then(|v| v.as_str()).unwrap_or_default())
-                    .bind(li.get("sku_image").and_then(|v| v.as_str()).unwrap_or_default())
+                    .bind({
+                        // sku_image may be a nested image object, or the
+                        // image may live under product_image instead.
+                        let mut u = li.get("sku_image").map(img_from).unwrap_or_default();
+                        if u.is_empty() {
+                            u = li.get("product_image").map(img_from).unwrap_or_default();
+                        }
+                        u
+                    })
                     .bind(li.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok()))
                     .bind(&currency)
                     .execute(&state.pool)

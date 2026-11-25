@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ImgHTMLAttributes } from 'react';
+import { extractImageUrl, imgSrc } from './api';
 
 export function Loading() {
   return <div className="empty">加载中…</div>;
@@ -161,6 +162,30 @@ function cellText(v: unknown): string {
   return String(v);
 }
 
+const IMAGE_KEY = /image|cover|avatar|thumbnail|poster|photo/i;
+
+/** If a cell value carries an image (flat URL string, or a nested image
+ *  object like product_image {urls[], thumb_urls[]}), return its URL. */
+function cellImageUrl(k: string, v: unknown): string {
+  if (typeof v === 'string') {
+    if (!v.startsWith('http')) return '';
+    if (IMAGE_KEY.test(k) || /\.(jpe?g|png|webp|gif)(\?|$)/i.test(v) || imgSrc(v) !== v) return v;
+    return '';
+  }
+  if (v && typeof v === 'object') {
+    const direct = extractImageUrl(v as Record<string, unknown>);
+    if (direct) return direct;
+    return extractImageUrl({ wrap: v } as Record<string, unknown>);
+  }
+  return '';
+}
+
+function cellContent(k: string, v: unknown) {
+  const url = cellImageUrl(k, v);
+  if (url) return <SafeImg className="thumb" src={imgSrc(url)} alt="" />;
+  return cellText(v);
+}
+
 /// Renders platform analytics/finance payloads whose exact shape varies by
 /// endpoint: a table for the first list of objects found, key/value rows for
 /// flat objects, raw JSON as the fallback. Nothing is hidden or invented.
@@ -171,9 +196,12 @@ export function GenericData({ data }: { data: unknown }) {
     const keys: string[] = [];
     for (const row of arr) {
       for (const k of Object.keys(row)) {
-        if (!keys.includes(k) && keys.length < 9) keys.push(k);
+        if (!keys.includes(k)) keys.push(k);
       }
     }
+    // Image columns first so they survive the 9-column cap, then cap.
+    keys.sort((a, b) => Number(IMAGE_KEY.test(b)) - Number(IMAGE_KEY.test(a)));
+    keys.splice(9);
     return (
       <div className="tbl-wrap">
         <table className="tbl">
@@ -188,7 +216,7 @@ export function GenericData({ data }: { data: unknown }) {
             {arr.slice(0, 100).map((row, i) => (
               <tr key={i}>
                 {keys.map((k) => (
-                  <td key={k}>{cellText(row[k])}</td>
+                  <td key={k}>{cellContent(k, row[k])}</td>
                 ))}
               </tr>
             ))}
@@ -204,7 +232,7 @@ export function GenericData({ data }: { data: unknown }) {
         {entries.map(([k, v]) => (
           <div key={k} style={{ display: 'contents' }}>
             <dt>{k}</dt>
-            <dd>{cellText(v)}</dd>
+            <dd>{cellContent(k, v)}</dd>
           </div>
         ))}
       </dl>

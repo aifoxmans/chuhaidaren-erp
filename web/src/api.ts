@@ -186,6 +186,7 @@ export interface WorkAsset {
   kind: string;
   title: string;
   url: string | null;
+  cover_url?: string | null;
   status: string;
   created_at: string;
 }
@@ -672,6 +673,7 @@ export interface ContentPost {
   error: string | null;
   file_id: string;
   payload?: { image_urls?: string[]; source_url?: string } | null;
+  cover_url?: string | null;
   created_at: string;
 }
 
@@ -1015,6 +1017,14 @@ export const api = {
   // 平台超管（仅 is_platform_admin 的 JWT 可用）
   adminOverview: () => request<AdminOverview>('/api/admin/overview'),
   adminTenants: () => request<AdminTenant[]>('/api/admin/tenants'),
+  menuConfig: () => request<{ disabled_keys: string[] }>('/api/menu-config'),
+  adminMenuConfig: () =>
+    request<{ items: { scope: string; menu_key: string }[] }>('/api/admin/menu-config'),
+  adminMenuConfigSet: (scope: string, menu_key: string, disabled: boolean) =>
+    request<{ scope: string; menu_key: string; disabled: boolean }>('/api/admin/menu-config', {
+      method: 'PUT',
+      body: JSON.stringify({ scope, menu_key, disabled }),
+    }),
   adminRotateTenantPluginKey: (tenantId: string) =>
     api.post<{ plugin_api_key: string; plugin_api_key_prefix: string }>(
       `/api/admin/tenants/${tenantId}/plugin-key/rotate`,
@@ -1111,7 +1121,10 @@ export function attrValsText(value: unknown): string {
 }
 
 /** TikTok's image CDN blocks hotlinking from other domains; route those
- *  images through the ERP's own /img-proxy. Other URLs pass through. */
+ *  images through the ERP's own /img-proxy. Other URLs pass through.
+ *  NOTE: this CDN domain list must stay in sync with the backend allowlist
+ *  in src/routes/mod.rs (img_proxy) — a domain missing on either side
+ *  re-creates the ttcdn-us.com failure (proxy 400 / browser hotlink block). */
 export function imgSrc(u: string | null | undefined): string {
   if (!u) return '';
   try {

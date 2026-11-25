@@ -116,6 +116,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/sync-jobs", get(routes::list_sync_jobs))
         .route("/api-logs", get(routes::list_api_logs))
         .route("/webhook-events", get(routes::list_webhook_events))
+        .route("/menu-config", get(routes::menu::effective_config))
+        .route("/admin/menu-config", get(routes::menu::admin_list).put(routes::menu::admin_set))
         .route("/admin/overview", get(routes::admin::overview))
         .route("/admin/tenants", get(routes::admin::tenants))
         .route("/admin/tenants/:id/plugin-key/rotate", post(routes::admin::rotate_tenant_plugin_key))

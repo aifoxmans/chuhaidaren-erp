@@ -7,7 +7,7 @@ import type {
   OrderTabCounts,
   Shop,
 } from '../api';
-import { ErrorBox, Loading, Pagination, StatusBadge } from '../components';
+import { ErrorBox, Loading, Pagination, SafeImg, StatusBadge } from '../components';
 
 const PAGE_SIZE = 100;
 
@@ -272,7 +272,7 @@ export default function Orders() {
                     <td>
                       <div className="cell-flex">
                         {o.first_item.image_url ? (
-                          <img className="thumb" src={imgSrc(o.first_item.image_url)} alt="" />
+                          <SafeImg className="thumb" src={imgSrc(o.first_item.image_url)} alt="" />
                         ) : (
                           <div className="thumb" />
                         )}
@@ -428,7 +428,7 @@ export default function Orders() {
                         <td>
                           <div className="cell-flex">
                             {it.image_url ? (
-                              <img className="thumb" src={imgSrc(it.image_url)} alt="" />
+                              <SafeImg className="thumb" src={imgSrc(it.image_url)} alt="" />
                             ) : null}
                             <span>{it.product_name}</span>
                           </div>

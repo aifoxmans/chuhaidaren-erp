@@ -21,6 +21,7 @@ struct WorkRow {
     kind: String,
     title: String,
     url: Option<String>,
+    cover_url: Option<String>,
     status: String,
     created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -29,12 +30,12 @@ struct WorkRow {
 pub async fn works(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
     let rows: Vec<WorkRow> = sqlx::query_as(
         "SELECT 'post' AS source, id, kind, caption AS title,
-                tiktok_video_id AS url, status, created_at
+                tiktok_video_id AS url, cover_url, status, created_at
          FROM content_posts WHERE tenant_id = $1
          UNION ALL
          SELECT 'ai_task' AS source, id, kind,
                 COALESCE(input_ref, kind) AS title,
-                result_url AS url, status, created_at
+                result_url AS url, NULL::text AS cover_url, status, created_at
          FROM ai_tasks WHERE tenant_id = $1 AND result_url IS NOT NULL
          ORDER BY created_at DESC LIMIT 200",
     )
@@ -46,7 +47,7 @@ pub async fn works(State(state): State<AppState>, user: AuthUser) -> ApiResult<J
         .map(|r| {
             json!({
                 "source": r.source, "id": r.id, "kind": r.kind,
-                "title": r.title, "url": r.url, "status": r.status,
+                "title": r.title, "url": r.url, "cover_url": r.cover_url, "status": r.status,
                 "created_at": r.created_at,
             })
         })

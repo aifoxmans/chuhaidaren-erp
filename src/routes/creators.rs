@@ -173,7 +173,7 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
         let p = find_profile(&profile);
         let username = pick(&p, &["username", "user_name", "creator_username"]);
         let nickname = pick(&p, &["nickname", "nick_name", "display_name", "name"]);
-        let avatar = pick(&p, &["avatar_url", "avatar", "avatar_uri", "profile_image_url"]);
+        let avatar = pick_image(&p, &["avatar_url", "avatar", "avatar_uri", "profile_image_url"]);
         let region = pick(&p, &["selection_region", "region", "sales_region"]);
         let open_id = if !open_id.is_empty() {
             open_id
@@ -248,6 +248,21 @@ fn pick(v: &Value, keys: &[&str]) -> String {
         if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
             if !s.is_empty() {
                 return s.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// pick() variant for image fields: the value may be a nested image object
+/// ({urls[], thumb_urls[], url}) instead of a plain string — the same OEC
+/// shape that broke bestselling images.
+fn pick_image(v: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(x) = v.get(k) {
+            let u = crate::worker::img_from(x);
+            if u.starts_with("http") {
+                return u;
             }
         }
     }
