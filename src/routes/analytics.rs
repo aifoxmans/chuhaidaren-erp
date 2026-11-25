@@ -114,10 +114,14 @@ pub async fn bestselling(
     };
     let ctx = load_shop_ctx(&state, user.tenant_id, q.shop_id).await?;
     let log = shop_log(&state, user.tenant_id, q.shop_id, ctx.app_id);
-    let mut query = vec![
-        ("date".to_string(), q.date.clone()),
-        ("time_slot".to_string(), q.time_slot.clone().unwrap_or_else(|| "7D".to_string())),
-    ];
+    // The platform requires shop_cipher on ALL bestselling kinds (verified
+    // live 2026-11-25: products/videos return 106013 without it).
+    let mut query = cipher_q(&ctx);
+    query.push(("date".to_string(), q.date.clone()));
+    query.push((
+        "time_slot".to_string(),
+        q.time_slot.clone().unwrap_or_else(|| "7D".to_string()),
+    ));
     if let Some(c) = &q.currency {
         query.push(("currency".into(), c.clone()));
     }
