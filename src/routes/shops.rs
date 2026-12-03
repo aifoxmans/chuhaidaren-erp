@@ -28,13 +28,43 @@ pub async fn load_app(state: &AppState, app_id: Uuid) -> ApiResult<TikTokApp> {
     Ok(TikTokApp { app_key, app_secret, service_id, api_base_url, auth_base_url })
 }
 
+async fn read_shop_token(
+    state: &AppState,
+    shop_id: Uuid,
+) -> ApiResult<Option<(String, String, chrono::DateTime<chrono::Utc>, Uuid)>> {
+    Ok(sqlx::query_as(
+        "SELECT t.access_token, s.shop_cipher, t.access_token_expires_at, s.tenant_id \
+         FROM shop_tokens t JOIN shops s ON s.id = t.shop_id WHERE t.shop_id = $1",
+    )
+    .bind(shop_id)
+    .fetch_optional(&state.pool)
+    .await?)
+}
+
 pub async fn shop_token(state: &AppState, shop_id: Uuid) -> ApiResult<(String, String)> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT access_token, shop_cipher FROM shop_tokens t JOIN shops s ON s.id = t.shop_id WHERE t.shop_id = $1")
-            .bind(shop_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    row.ok_or_else(|| ApiError::bad("shop has no token; authorize it first"))
+    let row = read_shop_token(state, shop_id).await?;
+    let (access_token, cipher, expires_at, tenant_id) =
+        row.ok_or_else(|| ApiError::bad("shop has no token; authorize it first"))?;
+    // Self-heal: if the stored access token is expired (or about to expire),
+    // refresh it on the spot instead of surfacing the platform's 105002
+    // "Expired credentials" error to the caller. If the refresh itself fails
+    // (e.g. the refresh token is dead), fall through with the old token so the
+    // platform error and its API log still show the real cause.
+    if expires_at < chrono::Utc::now() + chrono::Duration::minutes(5) {
+        match crate::worker::refresh_shop(state, tenant_id, shop_id).await {
+            Ok(()) => {
+                if let Some((fresh_token, fresh_cipher, _, _)) =
+                    read_shop_token(state, shop_id).await?
+                {
+                    return Ok((fresh_token, fresh_cipher));
+                }
+            }
+            Err(e) => {
+                tracing::warn!("on-demand token refresh failed for shop {shop_id}: {e}");
+            }
+        }
+    }
+    Ok((access_token, cipher))
 }
 
 pub async fn save_tokens(

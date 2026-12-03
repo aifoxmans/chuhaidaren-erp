@@ -762,9 +762,17 @@ pub fn spawn(state: AppState) {
         loop {
             tick.tick().await;
             // refresh tokens expiring within 24h
+            // NOTE: 'token_expired' shops must stay in this selection — a shop
+            // flips to that status after ONE failed refresh, and excluding it
+            // here used to wedge it forever (never retried, access token rots,
+            // every API call then fails with 105002). A shop only leaves the
+            // rotation when its refresh token itself has expired; that case
+            // genuinely needs re-authorization.
             let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 "SELECT s.id, s.tenant_id FROM shops s JOIN shop_tokens t ON t.shop_id = s.id
-                 WHERE t.access_token_expires_at < now() + interval '24 hours' AND s.status = 'authorized'",
+                 WHERE t.access_token_expires_at < now() + interval '24 hours'
+                   AND t.refresh_token_expires_at > now()
+                   AND s.status IN ('authorized', 'token_expired')",
             )
             .fetch_all(&s2.pool)
             .await
@@ -772,7 +780,9 @@ pub fn spawn(state: AppState) {
             // creator tokens expiring within 24h
             let crows: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 "SELECT c.id, c.tenant_id FROM creators c JOIN creator_tokens t ON t.creator_id = c.id
-                 WHERE t.access_token_expires_at < now() + interval '24 hours' AND c.status = 'authorized'",
+                 WHERE t.access_token_expires_at < now() + interval '24 hours'
+                   AND t.refresh_token_expires_at > now()
+                   AND c.status IN ('authorized', 'token_expired')",
             )
             .fetch_all(&s2.pool)
             .await
