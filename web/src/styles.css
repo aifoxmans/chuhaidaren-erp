@@ -603,3 +603,48 @@ table.tbl.sub th { background: #f5f5f5; }
 .user-menu-email { font-weight: 600; word-break: break-all; }
 .user-menu-switch { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; color: #374151; font-size: 13px; }
 .menu-overlay { position: fixed; inset: 0; z-index: 55; background: transparent; }
+
+/* ---- 内容运营四页签工作台 (ContentOps) ---- */
+.co-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.co-head-actions { display: flex; gap: 8px; }
+.seg-ctrl { display: inline-flex; background: #eef1f3; border-radius: 8px; padding: 3px; gap: 2px; }
+.seg-ctrl button { border: none; background: transparent; padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #4b5563; white-space: nowrap; }
+.seg-ctrl button.active { background: #fff; color: #111827; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.seg-ctrl button:disabled { opacity: .45; cursor: not-allowed; }
+.seg-ctrl.small button { padding: 4px 12px; font-size: 12px; }
+.co-tabs button { padding: 8px 20px; font-size: 14px; }
+.co-publish-grid { display: grid; grid-template-columns: 400px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .co-publish-grid { grid-template-columns: 1fr; } }
+.co-form .seg-ctrl { display: flex; }
+.co-form .seg-ctrl button { flex: 1; }
+.co-field { margin-top: 16px; }
+.co-field > label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 13px; }
+.co-picker-btn { width: 100%; text-align: left; border: 1px dashed #c9d1d9; background: #fafbfc; border-radius: 6px; padding: 10px 12px; cursor: pointer; color: #374151; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.co-picker-btn:hover { border-color: #009995; color: #009995; }
+.co-count-wrap { position: relative; }
+.co-count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: #9ca3af; font-size: 12px; pointer-events: none; }
+.co-submit { width: 100%; margin-top: 20px; padding: 10px 0; font-size: 14px; }
+.co-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.co-empty { border: 1px dashed #d4dbe0; border-radius: 8px; padding: 36px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.co-empty.big { padding: 64px 20px; }
+.co-empty.small { padding: 18px 10px; border: none; }
+.co-empty-title { font-size: 15px; font-weight: 600; color: #1f2937; }
+.co-pick-row { display: flex; justify-content: space-between; gap: 10px; padding: 9px 10px; border-bottom: 1px solid #eef1f3; cursor: pointer; }
+.co-pick-row:hover { background: #f0fdfa; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.cal-dow { text-align: center; font-size: 12px; color: #6b7280; padding: 4px 0; }
+.cal-cell { border: 1px solid #e5e9ec; border-radius: 6px; min-height: 84px; padding: 5px 6px; cursor: pointer; overflow: hidden; }
+.cal-cell:hover { border-color: #009995; }
+.cal-cell.blank { border: none; cursor: default; }
+.cal-daynum { font-size: 12px; color: #6b7280; margin-bottom: 3px; }
+.cal-chip { background: #e6f7f6; color: #00706c; border-radius: 4px; font-size: 11px; padding: 2px 5px; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-more { font-size: 11px; color: #9ca3af; }
+.co-cols3 { display: grid; grid-template-columns: 300px 340px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 1200px) { .co-cols3 { grid-template-columns: 1fr; } }
+.co-col { min-height: 420px; }
+.co-col-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+.acct-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; margin-top: 6px; }
+.acct-item:hover { background: #f7f9fa; }
+.acct-item.active { border-color: #d4dbe0; background: #fafbfc; }
+.acct-check { margin-left: auto; color: #009995; font-weight: 700; }
+.co-ellipsis { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
