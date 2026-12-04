@@ -1120,23 +1120,20 @@ export function attrValsText(value: unknown): string {
   return String(value);
 }
 
-/** TikTok's image CDN blocks hotlinking from other domains; route those
- *  images through the ERP's own /img-proxy. Other URLs pass through.
- *  NOTE: this CDN domain list must stay in sync with the backend allowlist
- *  in src/routes/mod.rs (img_proxy) — a domain missing on either side
- *  re-creates the ttcdn-us.com failure (proxy 400 / browser hotlink block). */
+/** Image URL for direct browser loading. Per Elon (2026-12-04) the user's
+ *  browser can reach TikTok's image CDNs directly, so images are NOT routed
+ *  through the ERP's /img-proxy anymore (the backend endpoint stays, unused
+ *  by the frontend). The only rewrite kept: http CDN URLs are upgraded to
+ *  https, because the ERP is served over https and browsers block plain-http
+ *  images as mixed content. */
 export function imgSrc(u: string | null | undefined): string {
   if (!u) return '';
   try {
     const url = new URL(u);
     const cdn = /(^|\.)(ibyteimg\.com|byteimg\.com|tiktokcdn\.com|tiktokcdn-us\.com|ttcdn\.com|ttcdn-us\.com|snssdk\.com|muscdn\.com|ibytedtos\.com)$/;
-    if (cdn.test(url.hostname)) {
-      // Upgrade http CDN URLs to https: the ERP is served over https, so
-      // plain-http images would be blocked as mixed content.
-      if (url.protocol === 'http:') url.protocol = 'https:';
-      if (url.protocol === 'https:') {
-        return `/img-proxy?u=${encodeURIComponent(url.toString())}`;
-      }
+    if (cdn.test(url.hostname) && url.protocol === 'http:') {
+      url.protocol = 'https:';
+      return url.toString();
     }
   } catch {
     /* not an absolute URL: pass through */
