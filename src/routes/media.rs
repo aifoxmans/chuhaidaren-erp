@@ -52,7 +52,7 @@ fn lookup_error(error: &anyhow::Error) -> Value {
     let message = error.to_string();
     if message.contains("code=105005 ") {
         return json!({"status":"permission_required", "required_scope":"seller.creator_marketplace.read",
-            "message":"当前 TikTok 应用未开通达人市场读取权限，请在开发者后台开通后重新授权店铺。"});
+            "message":"当前应用无法访问达人市场接口，暂时无法获取达人头像。可用权限取决于应用类别、目标市场和应用类型；后台未显示该权限时，需先核对应用能力，重复店铺授权不会新增应用权限。"});
     }
     json!({"status":"error","message":message.split(" raw=").next().unwrap_or("头像查询失败")})
 }
