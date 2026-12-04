@@ -385,7 +385,7 @@ table.tbl.sub th { background: #f5f5f5; }
 .edit-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
 .edit-head .edit-title { font-size: 16px; font-weight: 600; max-width: 560px; }
 .edit-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
-@media (max-width: 1100px) { .edit-layout { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .edit-layout { grid-template-columns: minmax(0, 1fr); } }
 .anchor-tabs { position: sticky; top: 64px; z-index: 30; background: var(--sc-bg); padding: 6px 0; display: flex; gap: 4px; border-bottom: 1px solid #e5e7eb; margin-bottom: 14px; }
 .anchor-tabs button { padding: 8px 14px; border: none; background: none; cursor: pointer; font-size: 14px; color: #4b5563; border-bottom: 2px solid transparent; margin-bottom: -7px; }
 .anchor-tabs button.active { color: var(--sc-teal); border-bottom-color: var(--sc-teal); font-weight: 600; }
@@ -673,6 +673,7 @@ button:disabled { cursor: not-allowed; }
 .kv dd { min-width: 0; overflow-wrap: anywhere; }
 .tbl-wrap:focus-within { border-color: #9bd4d0; }
 .compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.edit-layout > *, .edit-card { min-width: 0; }
 .opp-grid { grid-template-columns: repeat(auto-fill, minmax(min(430px, 100%), 1fr)); }
 .opp-actions, .opp-submit { flex-wrap: wrap; }
 .opp-submit > select { min-width: 0; max-width: 100%; }
@@ -707,6 +708,12 @@ button:disabled { cursor: not-allowed; }
   .opt-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .opt-stat-note-wrap { grid-column: 1 / -1; }
   .compare-grid, .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .edit-card .form-row > div { flex-wrap: wrap; }
+  .edit-card .input { min-width: 0; max-width: 100%; }
+  .anchor-tabs { position: static; overflow-x: auto; }
+  .anchor-tabs button { flex-shrink: 0; }
+  .edit-card { scroll-margin-top: 150px; }
+  .preview-rail { position: static; }
   .opp-card { padding: 12px; }
   .opp-card .opp-img { width: 72px; height: 72px; }
   table.table, .sc-drawer-body table { display: block; overflow-x: auto; }

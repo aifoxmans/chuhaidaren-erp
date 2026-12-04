@@ -382,6 +382,7 @@ export default function ProductEdit() {
 
   async function save(localOnly: boolean) {
     if (!id || !product) return;
+    setNotice('');
     if (!title.trim() || title.trim().length > 255) { setError('商品名称需为 1–255 个字符'); return; }
     for (const sku of product.skus) {
       const edit = skuEdits[sku.id];
@@ -636,7 +637,7 @@ export default function ProductEdit() {
                 应用
               </button>
             </div>
-            <table className="tbl">
+            <div className="tbl-wrap"><table className="tbl">
               <thead>
                 <tr>
                   <th>规格</th>
@@ -684,7 +685,7 @@ export default function ProductEdit() {
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
           </div>
 
           {/* 物流信息 */}

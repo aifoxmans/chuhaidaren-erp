@@ -184,7 +184,7 @@ export default function ProductDetail() {
         {!product.skus || product.skus.length === 0 ? (
           <div className="empty">暂无 SKU</div>
         ) : (
-          <table className="tbl">
+          <div className="tbl-wrap"><table className="tbl">
             <thead>
               <tr>
                 <th>图片</th>
@@ -209,7 +209,7 @@ export default function ProductDetail() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </div>
     </div>
