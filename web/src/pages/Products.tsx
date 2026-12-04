@@ -148,9 +148,6 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   const [draftPriceMax, setDraftPriceMax] = useState('');
   const [quality, setQuality] = useState('');
   const [draftQuality, setDraftQuality] = useState('');
-  const [discountFor, setDiscountFor] = useState<SiteProductItem | null>(null);
-  const [discountPct, setDiscountPct] = useState('10');
-  const [discountDays, setDiscountDays] = useState('7');
   const [menu, setMenu] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -236,35 +233,6 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
       setNotice(`已复制「${p.title}」为本地草稿（在「草稿」模式/待发布列表查看；上架走正常发布流程）。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '复制失败');
-    } finally {
-      setBusy('');
-    }
-  }
-
-  async function saveDiscountPlan() {
-    if (!discountFor) return;
-    setBusy(discountFor.id);
-    setError('');
-    try {
-      await api.oppFavoriteAdd({
-        kind: 'discount_plan',
-        item_key: discountFor.id,
-        payload: {
-          title: discountFor.title,
-          tiktok_product_id: discountFor.tiktok_product_id,
-          pct: Number(discountPct) || 0,
-          days: Number(discountDays) || 0,
-          price_min: discountFor.price_min,
-          currency: discountFor.currency,
-        },
-        status: '待执行（本地记录）',
-      });
-      setNotice(
-        `折扣计划已保存为本地记录（${discountPct}% / ${discountDays} 天）：平台促销创建接口未在本应用验证，暂不直接回写 TikTok；已有促销可在「数据/财务」侧停用管理。`,
-      );
-      setDiscountFor(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败');
     } finally {
       setBusy('');
     }
@@ -605,40 +573,6 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/optimize`); }}>AI 优化</button>
                               <button disabled={busy !== ''} onClick={() => { setMenu(null); void cloneItem(p); }}>复制</button>
                               <div className="sc-menu-sep" />
-                              <button onClick={() => { setMenu(null); setDiscountPct('10'); setDiscountDays('7'); setDiscountFor(p); }}>设置折扣</button>
-                              <button
-                                onClick={() => {
-                                  setMenu(null);
-                                  setNotice('达人合作设置：TikTok Shop 开放平台未开放单商品达人合作设置接口（合作佣金/定向计划在联盟后台内配置），ERP 暂不支持；达人授权与橱窗管理见「达人账号」。');
-                                }}
-                              >
-                                达人合作设置
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setMenu(null);
-                                  setNotice('创建广告：广告投放在 TikTok 广告平台（API for Business），不在 TikTok Shop 开放平台范围内，ERP 暂不支持。');
-                                }}
-                              >
-                                创建广告
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setMenu(null);
-                                  setNotice('虚拟组合商品 / 加入 FBT：组合商品与 FBT 履约无本应用可用的开放接口，ERP 暂不支持。');
-                                }}
-                              >
-                                更改为商品级别的虚拟组合商品
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setMenu(null);
-                                  setNotice('虚拟组合商品 / 加入 FBT：组合商品与 FBT 履约无本应用可用的开放接口，ERP 暂不支持。');
-                                }}
-                              >
-                                加入 FBT
-                              </button>
-                              <div className="sc-menu-sep" />
                               <button
                                 className={p.tiktok_status === 'DELETED' ? '' : 'danger'}
                                 disabled={busy !== ''}
@@ -771,42 +705,6 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
             </tbody>
           </table>
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
-        </div>
-      )}
-
-      {discountFor && (
-        <div>
-          <div className="sc-drawer-mask" onClick={() => setDiscountFor(null)} />
-          <div className="sc-drawer" style={{ width: 440 }}>
-            <div className="sc-drawer-head">
-              <span>设置折扣</span>
-              <button className="link-btn" onClick={() => setDiscountFor(null)}>✕</button>
-            </div>
-            <div className="sc-drawer-body">
-              <div style={{ fontWeight: 600, lineHeight: 1.5 }}>{discountFor.title}</div>
-              <div className="sub-text" style={{ marginBottom: 12 }}>
-                当前价格 {currencySymbol(discountFor.currency)}
-                {discountFor.price_min?.toFixed(2) ?? '—'}
-              </div>
-              <div className="form-block">
-                <label>折扣百分比（%）</label>
-                <input className="input" type="number" min={1} max={90} value={discountPct} onChange={(e) => setDiscountPct(e.target.value)} />
-              </div>
-              <div className="form-block">
-                <label>持续天数</label>
-                <input className="input" type="number" min={1} max={90} value={discountDays} onChange={(e) => setDiscountDays(e.target.value)} />
-              </div>
-              <div className="field-hint">
-                说明：平台促销活动的创建接口未在本应用验证，本功能先把折扣计划保存为 ERP 本地记录（待执行），不直接回写 TikTok，避免用未验证的请求体误建活动。已有促销活动的停用/移除商品已在运维接口中实现。
-              </div>
-            </div>
-            <div className="sc-drawer-foot">
-              <button className="btn" onClick={() => setDiscountFor(null)}>取消</button>
-              <button className="btn teal" disabled={busy !== ''} onClick={() => void saveDiscountPlan()}>
-                保存计划（本地）
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
