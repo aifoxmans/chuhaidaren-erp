@@ -30,12 +30,22 @@ pub struct ApiLogCtx {
 }
 
 fn truncate_value(v: &Value) -> Value {
-    let s = v.to_string();
-    if s.len() <= 8000 {
-        v.clone()
-    } else {
-        json!({ "truncated_body": &s[..8000] })
+    let raw = v.to_string();
+    // Postgres jsonb rejects NUL characters in strings; strip them so the
+    // audit row survives payloads whose titles contain control bytes.
+    let s = raw.replace('\u{0}', "");
+    if s.len() == raw.len() && s.len() <= 8000 {
+        return v.clone();
     }
+    // Cut on a char boundary: slicing at byte 8000 directly PANICS when it
+    // lands inside a multi-byte UTF-8 character (emoji/CJK in a video
+    // title) — that panic inside write_api_log killed the whole request
+    // (nginx 502, no log row) for the 2026-12-02/7D videos payload.
+    let mut end = s.len().min(8000);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    json!({ "truncated_body": &s[..end] })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -405,6 +415,21 @@ pub async fn create_product(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_value_survives_multibyte_boundary() {
+        // Byte 8000 falls inside a 4-byte emoji: the old &s[..8000] slice
+        // panicked here (the videos-bestselling 502 root cause).
+        let mut s = String::new();
+        while s.len() < 7999 {
+            s.push('a');
+        }
+        s.push('🎬'); // occupies bytes 7999..8003
+        s.push_str(&"b".repeat(200));
+        let out = truncate_value(&json!({ "t": s }));
+        let text = out["truncated_body"].as_str().expect("truncated body");
+        assert!(text.len() <= 8000);
+    }
 
     #[test]
     fn sign_is_deterministic_and_sorted() {

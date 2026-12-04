@@ -149,22 +149,28 @@ pub async fn bestselling(
     let mut v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", &path, &query, None, Some(&log))
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
-    if kind == "creators" || kind == "lives" {
-        enrich_creator_avatars(&state, &ctx, &log, &mut v, kind).await;
-    }
+    enrich_creator_avatars(&state, &ctx, &log, &mut v, kind).await;
     Ok(ok(v))
 }
 
-/// Bestselling creators/lives items carry NO image field at all (verified
-/// live 2026-12-04 from Elon's pasted responses: creators have only
-/// open_id/nick_name/user_name/stats; lives only open_id/creator names).
-/// Second query per Elon's hypothesis: Affiliate Seller marketplace creator
-/// search (POST /affiliate_seller/202608/marketplace_creators/search,
-/// keyword = username; response data.creators[] carries creator_open_id and
-/// avatar {url}) — shapes from TikTok's official OpenAPI spec. Each item is
-/// matched by open_id and gains an `avatar_url`. Best-effort throughout: a
-/// failed lookup leaves the item untouched, and every call lands in
-/// platform_api_logs so a wrong path/scope surfaces there verbatim.
+/// Bestselling creators/lives/videos items carry NO image field at all
+/// (verified live 2026-12-04 from production responses: creators have only
+/// open_id/nick_name/user_name/stats; lives only open_id/creator names;
+/// videos only nick_name + product_infos[{product_id, product_name}] — no
+/// cover, no creator id). Second query per Elon's hypothesis: Affiliate
+/// Seller marketplace creator search (POST
+/// /affiliate_seller/202608/marketplace_creators/search, keyword = the
+/// item's name; response creators[] carries creator_open_id, username,
+/// nickname and avatar {url}) — shapes from TikTok's official OpenAPI spec.
+/// Items are matched by open_id when they carry one, else by exact
+/// username/nickname, and gain an `avatar_url` (for videos this is the
+/// creator's avatar — the API exposes no video cover anywhere). NOTE:
+/// api_call returns the envelope's `data` directly, so both the bestselling
+/// payload and the search payload are read WITHOUT a further "data" level
+/// (the first version of this function looked under v["data"] and silently
+/// never matched anything). Best-effort throughout: a failed lookup leaves
+/// the item untouched, and every call lands in platform_api_logs so a wrong
+/// path/scope surfaces there verbatim.
 async fn enrich_creator_avatars(
     state: &AppState,
     ctx: &ShopCtx,
@@ -172,18 +178,19 @@ async fn enrich_creator_avatars(
     v: &mut Value,
     kind: &str,
 ) {
-    let username_key = if kind == "creators" { "user_name" } else { "creator_name" };
-    let Some(items) = v
-        .get_mut("data")
-        .and_then(|d| d.get_mut(kind))
-        .and_then(|a| a.as_array_mut())
-    else {
+    let name_key = match kind {
+        "creators" => "user_name",
+        "lives" => "creator_name",
+        "videos" => "nick_name",
+        _ => return,
+    };
+    let Some(items) = v.get_mut(kind).and_then(|a| a.as_array_mut()) else {
         return;
     };
-    // Unique usernames to look up (cap the extra calls per request).
+    // Unique names to look up (cap the extra calls per request).
     let mut lookups: Vec<String> = Vec::new();
     for it in items.iter() {
-        if let Some(u) = it.get(username_key).and_then(|s| s.as_str()) {
+        if let Some(u) = it.get(name_key).and_then(|s| s.as_str()) {
             if !u.is_empty() && !lookups.iter().any(|x| x == u) {
                 lookups.push(u.to_string());
             }
@@ -192,13 +199,13 @@ async fn enrich_creator_avatars(
             break;
         }
     }
-    // username -> candidates (creator_open_id, avatar url) from the search
-    let mut candidates: std::collections::HashMap<String, Vec<(String, String)>> =
+    // name -> candidates (creator_open_id, username, nickname, avatar url)
+    let mut candidates: std::collections::HashMap<String, Vec<(String, String, String, String)>> =
         std::collections::HashMap::new();
-    for username in &lookups {
+    for name in &lookups {
         let mut query = cipher_q(ctx);
         query.push(("page_size".into(), "12".into()));
-        let body = serde_json::json!({ "keyword": username });
+        let body = serde_json::json!({ "keyword": name });
         let resp = tiktok::api_call(
             &state.http,
             &ctx.app,
@@ -210,12 +217,13 @@ async fn enrich_creator_avatars(
             Some(log),
         )
         .await;
-        let mut list: Vec<(String, String)> = Vec::new();
+        let mut list: Vec<(String, String, String, String)> = Vec::new();
         if let Ok(r) = resp {
-            if let Some(creators) = r.get("data").and_then(|d| d.get("creators")).and_then(|c| c.as_array()) {
+            if let Some(creators) = r.get("creators").and_then(|c| c.as_array()) {
                 for c in creators {
                     let uname = c.get("username").and_then(|s| s.as_str()).unwrap_or("");
-                    if !uname.eq_ignore_ascii_case(username) {
+                    let nname = c.get("nickname").and_then(|s| s.as_str()).unwrap_or("");
+                    if !uname.eq_ignore_ascii_case(name) && !nname.eq_ignore_ascii_case(name) {
                         continue;
                     }
                     let oid = c.get("creator_open_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -225,30 +233,30 @@ async fn enrich_creator_avatars(
                         .and_then(|s| s.as_str())
                     {
                         if url.starts_with("http") {
-                            list.push((oid, url.to_string()));
+                            list.push((oid, uname.to_string(), nname.to_string(), url.to_string()));
                         }
                     }
                 }
             }
         }
-        candidates.insert(username.clone(), list);
+        candidates.insert(name.clone(), list);
     }
     for it in items.iter_mut() {
-        let Some(u) = it.get(username_key).and_then(|s| s.as_str()) else {
+        let Some(u) = it.get(name_key).and_then(|s| s.as_str()) else {
             continue;
         };
         let Some(list) = candidates.get(u) else { continue };
         if list.is_empty() {
             continue;
         }
-        // Join on open_id when the item carries one; otherwise the single
-        // exact-username candidate is the creator.
+        // Join on open_id when the item carries one; otherwise the exact
+        // username/nickname candidate is the creator.
         let open_id = it.get("open_id").and_then(|s| s.as_str()).unwrap_or("");
         let url = list
             .iter()
-            .find(|(oid, _)| !open_id.is_empty() && oid == open_id)
+            .find(|(oid, _, _, _)| !open_id.is_empty() && oid == open_id)
             .or_else(|| list.first())
-            .map(|(_, url)| url.clone());
+            .map(|(_, _, _, url)| url.clone());
         if let Some(url) = url {
             if let Some(obj) = it.as_object_mut() {
                 obj.insert("avatar_url".into(), Value::String(url));
