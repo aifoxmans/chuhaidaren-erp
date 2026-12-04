@@ -30,6 +30,8 @@
 .studio-poster img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .studio-poster span {z-index:1;border:1px solid #ffffff90;border-radius:50%;background:#16343bc9;padding:5px 8px;font-size:12px}
 .studio-reference-view {margin-top:12px;border-top:1px solid #e0e7e8;padding-top:10px}
+.studio-player-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0;font-size:12px}
+.studio-player-actions [role=status] {margin-right:auto}
 .studio-reference-view iframe,.studio-reference-view video,.studio-embed {display:block;width:100%;height:360px;border:0;background:#15232b;border-radius:8px}
 .studio-modes {display:flex;gap:5px;padding:4px;border-radius:8px;background:#edf3f3;margin:0 0 14px}
 .studio-modes button {background:none;border:0;border-radius:5px;padding:8px 14px;font:inherit;color:#364b54;cursor:pointer}
