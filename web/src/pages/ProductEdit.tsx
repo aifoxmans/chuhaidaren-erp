@@ -4,6 +4,7 @@ import { api, currencySymbol, imgSrc } from '../api';
 import type { ProductDetail, ProductSku } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { ProductPhonePreview } from '../PhonePreview';
+import { skuAttrs, usePreviewSkus } from '../previewSkus';
 import { skuInputError } from '../validation';
 
 const TT_STATUS_LABEL: Record<string, string> = {
@@ -52,11 +53,6 @@ function brandName(p: ProductDetail): string {
   const raw = asRecord(p.raw_payload);
   const b = asRecord(raw?.brand);
   return strOf(b?.name) || strOf(raw?.brand_name) || '—';
-}
-
-interface AttrPair {
-  name: string;
-  value: string;
 }
 
 export interface EditAttr {
@@ -198,27 +194,6 @@ function RichTextEditor({
   );
 }
 
-/** SKU 的规格键值对（兼容 ERP attr_vals 与 TikTok sales_attributes 两种形态） */
-function skuAttrs(sku: ProductSku): AttrPair[] {
-  const av = sku.attr_vals;
-  if (Array.isArray(av)) {
-    const out: AttrPair[] = [];
-    for (const a of av) {
-      const r = asRecord(a);
-      if (!r) continue;
-      const name = strOf(r.attrName) || strOf(r.name);
-      const value = strOf(r.attrVal) || strOf(r.value) || strOf(r.value_name);
-      if (name || value) out.push({ name, value });
-    }
-    return out;
-  }
-  const r = asRecord(av);
-  if (r) {
-    return Object.entries(r).map(([name, v]) => ({ name, value: strOf(v) }));
-  }
-  return [];
-}
-
 function skuSpecText(sku: ProductSku): string {
   const attrs = skuAttrs(sku);
   if (attrs.length > 0) {
@@ -265,7 +240,6 @@ export default function ProductEdit() {
   const [compInit, setCompInit] = useState('');
   const [skuEdits, setSkuEdits] = useState<Record<string, { price: string; stock: string }>>({});
   const [pvIndex, setPvIndex] = useState(0);
-  const [pvSel, setPvSel] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -305,33 +279,7 @@ export default function ProductEdit() {
     return product.main_image_url ? [product.main_image_url] : [];
   }, [product]);
 
-  // 预览栏：按属性名分组的选项 + 当前选中命中的 SKU
-  const attrGroups = useMemo(() => {
-    const groups = new Map<string, string[]>();
-    if (product) {
-      for (const sku of product.skus) {
-        for (const a of skuAttrs(sku)) {
-          if (!a.name) continue;
-          const arr = groups.get(a.name) ?? [];
-          if (!arr.includes(a.value)) arr.push(a.value);
-          groups.set(a.name, arr);
-        }
-      }
-    }
-    return [...groups.entries()].map(([name, options]) => ({ name, options }));
-  }, [product]);
-
-  const pvSku = useMemo(() => {
-    if (!product) return null;
-    const sel = Object.entries(pvSel);
-    if (sel.length === 0) return null;
-    return (
-      product.skus.find((sku) => {
-        const attrs = skuAttrs(sku);
-        return sel.every(([n, v]) => attrs.some((a) => a.name === n && a.value === v));
-      }) ?? null
-    );
-  }, [product, pvSel]);
+  const { attrGroups, pvSku, pvSel, setPvSel } = usePreviewSkus(product);
 
   if (loading) return <Loading />;
   if (!product) {
