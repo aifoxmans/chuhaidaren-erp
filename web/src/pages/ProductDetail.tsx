@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { productImageVariants } from '../imageSources';
 import { api, attrValsText, formatPrice, formatTime, imgSrc } from '../api';
 import type { ProductDetail as Product, ProductStatus } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
@@ -40,6 +41,7 @@ export default function ProductDetail() {
     catch (e) { setError(e instanceof Error ? e.message : '发布失败'); }
     finally { setBusy(false); }
   }
+  const variants = useMemo(() => productImageVariants(product?.raw_payload), [product?.raw_payload]);
   if (loading && !product) return <Loading />;
   if (!product) return <><ErrorBox message={error || '商品不存在'} /><button className="btn" onClick={() => void load()}>重试</button> <Link to="/products">返回商品列表</Link></>;
   const p = product, raw = p.raw_payload ?? {};
@@ -65,8 +67,8 @@ export default function ProductDetail() {
       imageIndex={imageIndex} onImageIndex={setImageIndex} />}>
     <div className="product-overview">
       <section className="card product-gallery" aria-label="商品图片">
-        <button className="product-hero-image" disabled={!images.length} onClick={() => setZoomOpen(true)} aria-label="放大商品图片"><SafeImg src={imgSrc(images[imageIndex])} alt={p.title} /></button>
-        <div className="product-thumbnails">{images.map((src, i) => <button key={i} className={i === imageIndex ? 'active' : ''} onClick={() => setImageIndex(i)} aria-label={'查看商品图 ' + (i + 1)} aria-pressed={i === imageIndex}><SafeImg src={imgSrc(src)} alt="" /></button>)}</div>
+        <button className="product-hero-image" disabled={!images.length} onClick={() => setZoomOpen(true)} aria-label="放大商品图片"><SafeImg src={imgSrc(images[imageIndex])} fallbackSrcs={variants.get(images[imageIndex])?.map(imgSrc)} alt={p.title} /></button>
+        <div className="product-thumbnails">{images.map((src, i) => <button key={i} className={i === imageIndex ? 'active' : ''} onClick={() => setImageIndex(i)} aria-label={'查看商品图 ' + (i + 1)} aria-pressed={i === imageIndex}><SafeImg src={imgSrc(src)} fallbackSrcs={variants.get(src)?.map(imgSrc)} alt="" /></button>)}</div>
         <span className="sub-text">{images.length ? (imageIndex + 1) + ' / ' + images.length + ' · 点击主图放大' : '暂无图片，前往编辑商品补充'}</span>
       </section>
       <section className="card product-summary">
@@ -102,7 +104,7 @@ export default function ProductDetail() {
           <h2>商品图片</h2>
           <button className="btn" onClick={() => setZoomOpen(false)} aria-label="关闭预览">关闭</button>
         </div>
-        <SafeImg className="product-zoom" src={imgSrc(images[imageIndex])} alt={'商品图 ' + (imageIndex + 1)} />
+        <SafeImg className="product-zoom" src={imgSrc(images[imageIndex])} fallbackSrcs={variants.get(images[imageIndex])?.map(imgSrc)} alt={'商品图 ' + (imageIndex + 1)} />
         <div className="workspace-actions">
           <button className="btn" disabled={imageIndex === 0} onClick={() => setImageIndex(i => i - 1)}>上一张</button>
           <span>{imageIndex + 1} / {images.length}</span>

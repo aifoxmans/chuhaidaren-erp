@@ -22,7 +22,7 @@ function ImageWithFallback({ sources, ...props }: ImgHTMLAttributes<HTMLImageEle
   useEffect(() => {
     // A connection timeout can take a minute. Bound each candidate when
     // alternatives exist; lazy images must wait until actually requested.
-    if (sources.length < 2 || index >= sources.length || loaded || props.loading === 'lazy') return;
+    if (index + 1 >= sources.length || loaded || props.loading === 'lazy') return;
     const timer = window.setTimeout(() => { setLoaded(false); setIndex(index + 1); }, 8000);
     return () => window.clearTimeout(timer);
   }, [index, loaded, sources.length, props.loading]);
