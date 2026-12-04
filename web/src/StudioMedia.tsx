@@ -46,6 +46,30 @@ export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentP
 }
 
 interface Reference { url: string; title: string; image: string; embedded: boolean; productIds?:string[]; author?:string; alternatives?:string[]; productImage?:boolean }
+
+function TikTokPlayer({ url,title }:{url:string;title:string}) {
+  const frame=useRef<HTMLIFrameElement>(null);
+  const [attempt,setAttempt]=useState(0);
+  const [notice,setNotice]=useState('');
+  useEffect(()=>{
+    setNotice('正在连接 TikTok 播放器…');
+    const timer=setTimeout(()=>setNotice('TikTok 播放器尚未响应，可重试或打开原视频。'),12000);
+    function receive(e:MessageEvent) {
+      if(e.source!==frame.current?.contentWindow || e.origin!=='https://www.tiktok.com' || !e.data?.['x-tiktok-player'])return;
+      if(['onPlayerReady','onStateChange','onCurrentTime'].includes(e.data.type)){clearTimeout(timer);setNotice('');}
+      if(e.data.type==='onPlayerError'){
+        clearTimeout(timer);
+        setNotice(e.data.value?.errorCode===1001?'TikTok 已无法提供此视频。':'TikTok 播放器返回错误，可重试或打开原视频。');
+      }
+    }
+    window.addEventListener('message',receive);
+    return ()=>{clearTimeout(timer);window.removeEventListener('message',receive);};
+  },[url,attempt]);
+  return <div><iframe key={attempt} ref={frame} className="studio-embed" title={title} src={url} allow="fullscreen; autoplay" allowFullScreen/>
+    <div className="studio-player-actions"><span role="status">{notice}</span><button className="btn small" onClick={()=>setAttempt(n=>n+1)}>重新加载</button>
+      <a href={url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></div></div>;
+}
+
 export function References({ product }: { product: ProductDetail | null }) {
   const rail = useRef<HTMLDivElement>(null);
   const [refs,setRefs] = useState<Reference[]>([]);
@@ -65,8 +89,9 @@ export function References({ product }: { product: ProductDetail | null }) {
       const rows = rankingItems(data,'videos') || [];
       const ranked:Reference[] = rows.map(row => {
         const linked=Array.isArray(row.product_infos)?row.product_infos:[];
-        return {url:rankingSourceUrl(row,'videos'),title:String(row.video_title || row.title || linked[0]?.product_name || rankingTitle(row)),
-          image:extractImageUrl({cover_url:row.cover_url || row.video_cover}), embedded:true,
+        const playable=[row.play_url,row.video_url].find((value):value is string=>typeof value==='string' && /^https:\/\//.test(value));
+        return {url:playable || rankingSourceUrl(row,'videos'),title:String(row.video_title || row.title || linked[0]?.product_name || rankingTitle(row)),
+          image:extractImageUrl({cover_url:row.cover_url || row.video_cover}), embedded:!playable,
           author:typeof row.nick_name==='string'?row.nick_name:undefined,
           productIds:linked.map(p=>String(p?.product_id || ''))};
       }).filter(r=>r.url);
@@ -98,7 +123,7 @@ export function References({ product }: { product: ProductDetail | null }) {
     {!refs.length && !loading && !error && <p className="studio-notice">{product?'当前店铺暂无可预览的参考视频。':'选择店铺商品后可浏览参考视频。'}</p>}
     {error && <p className="studio-notice">视频榜暂不可用 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
     {current && <div className="studio-reference-view"><div className="studio-section-head"><strong>{current.title}</strong><button className="btn small" onClick={()=>setSelected('')}>收起预览</button></div>
-      {current.embedded ? <><iframe title={current.title} src={current.url} allowFullScreen allow="fullscreen" /><a href={current.url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></> :
+      {current.embedded ? <TikTokPlayer key={current.url} url={current.url} title={current.title}/> :
         <video controls playsInline src={current.url} />}</div>}
   </section>;
 }
@@ -110,7 +135,7 @@ export function PostMedia({ post }: { post: ContentPost }) {
   if (post.kind === 'photo' && photos.length) return <div><SafeImg className="studio-photo" src={imgSrc(photos[Math.min(index,photos.length-1)])} alt={'图文第 '+(index+1)+' 张'} />
     {photos.length>1 && <div className="studio-page-controls"><button disabled={!index} onClick={()=>setIndex(i=>i-1)}>上一张</button>{index+1} / {photos.length}<button disabled={index+1===photos.length} onClick={()=>setIndex(i=>i+1)}>下一张</button></div>}</div>;
   if (post.kind==='video' && (post.payload?.studio || post.payload?.source_url)) return <VideoPlayer post={post} />;
-  if (external) return <iframe className="studio-embed" title="已发布的带货视频" src={external} allowFullScreen />;
+  if (external) return <TikTokPlayer key={external} url={external} title="已发布的带货视频"/>;
   return <p className="studio-notice">此历史记录没有可播放的素材。</p>;
 }
 

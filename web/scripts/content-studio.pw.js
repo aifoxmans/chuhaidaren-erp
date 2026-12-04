@@ -16,6 +16,11 @@ async page => {
     return Array.from(new Uint8Array(await blob.arrayBuffer()));
   });
   await page.addInitScript(origin=>{if(location.origin===origin)localStorage.setItem('kxx_token','test');},origin);
+  let playerLoads=0;
+  await page.route('https://www.tiktok.com/player/**', route=>{
+    const message=++playerLoads===1 ? {type:'onPlayerError',value:{errorCode:1001}} : {type:'onPlayerReady'};
+    return route.fulfill({contentType:'text/html',body:'<script>parent.postMessage('+JSON.stringify({...message,'x-tiktok-player':true})+','+JSON.stringify(origin)+')</script>'});
+  });
   await page.route(origin+'/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
     let data;
@@ -39,13 +44,18 @@ async page => {
         payload:{studio:true,precheck:true,catalog_id:'product'},precheck_status:'checking',created_at:new Date().toISOString()});
       data={id:'submitted',status:'pending_publish'};
     }else if(path.endsWith('/action')){published++;data={};}
-    else if(path==='/api/analytics/bestselling')data={videos:[]};
+    else if(path==='/api/analytics/bestselling')data={videos:[{id:'12345678901234567',title:'Fixture reference'}]};
     else return route.fulfill({status:404});
     await route.fulfill({json:{code:0,data}});
   });
   await page.setViewportSize({width:1440,height:950});
   await page.goto(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作'});
+  await page.getByRole('button',{name:/Fixture reference/}).click();
+  await page.getByText('TikTok 已无法提供此视频。').waitFor();
+  await page.getByRole('button',{name:'重新加载',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.studio-player-actions [role=status]')?.textContent==='');
+  await page.getByRole('button',{name:'收起预览'}).click();
   await history.getByText('历史图文 13',{exact:true}).click();
   await history.getByRole('button',{name:'返回列表'}).click();
   if(!await history.locator('.studio-phone-body').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History should scroll inside phone');
