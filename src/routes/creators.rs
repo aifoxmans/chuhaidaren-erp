@@ -187,8 +187,10 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
             "INSERT INTO creators (tenant_id, platform_app_id, creator_open_id, username, nickname, avatar_url, selection_region, status, authorized_at)
              VALUES ($1,$2,$3,$4,$5,$6,$7,'authorized', now())
              ON CONFLICT (tenant_id, platform_app_id, creator_open_id) DO UPDATE SET
-               username = EXCLUDED.username, nickname = EXCLUDED.nickname,
-               avatar_url = EXCLUDED.avatar_url, selection_region = EXCLUDED.selection_region,
+               username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE creators.username END,
+               nickname = CASE WHEN EXCLUDED.nickname <> '' THEN EXCLUDED.nickname ELSE creators.nickname END,
+               avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE creators.avatar_url END,
+               selection_region = CASE WHEN EXCLUDED.selection_region <> '' THEN EXCLUDED.selection_region ELSE creators.selection_region END,
                status = 'authorized', authorized_at = now(), updated_at = now()
              RETURNING id",
         )
@@ -300,4 +302,63 @@ pub async fn refresh_creator_token(
         .await
         .map_err(ApiError::from)?;
     Ok(ok(json!({"creator_id": creator_id, "refreshed": true})))
+}
+
+/// Re-fetch the creator's profile with the stored creator token and backfill
+/// username / avatar_url / selection_region, so creators authorized before
+/// profile capture worked (or whose profile call failed at grant time) gain
+/// a name and avatar WITHOUT re-authorizing. The official profile shape
+/// (GET /affiliate_creator/202508/profiles) has no nickname field — username
+/// is the display name; avatar is a nested {url} object. Only non-empty
+/// values overwrite: a partial profile must never blank out stored data.
+pub async fn refresh_creator_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(creator_id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let app_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT platform_app_id FROM creators WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(creator_id)
+    .bind(user.tenant_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let app_id = app_id.ok_or_else(|| ApiError::not_found("creator not found"))?;
+    let app = load_app(&state, app_id).await?;
+    let token = creator_token(&state, creator_id).await?;
+    let log = tiktok::ApiLogCtx {
+        pool: state.pool.clone(),
+        tenant_id: Some(user.tenant_id),
+        shop_id: None,
+        platform_app_id: Some(app_id),
+        trigger: "manual",
+    };
+    let profile = tiktok::get_creator_profile(&state.http, &app, &token, Some(&log))
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    let p = find_profile(&profile);
+    let username = pick(&p, &["username", "user_name", "creator_username"]);
+    let avatar = pick_image(&p, &["avatar_url", "avatar", "avatar_uri", "profile_image_url"]);
+    let region = pick(&p, &["selection_region", "region", "sales_region"]);
+    sqlx::query(
+        "UPDATE creators SET
+           username = CASE WHEN $2 <> '' THEN $2 ELSE username END,
+           avatar_url = CASE WHEN $3 <> '' THEN $3 ELSE avatar_url END,
+           selection_region = CASE WHEN $4 <> '' THEN $4 ELSE selection_region END,
+           updated_at = now()
+         WHERE id = $1 AND tenant_id = $5",
+    )
+    .bind(creator_id)
+    .bind(&username)
+    .bind(&avatar)
+    .bind(&region)
+    .bind(user.tenant_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(ok(json!({
+        "creator_id": creator_id,
+        "username": username,
+        "avatar_url": avatar,
+        "selection_region": region,
+    })))
 }

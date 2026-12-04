@@ -25,7 +25,7 @@ function localDay(iso: string): string {
 
 function creatorName(c?: Creator | null): string {
   if (!c) return '';
-  return c.nickname || c.username || c.creator_open_id;
+  return c.nickname || c.username || '未命名达人';
 }
 
 interface ShopProduct {

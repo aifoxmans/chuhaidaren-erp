@@ -742,6 +742,10 @@ export const api = {
     }),
   refreshCreatorToken: (id: string) =>
     api.post<{ creator_id: string; refreshed: boolean }>(`/api/creators/${id}/refresh-token`),
+  refreshCreatorProfile: (id: string) =>
+    api.post<{ creator_id: string; username: string; avatar_url: string; selection_region: string }>(
+      `/api/creators/${id}/refresh-profile`,
+    ),
 
   creatorShowcase: (id: string) => request<unknown>(`/api/creators/${id}/showcase`),
   creatorShopProducts: (id: string, q = '') =>

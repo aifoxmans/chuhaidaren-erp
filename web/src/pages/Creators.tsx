@@ -79,6 +79,25 @@ export default function Creators() {
     }
   }
 
+  async function refreshProfile(id: string) {
+    setBusyId(id);
+    setError('');
+    setSuccess('');
+    try {
+      const r = await api.refreshCreatorProfile(id);
+      setSuccess(
+        r.username || r.avatar_url
+          ? `资料已更新：${r.username ? '@' + r.username : ''}${r.avatar_url ? '（含头像）' : ''}`
+          : '平台资料接口未返回名称/头像，记录保持不变',
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '刷新资料失败');
+    } finally {
+      setBusyId('');
+    }
+  }
+
   if (loading) return <Loading />;
 
   return (
@@ -145,7 +164,7 @@ export default function Creators() {
                         style={{ width: 28, height: 28, borderRadius: '50%' }}
                       />
                     )}
-                    <span>{c.nickname || c.username || c.creator_open_id}</span>
+                    <span>{c.nickname || c.username || '未命名达人'}</span>
                   </div>
                   {c.username && <div className="mono muted">@{c.username}</div>}
                 </td>
@@ -159,6 +178,13 @@ export default function Creators() {
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <button className="btn small" onClick={() => void openPreview(c)}>
                     手机预览
+                  </button>{' '}
+                  <button
+                    className="btn small"
+                    disabled={busyId !== ''}
+                    onClick={() => void refreshProfile(c.id)}
+                  >
+                    刷新资料
                   </button>{' '}
                   <button
                     className="btn small"
@@ -186,7 +212,7 @@ export default function Creators() {
             </div>
             <div className="sc-drawer-body">
               <CreatorPhonePreview
-                name={preview.nickname || preview.username || preview.creator_open_id}
+                name={preview.nickname || preview.username || '未命名达人'}
                 avatarUrl={preview.avatar_url}
                 openId={preview.username}
                 productImages={previewImgs}

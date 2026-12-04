@@ -59,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/creators", get(routes::creators::list_creators))
         .route("/creators/tiktok/authorize-url", post(routes::creators::creator_authorize_url))
         .route("/creators/:id/refresh-token", post(routes::creators::refresh_creator_token))
+        .route("/creators/:id/refresh-profile", post(routes::creators::refresh_creator_profile))
         .route("/content/upload", post(routes::content::upload_video))
         .route("/content/posts", get(routes::content::list_posts).post(routes::content::create_post))
         .route("/content/posts/from-link", post(routes::content::create_post_from_link))

@@ -105,7 +105,7 @@ export default function DataCenter() {
             {creators.length === 0 && <option value="">暂无达人</option>}
             {creators.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.nickname || c.username || c.creator_open_id}
+                {c.nickname || c.username || '未命名达人'}
               </option>
             ))}
           </select>
