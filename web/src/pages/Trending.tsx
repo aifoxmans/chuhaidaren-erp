@@ -5,6 +5,7 @@ import { ErrorBox, Loading, SafeImg } from '../components';
 import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
 import { useDialog, useLatestRequest } from '../hooks';
 import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle } from '../ranking';
+import { imageVariants } from '../imageSources';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
 
@@ -97,6 +98,7 @@ export default function Trending() {
   const [mediaPermissions, setMediaPermissions] = useState<Record<string, Awaited<ReturnType<typeof api.creatorMedia>>>>({});
   const mediaPermission = mediaPermissions[shopId];
   const [mediaLoading, setMediaLoading] = useState(false);
+  const [resolvedImages, setResolvedImages] = useState<Record<string, string>>({});
   const beginRequest = useLatestRequest();
   const drawerRef = useDialog(!!detail, () => setDetail(null));
 
@@ -146,6 +148,7 @@ export default function Trending() {
     setDetail(null);
     setLimit(24);
     setMedia({});
+    setResolvedImages({});
     setError('');
     try {
       const data = await api.analyticsBestselling(
@@ -214,7 +217,7 @@ export default function Trending() {
     return () => { active = false; };
   }, [visible, limit, shopId, kind, busy, showFavs, mediaPermission]);
 
-  const displayImage = (item: TrendItem) => item.image || media[item.key]?.image_url || '';
+  const displayImage = (item: TrendItem) => resolvedImages[item.key] || item.image || media[item.key]?.image_url || '';
 
   async function toggleFav(item: TrendItem) {
     if (savingFavorite) return;
@@ -410,7 +413,10 @@ export default function Trending() {
             <div className="mob-grid">
               {visible.slice(0, limit).map((item, i) => (
                 <div className={`mob-card${!item.image ? ' ranking-avatar-card' : ''}`} key={item.key}>
-                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} alt={item.image ? item.title : `${item.title} 的达人头像`} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{mediaPermission || media[item.key]?.message || !mediaLoading ? '暂无可用头像' : '头像加载中…'}</small></div>}
+                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} fallbackSrcs={imageVariants(item.raw.product_image).map(imgSrc)} alt={item.image ? item.title : `${item.title} 的达人头像`} onLoad={(e) => {
+                    const src = e.currentTarget.currentSrc;
+                    if (src.startsWith('http') && src !== imgSrc(displayImage(item))) setResolvedImages(previous => ({ ...previous, [item.key]: src }));
+                  }} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{mediaPermission || media[item.key]?.message || !mediaLoading ? '暂无可用头像' : '头像加载中…'}</small></div>}
                   <div className="mob-shade" />
                   <button className="mob-detail" aria-label={`详情：${item.title}`} onClick={() => setDetail(item)} />
                   <span className={`rank-badge mob-rank${i < 3 ? ' top' : ''}`}>TOP {i + 1}</span>
@@ -465,7 +471,7 @@ export default function Trending() {
               </div>
               {detail.kind === 'products' ? (
                 <ProductPhonePreview
-                  images={detail.image ? [detail.image] : []}
+                  images={displayImage(detail) ? [displayImage(detail)] : []}
                   title={detail.title}
                   priceText={detail.stats.find((s) => s.label.includes('价'))?.value ?? ''}
                 />
