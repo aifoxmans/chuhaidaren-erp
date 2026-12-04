@@ -40,6 +40,8 @@ const STAT_LABELS: Record<string, string> = {
   likes: '点赞',
   follower_count: '粉丝数',
   followers: '粉丝数',
+  followers_count: '粉丝数',
+  likes_count: '获赞',
   price: '价格',
 };
 
@@ -90,6 +92,9 @@ export default function Trending() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [savingFavorite, setSavingFavorite] = useState(false);
+  const [limit, setLimit] = useState(24);
+  const [media, setMedia] = useState<Record<string, Awaited<ReturnType<typeof api.creatorMedia>>>>({});
+  const [mediaLoading, setMediaLoading] = useState(false);
   const beginRequest = useLatestRequest();
   const drawerRef = useDialog(!!detail, () => setDetail(null));
 
@@ -135,6 +140,10 @@ export default function Trending() {
     const isCurrent = beginRequest();
     if (!date) { setError('请选择榜单日期'); setBusy(false); return; }
     setBusy(true);
+    setItems([]);
+    setDetail(null);
+    setLimit(24);
+    setMedia({});
     setError('');
     try {
       const data = await api.analyticsBestselling(
@@ -174,6 +183,33 @@ export default function Trending() {
     );
   }, [items, filter]);
 
+  useEffect(() => {
+    if (kind === 'products' || busy || showFavs) return;
+    let active = true, cursor = 0;
+    const pending = visible.slice(0, limit).filter(item => !item.image);
+    if (!pending.length) { setMediaLoading(false); return; }
+    setMediaLoading(true);
+    const worker = async () => {
+      while (active && cursor < pending.length) {
+        const item = pending[cursor++];
+        const raw = item.raw;
+        const name = String(raw.user_name || raw.creator_name || raw.nick_name || '');
+        const openId = typeof raw.open_id === 'string' ? raw.open_id : '';
+        if (!name && !openId) continue;
+        try {
+          const value = await api.creatorMedia(shopId, openId, name);
+          if (active) setMedia(previous => ({ ...previous, [item.key]: value }));
+        } catch (e) {
+          if (active) setMedia(previous => ({ ...previous, [item.key]: { status: 'error', message: e instanceof Error ? e.message : '头像加载失败' } }));
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: 4 }, worker)).finally(() => { if (active) setMediaLoading(false); });
+    return () => { active = false; };
+  }, [visible, limit, shopId, kind, busy, showFavs]);
+
+  const displayImage = (item: TrendItem) => item.image || media[item.key]?.image_url || '';
+
   async function toggleFav(item: TrendItem) {
     if (savingFavorite) return;
     setSavingFavorite(true);
@@ -187,7 +223,7 @@ export default function Trending() {
           item_key: item.key,
           payload: {
             title: item.title,
-            image: item.image,
+            image: displayImage(item),
             stats: item.stats,
             raw: item.raw,
           },
@@ -360,10 +396,12 @@ export default function Trending() {
           ) : visible.length === 0 ? (
             <div className="empty">{note || '暂无数据'}</div>
           ) : (
+            <>
+            {kind !== 'products' && <p className="muted" aria-live="polite">{mediaLoading ? '正在补充达人头像，榜单可继续浏览。' : `已取得 ${Object.values(media).filter(v => v.image_url).length} 张达人头像。`}{kind === 'videos' || kind === 'lives' ? ' 榜单未提供内容封面，头像标注为「达人头像」。' : ''}{Object.values(media).some(v => v.status === 'error') && <span className="opt-warn"> 部分头像查询失败，可打开详情查看原因。</span>}</p>}
             <div className="mob-grid">
-              {visible.map((item, i) => (
-                <div className="mob-card" key={item.key}>
-                  <SafeImg src={imgSrc(item.image)} alt="" />
+              {visible.slice(0, limit).map((item, i) => (
+                <div className={`mob-card${!item.image ? ' ranking-avatar-card' : ''}`} key={item.key}>
+                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} alt={item.image ? item.title : `${item.title} 的达人头像`} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{media[item.key]?.message ? '暂无可用头像' : '头像加载中…'}</small></div>}
                   <div className="mob-shade" />
                   <button className="mob-detail" aria-label={`详情：${item.title}`} onClick={() => setDetail(item)} />
                   <span className={`rank-badge mob-rank${i < 3 ? ' top' : ''}`}>TOP {i + 1}</span>
@@ -380,7 +418,7 @@ export default function Trending() {
                   >
                     {favKeys.has(item.key) ? '★' : '☆'}
                   </button>
-                  {(kind === 'videos' || kind === 'lives') && <div className="mob-play">▶</div>}
+                  {!item.image && displayImage(item) && <span className="ranking-media-label">达人头像</span>}
                   <div className="mob-info">
                     <div className="mob-title">{item.title}</div>
                     {item.stats.length > 0 && (
@@ -396,6 +434,8 @@ export default function Trending() {
                 </div>
               ))}
             </div>
+            {visible.length > limit && <div className="ranking-more"><button className="btn" onClick={() => setLimit(n => n + 24)}>加载更多（已显示 {Math.min(limit, visible.length)} / {visible.length}）</button></div>}
+            </>
           )}
         </>
       )}
@@ -421,7 +461,7 @@ export default function Trending() {
                   priceText={detail.stats.find((s) => s.label.includes('价'))?.value ?? ''}
                 />
               ) : (
-                <ContentPhonePreview coverUrl={detail.image} caption={detail.title} />
+                <><ContentPhonePreview coverUrl={detail.image} authorName={detail.title} authorAvatar={displayImage(detail)} caption={detail.title} />{!detail.image && <p className="muted">{media[detail.key]?.message || (displayImage(detail) ? '已显示达人头像；平台未提供视频或直播封面。' : '正在查询达人头像…')}</p>}</>
               )}
               <div style={{ height: 14 }} />
               <div style={{ fontWeight: 600, lineHeight: 1.5 }}>

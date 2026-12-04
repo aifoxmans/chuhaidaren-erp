@@ -117,4 +117,43 @@ assert len(request("/api/opportunities/favorites", token=token)[1]["data"]["item
 assert not request("/api/opportunities/favorites", token=other["token"])[1]["data"]["items"]
 assert request("/api/opportunities/favorites?kind=submission&item_key=ci-item", "DELETE", token=token)[1]["data"]["removed"] == 1
 
-print("PASS: 9 SPA routes, authentication, tenant isolation, publication gate, SKU validation, assets/knowledge/favorites workflows")
+# Real synced payloads can have an empty local description. Detail, optimizer
+# and quality filters must all evaluate the platform text, not HTML byte size.
+raw_description = '<p>' + ('Useful product material and sizing. ' * 6) + '</p>'
+synced = str(uuid4())
+raw_product = json.dumps({'description': raw_description, 'category_chains': [{'id': 'leaf', 'name': 'Accessories'}]})
+sql(f"INSERT INTO products (id, tenant_id, title, source, status, tiktok_product_id, images, raw_payload) "
+    f"VALUES ('{synced}', '{tenant}', 'A detailed product title with enough meaningful information', 'tiktok_sync', 'site_product', 'ci-synced', "
+    f"'[\"https://example.test/a.jpg\",\"https://example.test/b.jpg\",\"https://example.test/c.jpg\"]', '{raw_product}');")
+detail = request(f'/api/products/{synced}', token=token)[1]['data']
+assert detail['desc_html'] == raw_description and detail['description'] == raw_description
+assert detail['updated_at'] and detail['tiktok_product_id'] == 'ci-synced'
+optimized_items = request('/api/optimizer/products?quality=' + '%E4%BC%98%E8%B4%A8', token=token)[1]['data']['items']
+assert any(item['id'] == synced and not item['issues'] for item in optimized_items)
+
+record = str(uuid4())
+before = json.dumps({'title': 'CI product', 'description': ''})
+after = json.dumps({'title': 'Generated title', 'description': '<p>Generated description</p>', 'used_words': ['material']})
+sql(f"INSERT INTO optimization_records (id, tenant_id, product_id, scope, status, before_json, after_json) "
+    f"VALUES ('{record}', '{tenant}', '{product}', 'draft', 'draft', '{before}', '{after}');")
+draft_path = f'/api/optimize/records/{record}/draft'
+edited = {'title': 'Reviewed title', 'description': '<p>Reviewed description</p>'}
+assert request(draft_path, 'POST', edited, other['token'])[0] == 400
+assert request(draft_path, 'POST', {**edited, 'title': 'x' * 256}, token)[0] == 400
+assert request(draft_path, 'POST', edited, token)[0] == 200
+records = request(f'/api/products/{product}/optimize/records', token=token)[1]['data']['items']
+assert records[0]['after']['title'] == edited['title'] and records[0]['after']['used_words'] == ['material']
+assert request(f'/api/optimize/records/{record}/apply', 'POST', edited, token)[0] == 200
+assert request(f'/api/products/{product}', token=token)[1]['data']['desc_html'] == edited['description']
+assert request(draft_path, 'POST', edited, token)[0] == 400
+sql(f"UPDATE products SET title = 'Newer product edit' WHERE id = '{product}';")
+assert request(f'/api/optimize/records/{record}/rollback', 'POST', {}, token)[0] == 400
+sql(f"UPDATE products SET title = 'Reviewed title' WHERE id = '{product}';")
+assert request(f'/api/optimize/records/{record}/rollback', 'POST', {}, token)[0] == 200
+assert request(f'/api/products/{product}', token=token)[1]['data']['desc_html'] == ''
+sql(f"UPDATE optimization_records SET status = 'draft' WHERE id = '{record}';")
+sql(f"UPDATE products SET title = 'Newer product edit' WHERE id = '{product}';")
+assert request(f'/api/optimize/records/{record}/apply', 'POST', edited, token)[0] == 400
+assert request('/api/analytics/creator-media?shop_id=' + str(uuid4()) + '&name=alpha', token=token)[0] == 404
+
+print("PASS: SPA routes, tenant isolation, catalog, effective descriptions, quality, optimization draft/save/apply/rollback, media authorization, assets workflows")

@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod menu;
+pub mod media;
 pub mod catalog;
 pub mod analytics;
 pub mod content;

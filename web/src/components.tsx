@@ -20,6 +20,7 @@ export function SafeImg(props: ImgHTMLAttributes<HTMLImageElement>) {
   return (
     <img
       {...props}
+      referrerPolicy={props.referrerPolicy ?? 'no-referrer'}
       src={src}
       alt={props.alt ?? ''}
       onError={(e) => {

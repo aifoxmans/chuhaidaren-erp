@@ -94,10 +94,10 @@ pub async fn optimizer_products(
     };
 
     let rows: Vec<OptRow> = sqlx::query_as(
-        "SELECT p.id, p.title, p.description, p.images, p.main_image_url, p.tiktok_product_id, p.currency,
+        "SELECT p.id, p.title, btrim(regexp_replace(COALESCE(NULLIF(p.desc_html, ''), NULLIF(p.description, ''), p.raw_payload->>'description', ''), '<[^>]*>', ' ', 'g')) AS description, p.images, p.main_image_url, p.tiktok_product_id, p.currency,
                 p.price_min::float8 AS price_min, p.stock_total,
                 char_length(p.title)::int AS title_len,
-                char_length(p.description)::int AS desc_len,
+                char_length(btrim(regexp_replace(COALESCE(NULLIF(p.desc_html, ''), NULLIF(p.description, ''), p.raw_payload->>'description', ''), '<[^>]*>', ' ', 'g')))::int AS desc_len,
                 CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END::bigint AS image_count,
                 COALESCE(s.qty, 0) AS sold_count,
                 COALESCE(s.orders, 0) AS orders_count,

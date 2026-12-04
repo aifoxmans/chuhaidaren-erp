@@ -235,12 +235,13 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
                 .to_string();
             let id: Uuid = sqlx::query_scalar(
                 "INSERT INTO products (tenant_id, shop_id, source, status, tiktok_product_id, title, currency,
-                                       price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price, video_url)
-                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                                       price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price, video_url, description, desc_html)
+                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE($14,''),COALESCE($14,''))
                  ON CONFLICT (shop_id, tiktok_product_id) WHERE tiktok_product_id IS NOT NULL
                  DO UPDATE SET title = EXCLUDED.title, price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max,
                                stock_total = EXCLUDED.stock_total, main_image_url = EXCLUDED.main_image_url,
                                images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload,
+                               description = COALESCE($14, products.description), desc_html = COALESCE($14, products.desc_html),
                                video_url = COALESCE(NULLIF(EXCLUDED.video_url, ''), products.video_url),
                                promo_price = COALESCE(EXCLUDED.promo_price, products.promo_price), updated_at = now()
                  RETURNING id",
@@ -258,6 +259,7 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
             .bind(&full)
             .bind(raw_promo)
             .bind(&video_url)
+            .bind(full.get("description").and_then(Value::as_str))
             .fetch_one(&state.pool)
             .await?;
             sqlx::query("DELETE FROM product_skus WHERE product_id = $1").bind(id).execute(&state.pool).await?;
