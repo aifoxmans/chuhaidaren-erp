@@ -32,10 +32,14 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
   },[open,shop,query,page]);
   return <div className="studio-product">
     {current && <SafeImg className="studio-product-photo" src={imgSrc(current.main_image_url)} alt=""/>}
-    <div className="studio-product-name"><small>{shops.find(s=>s.id===current?.shop_id)?.shop_name || current?.shop_name || '关联商品'}</small>
-      <strong>{current?.title || '选择创作商品'}</strong>
-      {current && <small>商品 ID · {current.tiktok_product_id || '待关联平台'}</small>}</div>
-    <button className="btn small" onClick={()=>setOpen(!open)}>{open?'收起':current?'更换商品':'选择商品'}</button>
+    <div className="studio-product-name">
+      <strong title={current?.title}>{current?.title || '选择创作商品'}</strong>
+      {current && <div className="studio-product-meta">
+        <span>{shops.find(s=>s.id===current.shop_id)?.shop_name || current.shop_name || '未关联店铺'}</span>
+        <span>商品 ID <bdi>{current.tiktok_product_id || '待关联平台'}</bdi></span>
+      </div>}
+    </div>
+    <button className="btn small" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'收起':current?'更换商品':'选择商品'}</button>
     {open && <div className="studio-picker"><div className="studio-inputs"><label>店铺<select className="input" value={shop} onChange={e=>{setShop(e.target.value);setPage(1);}}>
       <option value="">全部店铺</option>{shops.map(s=><option key={s.id} value={s.id}>{s.shop_name}</option>)}</select></label>
       <label>查找商品<input className="input" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="输入商品名称"/></label></div>
@@ -78,13 +82,16 @@ export default function Content() {
     return ()=>clearInterval(timer);
   },[pending,refresh]);
   const activeProduct=product?.id===id ? product : null;
-  return <main className="creation-studio">
-    <div className="studio-heading"><div><small>内容 / 创作发布</small><h1>带货创作</h1></div><Link className="btn" to="/content-ops#tasks">查看运营任务 →</Link></div>
+  return <div className="creation-studio">
+    <header className="edit-head studio-heading">
+      <h1 className="page-title">带货创作</h1>
+      <Link className="btn" to="/content-ops#tasks">查看运营任务</Link>
+    </header>
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
       <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} configured={configured}
         posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
-  </main>;
+  </div>;
 }
 
 interface StudioProps {
@@ -108,7 +115,8 @@ function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,re
   const [anchor,setAnchor] = useState(product ? clip(product.title,30) : '');
   const [creator,setCreator] = useState('');
   const [precheck,setPrecheck] = useState(true);
-  const [error,setError] = useState('');
+  const [materialError,setMaterialError] = useState('');
+  const [submitError,setSubmitError] = useState('');
   const [busy,setBusy] = useState('');
   const [success,setSuccess] = useState('');
   const [submitted,setSubmitted] = useState('');
@@ -116,31 +124,31 @@ function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,re
   const genKey = useRef({payload:'',id:crypto.randomUUID()});
   const task = tasks.find(t=>t.id===taskId);
   const gallery = product?.images?.length ? product.images : product?.main_image_url ? [product.main_image_url] : [];
-  const pickTask = (t:AiTask)=>{setMode('ai');setTaskId(t.id);setError(''); if(t.studio_input){
+  const pickTask = (t:AiTask)=>{setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError(''); if(t.studio_input){
     const g=t.studio_input;setPrompt(g.prompt);setRatio(g.ratio);setResolution(g.resolution);setDuration(g.duration);setFirst(g.first_frame || '');setLast(g.last_frame || '');
   }};
   async function generate() {
-    if(!product || !prompt.trim()){setError('请先选择商品并填写视频脚本。');return;}
-    if((first && !isHttpUrl(first)) || (last && (!first || !isHttpUrl(last)))){setError('请填写有效的首帧和尾帧图片地址，尾帧需要搭配首帧。');return;}
-    setBusy('generate');setError('');setSuccess('');
+    if(!product || !prompt.trim()){setMaterialError('请先选择商品并填写视频脚本。');return;}
+    if((first && !isHttpUrl(first)) || (last && (!first || !isHttpUrl(last)))){setMaterialError('请填写有效的首帧和尾帧图片地址，尾帧需要搭配首帧。');return;}
+    setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
     const input = {product_id:product.id,prompt:prompt.trim(),ratio,resolution,duration,first_frame:first || undefined,last_frame:last || undefined};
     const signature=JSON.stringify(input);
     if(genKey.current.payload!==signature) genKey.current={payload:signature,id:crypto.randomUUID()};
     try {
       const r=await api.generateVideo({...input,request_id:genKey.current.id});setTaskId(r.id);await refresh();
       genKey.current.payload='';
-    } catch(e){setError(errorMessage(e));await refresh();} finally{setBusy('');}
+    } catch(e){setMaterialError(errorMessage(e));await refresh();} finally{setBusy('');}
   }
   function addImages(urls:string[]) {
     const next=[...new Set([...images,...urls])];
-    if(!urls.length || urls.some(u=>!isHttpUrl(u)) || next.length>35){setError('请输入有效的图片网址，最多 35 张。');return;}
-    setImages(next);setImageInput('');setError('');
+    if(!urls.length || urls.some(u=>!isHttpUrl(u)) || next.length>35){setMaterialError('请输入有效的图片网址，最多 35 张。');return;}
+    setImages(next);setImageInput('');setMaterialError('');setSubmitError('');
   }
   async function submit(){
-    if(!product || !anchor.trim() || !caption.trim()){setError('请选择关联商品，并填写锚点和发布文案。');return;}
-    if(mode==='photo' && (imageInput.trim() || !images.length)){setError('请先将图片加入图文清单。');return;}
-    if(mode==='ai' && !finishedVideo(task) || mode==='upload' && !file){setError('请先生成并选择视频，或上传视频文件。');return;}
-    setBusy('submit');setError('');setSuccess('');
+    if(!product || !anchor.trim() || !caption.trim()){setSubmitError('请选择关联商品，并填写锚点和发布文案。');return;}
+    if(mode==='photo' && (imageInput.trim() || !images.length)){setSubmitError('请先将图片加入图文清单。');return;}
+    if(mode==='ai' && !finishedVideo(task) || mode==='upload' && !file){setSubmitError('请先生成并选择视频，或上传视频文件。');return;}
+    setBusy('submit');setSubmitError('');setSuccess('');
     try {
       const form=new FormData();
       form.append('metadata',JSON.stringify({request_id:requestId.current,product_id:product.id,creator_id:creator || null,mode,
@@ -149,49 +157,159 @@ function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,re
       if(mode==='ai' && task)form.append('file',await generatedFile(task),'generated.mp4');
       const r=await api.studioSubmit(form);setSubmitted(r.id);
       setSuccess(r.warning?'已提交运营。预检提示：'+r.warning:'已提交运营，任务已进入待发布列表。');await refresh();
-    }catch(e){setError(errorMessage(e));}finally{setBusy('');}
+    }catch(e){setSubmitError(errorMessage(e));}finally{setBusy('');}
   }
-  const options=(label:string,value:string,list:string[],change:(v:string)=>void)=><label>{label}<select className="input" value={value} onChange={e=>change(e.target.value)}>{list.map(v=><option key={v}>{v}</option>)}</select></label>;
-  return <div className="studio-layout"><div className="studio-main">
-    <ProductPicker current={product} shops={shops} onSelect={onSelect}/>
-    <References product={product}/>
-    <fieldset className="studio-form" disabled={!!busy || !!submitted}>
-    <section className="studio-card"><div className="studio-section-head"><h2>创作编辑器</h2></div>
-      <div className="studio-modes" aria-label="创作方式">{modes.map(([key,label])=><button key={key} aria-pressed={mode===key} onClick={()=>{setMode(key);setError('');}}>{label}</button>)}</div>
-      {mode==='ai' && <div className="studio-fields"><div className="studio-section-head"><strong>{model || '视频模型未配置'}</strong><Link to="/ai-settings">AI 设置 ↗</Link></div>
-        <label>视频脚本<textarea className="input studio-script" maxLength={4000} value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder="描述镜头、商品使用场景、动作与旁白…"/></label>
-        <div className="studio-inputs">{options('画面比例',ratio,['9:16','16:9','1:1'],setRatio)}{options('分辨率',resolution,['720p','1080p'],setResolution)}
-        <label>时长<select className="input" value={duration} onChange={e=>setDuration(Number(e.target.value))}>{[4,5,6,8,10,12,15].map(n=><option value={n} key={n}>{n} 秒</option>)}</select></label></div>
-        <details className="studio-frames"><summary>首尾帧参考图{first?' · 已选择首帧':'（可选）'}</summary><div className="studio-inputs">
-          <label>首帧图片 URL<input className="input" type="url" value={first} onChange={e=>setFirst(e.target.value)}/></label>
-          <label>尾帧图片 URL<input className="input" type="url" value={last} onChange={e=>setLast(e.target.value)}/></label></div>
-          {!!gallery.length && <button className="btn small" onClick={()=>setFirst(gallery[0])}>用商品主图作首帧</button>}</details>
-        <div className="studio-inline"><button className="btn teal" disabled={!configured || !product || !prompt.trim() || (!!task && !finishedVideo(task) && task.status!=='failed')} onClick={()=>void generate()}>{busy==='generate'?'正在创建…':'生成视频'}</button>
-          {!configured && <span>请在 AI 设置中配置网关、API Key 和视频模型。</span>}{taskId && <StatusBadge status={task?.status || 'queued'}/>}</div>
-        {task?.error && <ErrorBox message={task.error}/>}
-        {task && finishedVideo(task) && <VideoPlayer task={task}/>}
-      </div>}
-      {mode==='upload' && <div className="studio-fields"><label className="studio-upload">选择本地视频 <small>MP4、MOV 或 WebM · 最大 100 MB</small>
-        <input type="file" accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm" onChange={e=>{const f=e.target.files?.[0];if(f && f.size>100*1024*1024){setError('视频超过 100 MB');setFile(undefined);e.target.value='';}else{setFile(f);setError('');}}}/></label>
-        {file && <VideoPlayer file={file}/>}</div>}
-      {mode==='photo' && <div className="studio-fields"><label>图片网址<textarea className="input" rows={2} value={imageInput} onChange={e=>setImageInput(e.target.value)} placeholder="每行一张，可使用商品图库"/></label>
-        <div className="studio-inline"><button className="btn" onClick={()=>addImages(imageInput.split(/\s+/).filter(Boolean))}>添加图片</button>
-          {!!gallery.length && <button className="btn" onClick={()=>addImages(gallery)}>导入商品图库</button>}<small>{images.length} / 35 张</small></div>
-        <div className="studio-photo-grid">{images.map((u,i)=><div key={u}><SafeImg src={imgSrc(u)} alt={'图文第 '+(i+1)+' 张'}/><div>
-          <button disabled={!i} aria-label={'前移第 '+(i+1)+' 张'} onClick={()=>{const copy=[...images];[copy[i-1],copy[i]]=[copy[i],copy[i-1]];setImages(copy);}}>←</button>
-          <button aria-label={'移除第 '+(i+1)+' 张'} onClick={()=>setImages(images.filter((_,j)=>j!==i))}>移除</button></div></div>)}</div></div>}
-    </section>
-    <section className="studio-card studio-fields"><h2>发布预选</h2><div className="studio-inputs"><label>发布账号<select className="input" aria-label="发布账号" value={creator} onChange={e=>setCreator(e.target.value)}>
-      <option value="">由运营分配</option>{creators.map(c=><option key={c.id} value={c.id}>{c.nickname || c.username || c.creator_open_id}</option>)}</select></label>
-      <label>商品锚点<input className="input" value={anchor} onChange={e=>setAnchor(clip(e.target.value,30))}/><small>{Array.from(anchor).length} / 30</small></label></div>
-      <label>发布标题 / 文案<textarea className="input" rows={3} value={caption} onChange={e=>setCaption(clip(e.target.value,2200))}/></label>
-      {mode!=='photo' ? <label className="studio-check"><input type="checkbox" checked={precheck} onChange={e=>setPrecheck(e.target.checked)}/> 提交后进行视频预检</label>
-        : <p className="studio-notice">图文将进入运营任务列表，可预览图集并由运营人员手动发布。</p>}
-      {precheck && !creator && mode!=='photo' && <small>运营分配达人账号后即可发起平台预检。</small>}
-      {product && !product.tiktok_product_id && <small>此商品尚未取得平台商品 ID，可先提交创作，待商品上架后进行预检和发布。</small>}
-    </section></fieldset><ErrorBox message={error}/>
-    <div className="studio-submit">{submitted ? <><div role="status">{success}</div><Link className="btn primary" to={'/content-ops?kind='+(mode==='photo'?'photo':'video')+'#tasks'}>查看运营任务</Link>
-      <button className="btn" onClick={()=>{setSubmitted('');setSuccess('');setFile(undefined);setTaskId('');setImages([]);requestId.current=crypto.randomUUID();}}>继续创作</button></> :
-      <><small>提交后由运营人员确认发布。</small><button className="btn primary" disabled={!!busy || !product} onClick={()=>void submit()}>{busy==='submit'?'正在提交…':'提交运营'}</button></>}</div>
-  </div><HistoryPhone posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={()=>void refresh()}/></div>;
+  const locked = !!busy || !!submitted;
+  const generating = !!task && !finishedVideo(task) && task.status !== 'failed';
+
+  function selectFile(input: HTMLInputElement) {
+    const next = input.files?.[0];
+    if (!next) return;
+    if (next.size > 100 * 1024 * 1024) {
+      setMaterialError('视频超过 100 MB');
+      input.value = '';
+      return;
+    }
+    setFile(next);
+    setMaterialError('');setSubmitError('');
+  }
+
+  return <div className="studio-layout">
+    <div className="studio-main">
+      <ProductPicker current={product} shops={shops} onSelect={onSelect}/>
+      <References product={product}/>
+
+      <section className="studio-card studio-editor" aria-labelledby="studio-editor-title">
+        <header className="studio-section-head">
+          <h2 id="studio-editor-title">创作编辑器</h2>
+          {mode === 'ai' && <Link className="studio-settings-link" to="/ai-settings">AI 设置 <span aria-hidden="true">↗</span></Link>}
+        </header>
+        <fieldset className="studio-form" disabled={locked} aria-label="创作方式与素材">
+          <div className="studio-modes" role="group" aria-label="创作方式">
+            {modes.map(([key,label]) => <button key={key} type="button" aria-pressed={mode === key}
+              onClick={() => { setMode(key); setMaterialError(''); setSubmitError(''); }}>
+              <i aria-hidden="true" className={'studio-mode-icon icon-' + key}/>{label}
+            </button>)}
+          </div>
+
+          {mode === 'ai' && <>
+            <div className="studio-compose">
+              <div className="studio-writing">
+                <div className="studio-field-head">
+                  <label htmlFor="studio-prompt">视频脚本</label>
+                  <small className="studio-count">{prompt.length} / 4000</small>
+                </div>
+                <textarea id="studio-prompt" className="input studio-script" maxLength={4000} value={prompt}
+                  onChange={e => setPrompt(e.target.value)} placeholder="描述商品的使用场景、镜头动作和旁白…"/>
+              </div>
+              <div className="studio-parameters" role="group" aria-labelledby="studio-parameters-title">
+                <h3 id="studio-parameters-title">生成参数</h3>
+                <label>画面比例<select className="input" value={ratio} onChange={e => setRatio(e.target.value)}>
+                  {['9:16','16:9','1:1'].map(r => <option key={r}>{r}</option>)}</select></label>
+                <label>分辨率<select className="input" value={resolution} onChange={e => setResolution(e.target.value)}>
+                  {['720p','1080p'].map(r => <option key={r}>{r}</option>)}</select></label>
+                <label>时长<select className="input" value={duration} onChange={e => setDuration(Number(e.target.value))}>
+                  {[4,5,6,8,10,12,15].map(n => <option value={n} key={n}>{n} 秒</option>)}</select></label>
+              </div>
+            </div>
+            <details className="studio-frames">
+              <summary>首尾帧参考图 <small>{first ? '已选择首帧' : '可选'}</small></summary>
+              <div className="studio-inputs">
+                <label>首帧图片 URL<input className="input" type="url" value={first} onChange={e => setFirst(e.target.value)}/></label>
+                <label>尾帧图片 URL<input className="input" type="url" value={last} onChange={e => setLast(e.target.value)}/></label>
+              </div>
+              {!!gallery.length && <button className="btn small" onClick={() => setFirst(gallery[0])}>用商品主图作首帧</button>}
+            </details>
+            <div className="studio-generation-bar">
+              <div className="studio-model"><small>视频模型</small><strong>{model || '未配置'}</strong></div>
+              {taskId && <StatusBadge status={task?.status || 'queued'}/>}
+              <button className="btn teal" disabled={!configured || !product || !prompt.trim() || generating}
+                onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
+            </div>
+            {!configured && <p className="studio-notice">请在 AI 设置中配置网关、API Key 和视频模型。</p>}
+            {task?.error && <ErrorBox message={task.error}/>}
+            {task && finishedVideo(task) && <VideoPlayer task={task}/>}
+          </>}
+
+          {mode === 'upload' && <div className="studio-fields">
+            <label className="studio-upload">
+              <i className="studio-upload-icon" aria-hidden="true">↑</i>
+              <strong>{file ? file.name : '选择或拖入本地视频'}</strong>
+              <small>{file ? (file.size / 1024 / 1024).toFixed(1) + ' MB' : 'MP4、MOV 或 WebM · 最大 100 MB'}</small>
+              <span className="btn">{file ? '更换视频' : '选择文件'}</span>
+              <input type="file" aria-label="选择本地视频" accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
+                onChange={e => selectFile(e.currentTarget)}/>
+            </label>
+            {file && <VideoPlayer file={file}/>}
+          </div>}
+
+          {mode === 'photo' && <div className="studio-fields">
+            <div className="studio-material-input">
+              <div className="studio-field-head"><label htmlFor="studio-images">图片网址</label><small className="studio-count">{images.length} / 35 张</small></div>
+              <textarea id="studio-images" className="input" rows={3} value={imageInput} placeholder="每行一个图片网址" onChange={e => setImageInput(e.target.value)}/>
+              <div className="studio-inline">
+                <button className="btn" onClick={() => addImages(imageInput.split(/\s+/).filter(Boolean))}>添加图片</button>
+                {!!gallery.length && <button className="btn" onClick={() => addImages(gallery)}>导入商品图库</button>}
+              </div>
+            </div>
+            {images.length > 0 && <ol className="studio-photo-grid">{images.map((url,i) => <li key={url}>
+              <SafeImg src={imgSrc(url)} alt={'图文第 ' + (i + 1) + ' 张'}/>
+              <span className="studio-photo-position" aria-hidden="true">{i + 1}</span>
+              <div><button disabled={!i} aria-label={'前移第 ' + (i + 1) + ' 张'} onClick={() => {
+                const copy = [...images];
+                [copy[i-1],copy[i]] = [copy[i],copy[i-1]];
+                setImages(copy);
+              }}>前移</button>
+                <button aria-label={'移除第 ' + (i + 1) + ' 张'} onClick={() => setImages(images.filter((_,j) => j !== i))}>移除</button></div>
+            </li>)}</ol>}
+          </div>}
+          <ErrorBox message={materialError}/>
+        </fieldset>
+      </section>
+
+      <section className="studio-card studio-publish" aria-labelledby="studio-publish-title">
+        <header className="studio-section-head"><h2 id="studio-publish-title">发布预选</h2></header>
+        <fieldset className="studio-form" disabled={locked} aria-label="发布预选">
+          <div className="studio-publish-grid">
+            <div className="studio-publish-copy">
+              <div className="studio-field-head"><label htmlFor="studio-caption">发布标题 / 文案</label>
+                <small className="studio-count">{Array.from(caption).length} / 2200</small></div>
+              <textarea id="studio-caption" className="input" value={caption} onChange={e => setCaption(clip(e.target.value,2200))}
+                placeholder="填写发布时展示的标题和文案"/>
+            </div>
+            <div className="studio-publish-account">
+              <label htmlFor="studio-account">发布账号</label>
+              <select id="studio-account" className="input" value={creator} onChange={e => setCreator(e.target.value)}>
+                <option value="">由运营分配</option>
+                {creators.map(c => <option key={c.id} value={c.id}>{c.nickname || c.username || c.creator_open_id}</option>)}
+              </select>
+              <div className="studio-field-head"><label htmlFor="studio-anchor">商品锚点</label>
+                <small className="studio-count">{Array.from(anchor).length} / 30</small></div>
+              <input id="studio-anchor" className="input" value={anchor} onChange={e => setAnchor(clip(e.target.value,30))}/>
+            </div>
+          </div>
+          {mode !== 'photo' ? <label className="studio-check" htmlFor="studio-precheck">
+            <span><strong>提交后进行视频预检</strong>
+              {precheck && !creator && <small>运营分配达人账号后即可发起平台预检。</small>}</span>
+            <input id="studio-precheck" type="checkbox" aria-label="提交后进行视频预检" checked={precheck} onChange={e => setPrecheck(e.target.checked)}/>
+          </label> : <p className="studio-notice">图文将进入运营任务列表，由运营人员预览并手动发布。</p>}
+          {product && !product.tiktok_product_id && <p className="studio-notice">此商品尚未取得平台商品 ID，可先提交创作，待商品上架后进行预检和发布。</p>}
+        </fieldset>
+        <ErrorBox message={submitError}/>
+        <footer className="studio-submit">
+          {submitted ? <>
+            <div role="status">{success}</div>
+            <button className="btn" onClick={() => {
+              setSubmitted(''); setSuccess(''); setFile(undefined); setTaskId(''); setImages([]); requestId.current=crypto.randomUUID();
+            }}>继续创作</button>
+            <Link className="btn primary" to={'/content-ops?kind=' + (mode === 'photo' ? 'photo' : 'video') + '#tasks'}>查看运营任务</Link>
+          </> : <>
+            <small>提交后由运营人员确认发布。</small>
+            <button className="btn primary" disabled={!!busy || !product} onClick={() => void submit()}>{busy === 'submit' ? '正在提交…' : '提交运营'}</button>
+          </>}
+        </footer>
+      </section>
+    </div>
+    <HistoryPhone posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={() => void refresh()}/>
+  </div>;
 }

@@ -51,7 +51,22 @@ async page => {
   await page.setViewportSize({width:1440,height:950});
   await page.goto(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作'});
-  await page.getByRole('button',{name:/Fixture reference/}).click();
+  const reference=page.getByRole('button',{name:/Fixture reference/});
+  const assertPortrait=async locator=>{
+    const box=await locator.boundingBox();
+    if(!box || Math.abs(box.height - box.width * 16 / 9)>1)throw Error('Reference media must use a 9:16 frame');
+  };
+  await reference.click();
+  const player=page.locator('.studio-reference-view iframe');
+  for(const width of [1440,390,320]){
+    await page.setViewportSize({width,height:950});
+    await assertPortrait(reference);
+    await assertPortrait(player);
+    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Studio overflows the viewport');
+    const toggle=await page.getByRole('checkbox',{name:'提交后进行视频预检'}).boundingBox();
+    if(!toggle || toggle.width<toggle.height*1.5)throw Error('Precheck switch track is clipped');
+  }
+  await page.setViewportSize({width:1440,height:950});
   await page.getByText('TikTok 已无法提供此视频。').waitFor();
   await page.getByRole('button',{name:'重新加载',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-player-actions [role=status]')?.textContent==='');
@@ -59,6 +74,10 @@ async page => {
   await history.getByText('历史图文 13',{exact:true}).click();
   await history.getByRole('button',{name:'返回列表'}).click();
   if(!await history.locator('.studio-phone-body').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History should scroll inside phone');
+  await page.getByRole('button',{name:'图文编辑',exact:true}).click();
+  await page.getByRole('button',{name:'添加图片'}).click();
+  await page.locator('.studio-editor').getByRole('alert').filter({hasText:'有效的图片网址'}).waitFor();
+  await page.getByRole('button',{name:'AI 视频',exact:true}).click();
   await page.getByLabel('视频脚本').fill('Demonstrate the product');
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await history.getByText('Demonstrate the product',{exact:true}).waitFor();
