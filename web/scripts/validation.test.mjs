@@ -1,7 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { csvText, dateRangeError, isHttpUrl, localDate, priceRangeError, skuInputError } from '../src/validation.ts';
-import { rankingItems, rankingKey, rankingTitle } from '../src/ranking.ts';
+import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle } from '../src/ranking.ts';
+
+test('ranking source links use exact video IDs and usernames rather than ambiguous nicknames', () => {
+  assert.equal(rankingSourceUrl({id: '7628626385275325710'}, 'videos'), 'https://www.tiktok.com/player/v1/7628626385275325710?autoplay=0');
+  assert.equal(rankingSourceUrl({user_name: '@creator.name', nick_name: 'Another person'}, 'creators'), 'https://www.tiktok.com/@creator.name');
+  assert.equal(rankingSourceUrl({creator_name: 'creator_name'}, 'lives'), 'https://www.tiktok.com/@creator_name');
+  for (const row of [{nick_name: 'Nickname'}, {user_name: 'https://example.com'}, {user_name: 'name/?redirect=evil'}]) {
+    assert.equal(rankingSourceUrl(row, 'creators'), '');
+  }
+  for (const id of ['local-123', '123/?redirect=evil', 7628626385275325710]) {
+    assert.equal(rankingSourceUrl({id}, 'videos'), '');
+  }
+  assert.equal(rankingSourceUrl({id: '7628626385275325710'}, 'products'), '');
+});
 
 test('ranking parsers accept empty lists and official creator names without treating nested metadata as rows', () => {
   assert.deepEqual(rankingItems({products: []}, 'products'), []);
