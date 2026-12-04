@@ -9,6 +9,7 @@ test('ranking parsers accept empty lists and official creator names without trea
   const row = {nick_name: 'Creator', product_infos: [{product_id: 'product'}]};
   assert.deepEqual(rankingItems({data: {videos: [row]}}, 'videos'), [row]);
   assert.equal(rankingTitle(row), 'Creator');
+  assert.equal(rankingTitle({product_title: 'Existing product title'}), 'Existing product title');
   assert.equal(rankingKey(row, 'videos'), rankingKey({...row, view_count: 99}, 'videos'));
   assert.notEqual(rankingKey(row, 'videos'), rankingKey({...row, nick_name: 'Another creator'}, 'videos'));
 });

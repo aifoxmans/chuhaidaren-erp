@@ -12,7 +12,7 @@ export function rankingItems(value: unknown, kind: string, depth = 3): Record<st
 }
 
 export function rankingTitle(record: Record<string, unknown>): string {
-  for (const key of ['title', 'video_title', 'product_name', 'room_title', 'live_title', 'name', 'creator_name', 'nickname', 'nick_name', 'user_name']) {
+  for (const key of ['title', 'video_title', 'product_name', 'product_title', 'room_title', 'live_title', 'name', 'creator_name', 'nickname', 'nick_name', 'user_name']) {
     if (typeof record[key] === 'string' && record[key]) return record[key] as string;
   }
   return '(无标题)';
