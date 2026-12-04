@@ -146,10 +146,115 @@ pub async fn bestselling(
         query.push(("author_type".into(), q.author_type.clone().unwrap_or_else(|| "ALL".to_string())));
     }
     let path = format!("/analytics/202511/{kind}/bestselling");
-    let v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", &path, &query, None, Some(&log))
+    let mut v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", &path, &query, None, Some(&log))
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
+    if kind == "creators" || kind == "lives" {
+        enrich_creator_avatars(&state, &ctx, &log, &mut v, kind).await;
+    }
     Ok(ok(v))
+}
+
+/// Bestselling creators/lives items carry NO image field at all (verified
+/// live 2026-12-04 from Elon's pasted responses: creators have only
+/// open_id/nick_name/user_name/stats; lives only open_id/creator names).
+/// Second query per Elon's hypothesis: Affiliate Seller marketplace creator
+/// search (POST /affiliate_seller/202608/marketplace_creators/search,
+/// keyword = username; response data.creators[] carries creator_open_id and
+/// avatar {url}) — shapes from TikTok's official OpenAPI spec. Each item is
+/// matched by open_id and gains an `avatar_url`. Best-effort throughout: a
+/// failed lookup leaves the item untouched, and every call lands in
+/// platform_api_logs so a wrong path/scope surfaces there verbatim.
+async fn enrich_creator_avatars(
+    state: &AppState,
+    ctx: &ShopCtx,
+    log: &tiktok::ApiLogCtx,
+    v: &mut Value,
+    kind: &str,
+) {
+    let username_key = if kind == "creators" { "user_name" } else { "creator_name" };
+    let Some(items) = v
+        .get_mut("data")
+        .and_then(|d| d.get_mut(kind))
+        .and_then(|a| a.as_array_mut())
+    else {
+        return;
+    };
+    // Unique usernames to look up (cap the extra calls per request).
+    let mut lookups: Vec<String> = Vec::new();
+    for it in items.iter() {
+        if let Some(u) = it.get(username_key).and_then(|s| s.as_str()) {
+            if !u.is_empty() && !lookups.iter().any(|x| x == u) {
+                lookups.push(u.to_string());
+            }
+        }
+        if lookups.len() >= 20 {
+            break;
+        }
+    }
+    // username -> candidates (creator_open_id, avatar url) from the search
+    let mut candidates: std::collections::HashMap<String, Vec<(String, String)>> =
+        std::collections::HashMap::new();
+    for username in &lookups {
+        let mut query = cipher_q(ctx);
+        query.push(("page_size".into(), "12".into()));
+        let body = serde_json::json!({ "keyword": username });
+        let resp = tiktok::api_call(
+            &state.http,
+            &ctx.app,
+            &ctx.token,
+            "POST",
+            "/affiliate_seller/202608/marketplace_creators/search",
+            &query,
+            Some(body),
+            Some(log),
+        )
+        .await;
+        let mut list: Vec<(String, String)> = Vec::new();
+        if let Ok(r) = resp {
+            if let Some(creators) = r.get("data").and_then(|d| d.get("creators")).and_then(|c| c.as_array()) {
+                for c in creators {
+                    let uname = c.get("username").and_then(|s| s.as_str()).unwrap_or("");
+                    if !uname.eq_ignore_ascii_case(username) {
+                        continue;
+                    }
+                    let oid = c.get("creator_open_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                    if let Some(url) = c
+                        .get("avatar")
+                        .and_then(|a| a.get("url"))
+                        .and_then(|s| s.as_str())
+                    {
+                        if url.starts_with("http") {
+                            list.push((oid, url.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        candidates.insert(username.clone(), list);
+    }
+    for it in items.iter_mut() {
+        let Some(u) = it.get(username_key).and_then(|s| s.as_str()) else {
+            continue;
+        };
+        let Some(list) = candidates.get(u) else { continue };
+        if list.is_empty() {
+            continue;
+        }
+        // Join on open_id when the item carries one; otherwise the single
+        // exact-username candidate is the creator.
+        let open_id = it.get("open_id").and_then(|s| s.as_str()).unwrap_or("");
+        let url = list
+            .iter()
+            .find(|(oid, _)| !open_id.is_empty() && oid == open_id)
+            .or_else(|| list.first())
+            .map(|(_, url)| url.clone());
+        if let Some(url) = url {
+            if let Some(obj) = it.as_object_mut() {
+                obj.insert("avatar_url".into(), Value::String(url));
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
