@@ -185,12 +185,12 @@ export default function Trending() {
 
   useEffect(() => {
     if (kind === 'products' || busy || showFavs) return;
-    let active = true, cursor = 0;
+    let active = true, denied = false, cursor = 0;
     const pending = visible.slice(0, limit).filter(item => !item.image);
     if (!pending.length) { setMediaLoading(false); return; }
     setMediaLoading(true);
     const worker = async () => {
-      while (active && cursor < pending.length) {
+      while (active && !denied && cursor < pending.length) {
         const item = pending[cursor++];
         const raw = item.raw;
         const name = String(raw.user_name || raw.creator_name || raw.nick_name || '');
@@ -198,6 +198,7 @@ export default function Trending() {
         if (!name && !openId) continue;
         try {
           const value = await api.creatorMedia(shopId, openId, name);
+          if (value.status === 'permission_required') denied = true;
           if (active) setMedia(previous => ({ ...previous, [item.key]: value }));
         } catch (e) {
           if (active) setMedia(previous => ({ ...previous, [item.key]: { status: 'error', message: e instanceof Error ? e.message : '头像加载失败' } }));
@@ -209,6 +210,7 @@ export default function Trending() {
   }, [visible, limit, shopId, kind, busy, showFavs]);
 
   const displayImage = (item: TrendItem) => item.image || media[item.key]?.image_url || '';
+  const mediaPermission = Object.values(media).find(value => value.status === 'permission_required');
 
   async function toggleFav(item: TrendItem) {
     if (savingFavorite) return;
@@ -397,11 +399,11 @@ export default function Trending() {
             <div className="empty">{note || '暂无数据'}</div>
           ) : (
             <>
-            {kind !== 'products' && <p className="muted" aria-live="polite">{mediaLoading ? '正在补充达人头像，榜单可继续浏览。' : `已取得 ${Object.values(media).filter(v => v.image_url).length} 张达人头像。`}{kind === 'videos' || kind === 'lives' ? ' 榜单未提供内容封面，头像标注为「达人头像」。' : ''}{Object.values(media).some(v => v.status === 'error') && <span className="opt-warn"> 部分头像查询失败，可打开详情查看原因。</span>}</p>}
+            {kind !== 'products' && (mediaPermission ? <div className="alert warn" role="status">{mediaPermission.message} <a href="/shops">前往店铺授权</a></div> : <p className="muted" aria-live="polite">{mediaLoading ? '正在补充达人头像，榜单可继续浏览。' : `已取得 ${Object.values(media).filter(v => v.image_url).length} 张达人头像。`}{kind === 'videos' || kind === 'lives' ? ' 榜单未提供内容封面，头像标注为「达人头像」。' : ''}{Object.values(media).some(v => v.status === 'error') && <span className="opt-warn"> 部分头像查询失败，可打开详情查看原因。</span>}</p>)}
             <div className="mob-grid">
               {visible.slice(0, limit).map((item, i) => (
                 <div className={`mob-card${!item.image ? ' ranking-avatar-card' : ''}`} key={item.key}>
-                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} alt={item.image ? item.title : `${item.title} 的达人头像`} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{media[item.key]?.message ? '暂无可用头像' : '头像加载中…'}</small></div>}
+                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} alt={item.image ? item.title : `${item.title} 的达人头像`} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{mediaPermission ? '头像权限待开通' : media[item.key]?.message ? '暂无可用头像' : '头像加载中…'}</small></div>}
                   <div className="mob-shade" />
                   <button className="mob-detail" aria-label={`详情：${item.title}`} onClick={() => setDetail(item)} />
                   <span className={`rank-badge mob-rank${i < 3 ? ' top' : ''}`}>TOP {i + 1}</span>
@@ -461,7 +463,7 @@ export default function Trending() {
                   priceText={detail.stats.find((s) => s.label.includes('价'))?.value ?? ''}
                 />
               ) : (
-                <><ContentPhonePreview coverUrl={detail.image} authorName={detail.title} authorAvatar={displayImage(detail)} caption={detail.title} />{!detail.image && <p className="muted">{media[detail.key]?.message || (displayImage(detail) ? '已显示达人头像；平台未提供视频或直播封面。' : '正在查询达人头像…')}</p>}</>
+                <><ContentPhonePreview coverUrl={detail.image} authorName={detail.title} authorAvatar={displayImage(detail)} caption={detail.title} />{!detail.image && <p className="muted">{mediaPermission?.message || media[detail.key]?.message || (displayImage(detail) ? '已显示达人头像；平台未提供视频或直播封面。' : '正在查询达人头像…')}</p>}</>
               )}
               <div style={{ height: 14 }} />
               <div style={{ fontWeight: 600, lineHeight: 1.5 }}>

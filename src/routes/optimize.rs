@@ -313,6 +313,37 @@ fn parse_ai_json(text: &str) -> Option<Value> {
     None
 }
 
+/// Separate existing images from copy: URLs are not writing instructions and
+/// must not consume the model's output budget or disappear during a rewrite.
+fn split_description_images(html: &str) -> (String, Vec<String>) {
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut text = String::new();
+    let mut images = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = lower[cursor..].find("<img") {
+        let start = cursor + offset;
+        let mut end = start + 4;
+        if bytes.get(end).map(|b| !b.is_ascii_whitespace() && *b != b'>' && *b != b'/').unwrap_or(true) {
+            text.push_str(&html[cursor..end]); cursor = end; continue;
+        }
+        let mut quote = 0u8;
+        while end < bytes.len() {
+            let byte = bytes[end];
+            if quote != 0 { if byte == quote { quote = 0; } }
+            else if byte == b'\'' || byte == b'"' { quote = byte; }
+            else if byte == b'>' { break; }
+            end += 1;
+        }
+        if end == bytes.len() { break; }
+        text.push_str(&html[cursor..start]);
+        images.push(html[start..=end].to_string());
+        cursor = end + 1;
+    }
+    text.push_str(&html[cursor..]);
+    (text, images)
+}
+
 /// POST /api/products/:id/optimize/generate — AI draft (title + description),
 /// stored as an optimization record in status 'draft'. Nothing is written
 /// back to TikTok here.
@@ -335,11 +366,13 @@ pub async fn generate(
         Rules: title <= 255 chars, keyword-rich but readable, weave in the provided SEO words and seasonal/scene words naturally; \
         description in HTML paragraphs covering scene, function, benefits, audience and visual highlights; \
         never invent specifications, certifications or medical/efficacy claims. \
+        Output text HTML only, without image tags; the application preserves existing product images separately. \
         Reply with STRICT JSON only: {\"title\": \"...\", \"description\": \"...\", \"used_words\": [\"...\"], \"notes\": \"...\"}";
+    let (description_text, existing_images) = split_description_images(&p.description);
     let mut prompt = format!(
         "Current title:\n{}\n\nCurrent description:\n{}\n\nOfficial SEO words and suggestions (JSON, may be empty):\n{}\n",
         p.title,
-        p.description,
+        description_text,
         serde_json::to_string(&official).unwrap_or_default(),
     );
     if let Some(extra) = body.extra_instructions.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -368,9 +401,10 @@ pub async fn generate(
         }
     };
     let new_title = parsed.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let new_desc = parsed.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if new_title.is_empty() {
-        return Err(ApiError::bad("AI 返回的标题为空，请重试"));
+    let (description_text, _) = split_description_images(parsed.get("description").and_then(Value::as_str).unwrap_or(""));
+    let new_desc = format!("{}{}", description_text, existing_images.join(""));
+    if new_title.trim().is_empty() || new_title.chars().count() > 255 || description_text.trim().is_empty() {
+        return Err(ApiError::bad("AI 返回的标题或描述不完整，请重试（标题须为 1–255 字）"));
     }
     let rid = Uuid::new_v4();
     sqlx::query(
@@ -584,6 +618,17 @@ mod tests {
     #[test]
     fn synced_category_chain_uses_leaf() {
         assert_eq!(super::leaf_category_id(&serde_json::json!({"category_chains":[{"id":"parent"},{"id":"leaf"}]})).as_deref(), Some("leaf"));
+    }
+
+    #[test]
+    fn copy_rewrite_keeps_images_without_sending_urls_to_model() {
+        let html = "<p>尺寸 & 材质</p><IMG alt='a > b' src='https://cdn.example/image?x=1'><p>详情</p><img src=\"b\"/>";
+        let (text, images) = super::split_description_images(html);
+        assert_eq!(text, "<p>尺寸 & 材质</p><p>详情</p>");
+        assert_eq!(images.len(), 2);
+        assert!(images[0].contains("alt='a > b'"));
+        assert_eq!(super::split_description_images("<img-unrelated>text</img-unrelated>").0, "<img-unrelated>text</img-unrelated>");
+        assert_eq!(super::split_description_images("<p>safe</p><img src='unfinished").0, "<p>safe</p><img src='unfinished");
     }
 
     #[test]
