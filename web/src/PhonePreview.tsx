@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import DOMPurify from 'dompurify';
+import { useMemo, useState } from 'react';
 import { SafeImg } from './components';
 import { imgSrc } from './api';
 
@@ -54,6 +55,15 @@ export function ProductPhonePreview({
   onImageIndex?: (i: number) => void;
 }) {
   const [innerIdx, setInnerIdx] = useState(0);
+  const markup = useMemo(() => {
+    if (!descriptionHtml || !/<\/?[a-z][^>]*>/i.test(descriptionHtml)) return null;
+    return { __html: DOMPurify.sanitize(descriptionHtml, {
+      ALLOWED_TAGS: ['p', 'br', 'div', 'span', 'b', 'strong', 'i', 'em', 'u', 's', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'blockquote', 'img', 'hr', 'sub', 'sup'],
+      ALLOWED_ATTR: ['src', 'alt', 'colspan', 'rowspan'],
+      ALLOW_DATA_ATTR: false,
+    }) };
+  }, [descriptionHtml]);
   const idx = imageIndex ?? innerIdx;
   const setIdx = onImageIndex ?? setInnerIdx;
   const imgs = images.length > 0 ? images : [''];
@@ -97,13 +107,6 @@ export function ProductPhonePreview({
             </div>
           )}
           <div className="pp-title">{title}</div>
-          <div className="pp-service">
-            <span>包邮</span>
-            <span className="pp-dot">·</span>
-            <span>退货免费</span>
-            <span className="pp-dot">·</span>
-            <span>快速退款</span>
-          </div>
           {(attrGroups ?? []).map((g) => (
             <div key={g.name} className="pp-attr">
               <div className="pp-attr-name">
@@ -133,13 +136,12 @@ export function ProductPhonePreview({
               <span className="pp-shop-btn">进店</span>
             </div>
           )}
-          {descriptionHtml && (
+          {descriptionHtml !== undefined && (
             <div className="pp-detail">
               <div className="pp-detail-head">商品详情</div>
-              <div
-                className="pp-detail-html"
-                dangerouslySetInnerHTML={{ __html: descriptionHtml }}
-              />
+              {markup
+                ? <div className="pp-detail-html" dangerouslySetInnerHTML={markup} />
+                : <div className="pp-detail-text">{descriptionHtml || '暂无商品描述'}</div>}
             </div>
           )}
         </div>

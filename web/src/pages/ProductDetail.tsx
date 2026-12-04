@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api, attrValsText, formatPrice, formatTime, imgSrc } from '../api';
 import type { ProductDetail as Product, ProductStatus } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
-import { ProductPhonePreview } from '../PhonePreview';
+import { ProductPreview, ProductPreviewLayout } from '../ProductPreviewLayout';
 import { RichDescription } from '../RichDescription';
 import { useDialog, useLatestRequest } from '../hooks';
 
@@ -15,10 +15,10 @@ export default function ProductDetail() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [imageIndex, setImageIndex] = useState(0);
-  const [preview, setPreview] = useState<'image' | 'phone' | null>(null);
+  const [zoomOpen, setZoomOpen] = useState(false);
   const [tab, setTab] = useState<'description' | 'skus' | 'attributes'>('description');
   const beginRequest = useLatestRequest();
-  const dialogRef = useDialog(!!preview, () => setPreview(null));
+  const dialogRef = useDialog(zoomOpen, () => setZoomOpen(false));
   const load = useCallback(async () => {
     const current = beginRequest();
     setLoading(true);
@@ -26,7 +26,7 @@ export default function ProductDetail() {
     catch (e) { if (current()) setError(e instanceof Error ? e.message : '加载失败'); }
     finally { if (current()) setLoading(false); }
   }, [id, beginRequest]);
-  useEffect(() => { setProduct(null); setImageIndex(0); setPreview(null); void load(); }, [load]);
+  useEffect(() => { setProduct(null); setImageIndex(0); setZoomOpen(false); void load(); }, [load]);
   async function changeStatus(to: ProductStatus) {
     setBusy(true); setError(''); setSuccess('');
     try { await api.setProductStatus(id, to); await load(); setSuccess('状态已更新'); }
@@ -58,12 +58,14 @@ export default function ProductDetail() {
     <Link className="workspace-back" to={p.status === 'site_product' ? '/products' : '/products?status=' + p.status}>← 返回商品列表</Link>
     <header className="workspace-heading">
       <div><div className="workspace-eyebrow">商品管理 / 商品详情</div><h1>{p.title}</h1><div className="workspace-meta"><StatusBadge status={p.status} /><span>{p.shop_name || '未关联店铺'}</span>{platformId && <span className="mono">ID {platformId}</span>}</div></div>
-      <div className="workspace-actions"><button className="btn" onClick={() => setPreview('phone')}>手机预览</button><Link className="btn" to={'/products/' + id + '/edit'}>编辑商品</Link><Link className="btn primary" to={'/products/' + id + '/optimize'}>AI 优化</Link></div>
+      <div className="workspace-actions"><Link className="btn" to={'/products/' + id + '/edit'}>编辑商品</Link><Link className="btn primary" to={'/products/' + id + '/optimize'}>AI 优化</Link></div>
     </header>
     <ErrorBox message={error} />{success && <div className="alert success">{success}</div>}
+    <ProductPreviewLayout preview={<ProductPreview key={id} product={p} title={p.title} description={description}
+      imageIndex={imageIndex} onImageIndex={setImageIndex} />}>
     <div className="product-overview">
       <section className="card product-gallery" aria-label="商品图片">
-        <button className="product-hero-image" disabled={!images.length} onClick={() => setPreview('image')} aria-label="放大商品图片"><SafeImg src={imgSrc(images[imageIndex])} alt={p.title} /></button>
+        <button className="product-hero-image" disabled={!images.length} onClick={() => setZoomOpen(true)} aria-label="放大商品图片"><SafeImg src={imgSrc(images[imageIndex])} alt={p.title} /></button>
         <div className="product-thumbnails">{images.map((src, i) => <button key={i} className={i === imageIndex ? 'active' : ''} onClick={() => setImageIndex(i)} aria-label={'查看商品图 ' + (i + 1)} aria-pressed={i === imageIndex}><SafeImg src={imgSrc(src)} alt="" /></button>)}</div>
         <span className="sub-text">{images.length ? (imageIndex + 1) + ' / ' + images.length + ' · 点击主图放大' : '暂无图片，前往编辑商品补充'}</span>
       </section>
@@ -92,6 +94,21 @@ export default function ProductDetail() {
         {tab === 'attributes' && (attributes.length ? <dl className="kv">{attributes.map((a, i) => <div className="attribute-pair" key={i}><dt>{a.name || '属性'}</dt><dd>{a.values?.map(v => v.name).filter(Boolean).join('、') || '—'}</dd></div>)}</dl> : <div className="empty">暂无商品属性，可在编辑商品中补充。</div>)}
       </div>
     </section>
-    {preview && <><div className="modal-mask" onClick={() => setPreview(null)} /><div ref={dialogRef} className={'modal product-preview-modal ' + preview} aria-label={preview === 'image' ? '商品图片预览' : '手机预览'}><div className="workspace-section-heading"><h2>{preview === 'image' ? '商品图片' : '手机预览'}</h2><button className="btn" onClick={() => setPreview(null)} aria-label="关闭预览">关闭</button></div>{preview === 'image' ? <><SafeImg className="product-zoom" src={imgSrc(images[imageIndex])} alt={'商品图 ' + (imageIndex + 1)} /><div className="workspace-actions"><button className="btn" disabled={imageIndex === 0} onClick={() => setImageIndex(i => i - 1)}>上一张</button><span>{imageIndex + 1} / {images.length}</span><button className="btn" disabled={imageIndex === images.length - 1} onClick={() => setImageIndex(i => i + 1)}>下一张</button></div></> : <ProductPhonePreview images={images} title={p.title} priceText={price} shopName={p.shop_name} />}</div></>}
+    </ProductPreviewLayout>
+    {zoomOpen && <>
+      <div className="modal-mask" onClick={() => setZoomOpen(false)} />
+      <div ref={dialogRef} className="modal product-preview-modal" aria-label="商品图片预览">
+        <div className="workspace-section-heading">
+          <h2>商品图片</h2>
+          <button className="btn" onClick={() => setZoomOpen(false)} aria-label="关闭预览">关闭</button>
+        </div>
+        <SafeImg className="product-zoom" src={imgSrc(images[imageIndex])} alt={'商品图 ' + (imageIndex + 1)} />
+        <div className="workspace-actions">
+          <button className="btn" disabled={imageIndex === 0} onClick={() => setImageIndex(i => i - 1)}>上一张</button>
+          <span>{imageIndex + 1} / {images.length}</span>
+          <button className="btn" disabled={imageIndex === images.length - 1} onClick={() => setImageIndex(i => i + 1)}>下一张</button>
+        </div>
+      </div>
+    </>}
   </div>;
 }

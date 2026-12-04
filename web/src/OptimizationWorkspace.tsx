@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, formatDateTime } from './api';
 import type { OptimizeRecord } from './api';
 import { ErrorBox, Loading } from './components';
+import { ProductPreviewLayout, useOptimizationPhonePreview } from './ProductPreviewLayout';
 import { RichDescription } from './RichDescription';
 import { useLatestRequest } from './hooks';
 
@@ -97,7 +98,10 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     } catch (e) { setError(e instanceof Error ? e.message : '回滚失败'); }
     finally { setPending(''); }
   }
-  if (loading && !ctx) return <Loading />;
+  const phone = useOptimizationPhonePreview(id, draft?.title ?? ctx?.product.title, draft?.description ?? ctx?.product.description);
+  if (loading && !ctx) return <div className="optimization-workspace">
+    <ProductPreviewLayout key={id} preview={phone} version="当前商品"><Loading /></ProductPreviewLayout>
+  </div>;
   if (!ctx) return <><ErrorBox message={error || '未找到商品'} /><button className="btn" onClick={() => void load()}>重新加载</button></>;
   const site = ctx.product.scope === 'site';
   const seo = ctx.official.seo_words as { products?: { seo_words?: { text: string }[] }[] } | undefined;
@@ -110,6 +114,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     <h1 className="optimization-product-title">{ctx.product.title}</h1>
     <p className="muted">生成草稿 → 核对与编辑 → {site ? '确认回写 TikTok' : '更新本地商品'}。AI 改写文案时保留已有详情图片，每次回写保留原版本。</p>
     <ErrorBox message={error} />{message && <div className="alert success" role="status">{message}</div>}
+    <ProductPreviewLayout key={id} version={draft ? '优化稿' : '当前商品'} preview={phone}>
     <section className="card optimization-brief">
       <div className="workspace-section-heading"><h2>优化要求</h2><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link></div>
       <label htmlFor={'extra-' + id}>补充要求</label>
@@ -145,5 +150,6 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
       {!records.length && <div className="empty">暂无优化记录</div>}
       {records.map(r => <article key={r.id} className="optimization-record"><div><span className="badge">{statusLabel[r.status] || r.status}</span> <span className="sub-text">{formatDateTime(r.created_at)}</span><p>{r.after?.title || r.before.title}</p><details><summary>查看版本对比</summary><div className="compare-grid"><div><h3>优化前</h3><p>{r.before.title}</p><RichDescription html={r.before.description} title="历史优化前描述" /></div><div><h3>优化后</h3><p>{r.after?.title}</p><RichDescription html={r.after?.description || ''} title="历史优化后描述" /></div></div></details></div><div className="workspace-actions">{['draft', 'confirmed'].includes(r.status) && r.after && <button className="btn" disabled={busy} onClick={() => resume(r)}>继续编辑</button>}{r.status === 'applied' && <button className="btn" disabled={busy} onClick={() => void rollback(r)}>回滚此版本</button>}</div></article>)}
     </section>
+    </ProductPreviewLayout>
   </div>;
 }

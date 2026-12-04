@@ -296,7 +296,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: #009995; width: 15px
 .attribute-pair { display: contents; }
 .rich-description { display: block; width: 100%; height: 430px; border: 1px solid #e7ebee; border-radius: 6px; background: white; }
 .product-preview-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 91; width: min(820px, calc(100vw - 32px)); }
-.product-preview-modal.phone { width: min(380px, calc(100vw - 24px)); }
 .product-zoom { width: 100%; height: min(65vh, 650px); object-fit: contain; display: block; margin-bottom: 16px; }
 .product-preview-modal .workspace-actions { justify-content: center; }
 .optimization-workspace { min-width: 0; }
@@ -796,4 +795,42 @@ button:disabled { cursor: not-allowed; }
   .opp-card { padding: 12px; }
   .opp-card .opp-img { width: 72px; height: 72px; }
   table.table, .sc-drawer-body table { display: block; overflow-x: auto; }
+}
+
+.product-preview-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  grid-template-areas: "work phone";
+  align-items: start;
+  gap: 20px;
+}
+.product-preview-main { grid-area: work; min-width: 0; }
+.product-phone-rail {
+  grid-area: phone;
+  position: sticky;
+  top: 68px;
+  padding: 12px;
+  border: 1px solid #dce4e6;
+  border-radius: 8px;
+  background: #fff;
+}
+.product-phone-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.product-phone-heading h2 { margin: 0; }
+.product-phone-heading .sub-text { margin-left: auto; }
+.product-phone-rail .phone-scroll { height: clamp(180px, calc(100dvh - 270px), 500px); }
+.optimization-drawer .product-phone-rail { top: 0; }
+.phone-rail-toggle { display: none; }
+.phone-preview-navigation { display: flex; justify-content: center; gap: 8px; margin-top: 12px; }
+.product-phone-rail .pp-title { display: block; overflow-wrap: anywhere; }
+.pp-detail-html { overflow-x: auto; }
+.pp-detail-html img { display: block; max-width: 100%; height: auto; }
+.pp-detail-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 960px) {
+  .product-preview-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "phone" "work"; gap: 14px; }
+  .product-phone-rail { position: static; }
+  .product-phone-heading { margin-bottom: 0; }
+  .product-phone-heading .sub-text { margin-left: 0; }
+  .phone-rail-toggle { display: inline-flex; margin-left: auto; }
+  .product-phone-content { display: none; }
+  .product-phone-content.expanded { display: block; padding-top: 12px; }
 }
