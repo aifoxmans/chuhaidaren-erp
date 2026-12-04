@@ -108,7 +108,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
   return <div className="optimization-workspace">
     <div className="workspace-eyebrow">AI 商品优化 · {site ? 'TikTok 站点商品' : '本地商品'}</div>
     <h1 className="optimization-product-title">{ctx.product.title}</h1>
-    <p className="muted">生成草稿 → 核对与编辑 → {site ? '确认回写 TikTok' : '更新本地商品'}。每次回写保留原版本。</p>
+    <p className="muted">生成草稿 → 核对与编辑 → {site ? '确认回写 TikTok' : '更新本地商品'}。AI 改写文案时保留已有详情图片，每次回写保留原版本。</p>
     <ErrorBox message={error} />{message && <div className="alert success" role="status">{message}</div>}
     <section className="card optimization-brief">
       <div className="workspace-section-heading"><h2>优化要求</h2><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link></div>

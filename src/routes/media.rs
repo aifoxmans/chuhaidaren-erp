@@ -48,6 +48,15 @@ fn result(creator: &Value) -> Value {
     }
 }
 
+fn lookup_error(error: &anyhow::Error) -> Value {
+    let message = error.to_string();
+    if message.contains("code=105005 ") {
+        return json!({"status":"permission_required", "required_scope":"seller.creator_marketplace.read",
+            "message":"当前 TikTok 应用未开通达人市场读取权限，请在开发者后台开通后重新授权店铺。"});
+    }
+    json!({"status":"error","message":message.split(" raw=").next().unwrap_or("头像查询失败")})
+}
+
 /// Independent, cached media lookup: slow avatar requests never block the ranking.
 pub async fn creator_media(State(state): State<AppState>, user: AuthUser, Query(q): Query<CreatorMediaQuery>) -> ApiResult<Json<Value>> {
     let open_id = q.open_id.unwrap_or_default();
@@ -80,7 +89,7 @@ pub async fn creator_media(State(state): State<AppState>, user: AuthUser, Query(
                         let creator = v.get("creator").unwrap_or(&v);
                         if avatar(creator).is_some() { return result(creator); }
                     },
-                    Err(e) if name.is_empty() => return json!({"status":"error","message":e.to_string()}),
+                    Err(e) if name.is_empty() || e.to_string().contains("code=105005 ") => return lookup_error(&e),
                     Err(_) => {},
                 }
             }
@@ -97,7 +106,7 @@ pub async fn creator_media(State(state): State<AppState>, user: AuthUser, Query(
                         None => json!({"status":"unavailable","message":"未找到可确认身份的达人头像"}),
                     }
                 },
-                Err(e) => json!({"status":"error","message":e.to_string()}),
+                Err(e) => lookup_error(&e),
             }
         };
         tokio::time::timeout(Duration::from_secs(25), lookup).await
@@ -109,6 +118,14 @@ pub async fn creator_media(State(state): State<AppState>, user: AuthUser, Query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_scope_has_actionable_error_without_raw_response() {
+        let error = anyhow::anyhow!("tiktok api /search code=105005 message=Access denied raw={{}}");
+        let value = lookup_error(&error);
+        assert_eq!(value["status"], "permission_required");
+        assert_eq!(value["required_scope"], "seller.creator_marketplace.read");
+        assert!(!value["message"].as_str().unwrap().contains("raw="));
+    }
     #[test]
     fn media_identity_is_unambiguous() {
         let creators = vec![json!({"username":"alpha","nickname":"Same","creator_open_id":"a"}),
