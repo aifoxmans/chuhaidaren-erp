@@ -11,6 +11,7 @@ test('image variants preserve platform CDN order and signatures without mixing u
   assert.deepEqual(imageVariants({url: 'javascript:alert(1)'}), []);
   assert.deepEqual(imageVariants(undefined), []);
   assert.deepEqual(imageVariants({urls: [{url: primary}]}), [primary]);
+  assert.deepEqual(imageVariants({urls: [primary, backup], thumb_urls: ['https://p19.example/thumb']}, true), ['https://p19.example/thumb', primary, backup]);
 });
 
 test('ranking source links use exact video IDs and usernames rather than ambiguous nicknames', () => {
