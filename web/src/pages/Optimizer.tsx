@@ -1,8 +1,8 @@
+import OptimizationWorkspace from '../OptimizationWorkspace';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, formatDateTime, imgSrc } from '../api';
+import { api, imgSrc } from '../api';
 import type {
-  OptimizeRecord,
   OptimizerProduct,
   OptimizerResult,
   Shop,
@@ -29,339 +29,12 @@ function QualityBar({ quality }: { quality: string }) {
   );
 }
 
-function QualityProgress({ quality }: { quality: string }) {
-  const steps = ['低质', '一般', '优质'];
-  const idx = steps.indexOf(quality);
-  return (
-    <div className="opt-progress">
-      {steps.map((s, i) => (
-        <span key={s} className={`opt-step${i <= idx ? ' on' : ''}${i === idx ? ' cur' : ''}`}>
-          {s}
-        </span>
-      ))}
-    </div>
-  );
+function OptimizeDrawer({ product, onClose, onApplied }: { product: OptimizerProduct; onClose: () => void; onApplied: () => void }) {
+  const [dirty, setDirty] = useState(false);
+  const close = () => { if (!dirty || window.confirm('操作正在进行或编辑尚未保存，确认关闭？')) onClose(); };
+  const ref = useDialog(true, close);
+  return <><div className="sc-drawer-mask" onClick={close} /><div ref={ref} aria-label="商品优化" className="sc-drawer optimization-drawer"><div className="sc-drawer-head"><span>商品优化工作台</span><button className="btn" onClick={close} aria-label="关闭商品优化">关闭</button></div><div className="sc-drawer-body"><OptimizationWorkspace id={product.id} onApplied={onApplied} onDirtyChange={setDirty} /></div></div></>;
 }
-
-interface GenState {
-  recordId: string;
-  title: string;
-  description: string;
-  usedWords: string[];
-  warnings: string[];
-  notes: string;
-}
-
-function OptimizeDrawer({
-  product,
-  onClose,
-  onApplied,
-}: {
-  product: OptimizerProduct;
-  onClose: () => void;
-  onApplied: () => void;
-}) {
-  const [tab, setTab] = useState<'fix' | 'view'>('fix');
-  const [gen, setGen] = useState<GenState | null>(null);
-  const [generating, setGenerating] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [records, setRecords] = useState<OptimizeRecord[] | null>(null);
-  const [error, setError] = useState('');
-  const [done, setDone] = useState('');
-  const drawerRef = useDialog(true, () => { if (!submitting) onClose(); });
-  const p = product;
-  const hasTextIssues = p.issues.includes('商品名称') || p.issues.includes('描述');
-  const images = p.images.length > 0 ? p.images : p.main_image_url ? [p.main_image_url] : [];
-
-  const loadRecords = useCallback(async () => {
-    try {
-      const r = await api.optimizeRecords(p.id);
-      setRecords(r.items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载优化记录失败');
-      setRecords((previous) => previous ?? []);
-    }
-  }, [p.id]);
-
-  useEffect(() => {
-    if (tab === 'view' && records === null) void loadRecords();
-  }, [tab, records, loadRecords]);
-
-  async function generate() {
-    setGenerating(true);
-    setError('');
-    setDone('');
-    try {
-      const r = await api.optimizeGenerate(p.id);
-      setGen({
-        recordId: r.record_id,
-        title: r.after.title,
-        description: r.after.description,
-        usedWords: r.used_words,
-        warnings: r.warnings,
-        notes: r.notes,
-      });
-      setRecords(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '生成失败');
-    } finally {
-      setGenerating(false);
-    }
-  }
-
-  async function submit() {
-    if (!gen) return;
-    if (!gen.title.trim() || gen.title.trim().length > 255) { setError('商品标题须为 1–255 个字符'); return; }
-    if (!window.confirm('确认把优化后的标题/描述回写到 TikTok 商品？')) return;
-    setSubmitting(true);
-    setError('');
-    try {
-      await api.optimizeApply(gen.recordId, gen.title, gen.description);
-      setDone('已提交回写。可在「查看」页签看优化记录。');
-      setGen(null);
-      onApplied();
-      void loadRecords();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '提交失败');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function rollback(r: OptimizeRecord) {
-    if (submitting || generating) return;
-    if (!window.confirm('回滚这条优化记录？将恢复优化前的标题/描述。')) return;
-    setSubmitting(true);
-    setError('');
-    try {
-      await api.optimizeRollback(r.id);
-      setGen(null);
-      setDone('已回滚到优化前版本。');
-      onApplied();
-      await loadRecords();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '回滚失败');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <>
-      <div className="sc-drawer-mask" onClick={onClose} />
-      <div ref={drawerRef} aria-label="商品优化" className="sc-drawer" style={{ width: 560 }}>
-        <div className="sc-drawer-head">
-          <div className="cell-flex" style={{ minWidth: 0 }}>
-            {images[0] ? (
-              <SafeImg className="thumb" src={imgSrc(images[0])} alt="" />
-            ) : (
-              <div className="thumb" />
-            )}
-            <div style={{ minWidth: 0 }}>
-              <div className="truncate-line" style={{ maxWidth: 380 }} title={p.title}>
-                {p.title}
-              </div>
-              <div className="sub-text">
-                ID:{p.tiktok_product_id ?? '--'} · 商品信息质量：{p.quality}
-              </div>
-            </div>
-          </div>
-          <button className="btn" onClick={onClose}>
-            ×
-          </button>
-        </div>
-        <div className="tabs sc-tabs" style={{ padding: '0 18px', marginBottom: 0 }}>
-          <button className={tab === 'fix' ? 'active' : ''} onClick={() => setTab('fix')}>
-            优化 {p.issues.length > 0 ? p.issues.length : ''}
-          </button>
-          <button className={tab === 'view' ? 'active' : ''} onClick={() => setTab('view')}>
-            查看
-          </button>
-        </div>
-        <div className="sc-drawer-body">
-          <ErrorBox message={error} />
-          {done && <div className="alert success">{done}</div>}
-          {tab === 'fix' && (
-            <>
-              <QualityProgress quality={p.quality} />
-              {p.issues.length === 0 && (
-                <div className="empty">暂无待改进部分，该商品发品质量已是优质。</div>
-              )}
-              {p.issues.includes('图片') && (
-                <div className="opt-sec">
-                  <div className="opt-sec-title">
-                    图片 <span className="opt-warn">⚠ 图片少于 3 张或未突出商品主要优点</span>
-                  </div>
-                  <div className="img-strip">
-                    {images.map((u, i) => (
-                      <span className="img-cell" key={i}>
-                        <SafeImg src={imgSrc(u)} alt="" />
-                        {i === 0 && <span className="main-tag">主图</span>}
-                      </span>
-                    ))}
-                    {images.length === 0 && <span className="muted">暂无图片</span>}
-                  </div>
-                  <div className="field-hint">
-                    当前 {p.image_count} 张。补图与图片 AI 优化在完整模式中处理（AI 图片为后续阶段）。
-                  </div>
-                </div>
-              )}
-              {hasTextIssues && (
-                <>
-                  {p.issues.includes('商品名称') && (
-                    <div className="opt-sec">
-                      <div className="opt-sec-title">
-                        商品名称 <span className="opt-warn">⚠ 标题过短，未覆盖搜索关键词</span>
-                      </div>
-                      <div className="opt-cur">{p.title}</div>
-                      {gen && (
-                        <>
-                          <input
-                            className="input"
-                            style={{ width: '100%', marginTop: 8 }}
-                            value={gen.title}
-                            onChange={(e) => setGen({ ...gen, title: e.target.value })}
-                          />
-                          <div className="char-count">{gen.title.length}/255</div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {p.issues.includes('描述') && (
-                    <div className="opt-sec">
-                      <div className="opt-sec-title">
-                        描述 <span className="opt-warn">⚠ 描述过短，缺少卖点与场景信息</span>
-                      </div>
-                      <div className="opt-cur">{p.description || '（无描述）'}</div>
-                      {gen && (
-                        <textarea
-                          className="input"
-                          style={{ width: '100%', marginTop: 8 }}
-                          rows={6}
-                          value={gen.description}
-                          onChange={(e) => setGen({ ...gen, description: e.target.value })}
-                        />
-                      )}
-                    </div>
-                  )}
-                  {!gen ? (
-                    <button className="btn teal" onClick={() => void generate()} disabled={generating}>
-                      {generating ? 'AI 生成中…' : '✦ AI 生成优化（结合官方 SEO 词/建议/诊断）'}
-                    </button>
-                  ) : (
-                    <div className="opt-gen-meta">
-                      {gen.usedWords.length > 0 && (
-                        <div>
-                          <span className="muted">采用关键词：</span>
-                          {gen.usedWords.map((w) => (
-                            <span className="sc-chip" key={w} style={{ marginRight: 6 }}>
-                              {w}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {gen.notes && <div className="muted">{gen.notes}</div>}
-                      {gen.warnings.map((w) => (
-                        <div key={w} className="opt-warn">
-                          ⚠ {w}
-                        </div>
-                      ))}
-                      <button className="link-btn teal" onClick={() => void generate()} disabled={generating}>
-                        {generating ? '重新生成中…' : '重新生成'}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-              <div style={{ marginTop: 14 }}>
-                <Link className="link-btn teal" to={`/products/${p.id}/optimize`}>
-                  打开完整模式（官方输入明细 / 前后对比 / 记录管理）→
-                </Link>
-              </div>
-            </>
-          )}
-          {tab === 'view' && (
-            <>
-              <div className="opt-stats-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: 12 }}>
-                <div>
-                  <div className="opt-stat-num">{p.orders_count}</div>
-                  <div className="muted">订单数（本地同步）</div>
-                </div>
-                <div>
-                  <div className="opt-stat-num">{p.sold_count}</div>
-                  <div className="muted">已售件数（本地同步）</div>
-                </div>
-              </div>
-              <div className="field-hint">
-                官方「查看」的表现图来自平台归因数据，无开放接口；此处为 ERP 的优化记录。
-              </div>
-              {records === null ? (
-                <Loading />
-              ) : records.length === 0 ? (
-                <div className="empty">暂无优化记录</div>
-              ) : (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>日期</th>
-                      <th>状态</th>
-                      <th>优化前</th>
-                      <th>优化后</th>
-                      <th>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {records.map((r) => (
-                      <tr key={r.id}>
-                        <td>{formatDateTime(r.created_at)}</td>
-                        <td>
-                          {r.status === 'applied' ? '已回写' : r.status === 'draft' ? '待确认' : r.status}
-                        </td>
-                        <td>
-                          <div className="truncate-line" style={{ maxWidth: 130 }} title={r.before.title}>
-                            {r.before.title}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="truncate-line" style={{ maxWidth: 130 }} title={r.after?.title ?? ''}>
-                            {r.after?.title ?? '—'}
-                          </div>
-                        </td>
-                        <td>
-                          {r.status === 'applied' && (
-                            <button className="btn small" onClick={() => void rollback(r)}>
-                              回滚
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </>
-          )}
-        </div>
-        <div className="sc-drawer-foot" style={{ justifyContent: 'space-between' }}>
-          <span className="muted">请在提交更改后离开本页面。</span>
-          <span>
-            <button className="btn" onClick={onClose} style={{ marginRight: 8 }}>
-              关闭
-            </button>
-            <button
-              className="btn teal"
-              disabled={!gen || submitting || tab !== 'fix'}
-              onClick={() => void submit()}
-            >
-              {submitting ? '提交中…' : '提交'}
-            </button>
-          </span>
-        </div>
-      </div>
-    </>
-  );
-}
-
 export default function Optimizer() {
   const [shops, setShops] = useState<Shop[]>([]);
   const [shopId, setShopId] = useState('');
@@ -479,7 +152,7 @@ export default function Optimizer() {
   return (
     <div>
       <h1 className="page-title">商品优化工具</h1>
-      <p className="page-desc">更新发品可以解决问题并实现你的目标。</p>
+      <p className="page-desc">检查商品资料，生成优化稿，审阅后回写并保留版本记录。</p>
       <ErrorBox message={error} />
 
       <div className="card opt-stats">
@@ -502,7 +175,7 @@ export default function Optimizer() {
           <div className="opt-stat-note-wrap">
             <div className="muted opt-stat-note">
               官方页的 GMV 增长率 / 搜索曝光 / 转化率提升来自平台归因数据，ERP
-              暂无对应接口；单品的官方诊断、SEO 词与优化建议在优化抽屉与完整模式内实时获取。
+              暂无对应接口；单品官方诊断、SEO 词与优化建议可在优化工作台查看。
             </div>
           </div>
         </div>

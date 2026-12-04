@@ -103,6 +103,7 @@ export interface ProductSku {
 }
 
 export interface ProductDetail extends ProductListItem {
+  tiktok_product_id?: string | null;
   description?: string | null;
   desc_html?: string | null;
   images?: string[];
@@ -681,7 +682,7 @@ export interface OptimizeRecord {
   id: string;
   status: string;
   before: { title: string; description: string };
-  after: { title: string; description: string } | null;
+  after: { title: string; description: string; used_words?: string[]; notes?: string } | null;
   created_at: string;
 }
 
@@ -815,6 +816,8 @@ export const api = {
     ),
   analyticsLiveRoom: (creatorId: string, liveId: string) =>
     request<unknown>(`/api/analytics/live-room?creator_id=${creatorId}&live_id=${encodeURIComponent(liveId)}`),
+  creatorMedia: (shopId: string, openId: string, name: string) =>
+    request<{ image_url?: string; username?: string; status: string; source?: string; message?: string }>(`/api/analytics/creator-media${qs({ shop_id: shopId, open_id: openId || undefined, name: name || undefined })}`),
 
   financeStatements: (shopId: string, days = 30) =>
     request<unknown>(`/api/finance/statements?shop_id=${shopId}&days=${days}`),
@@ -839,6 +842,8 @@ export const api = {
   optimizeRecords: (id: string) => request<{ items: OptimizeRecord[] }>(`/api/products/${id}/optimize/records`),
   optimizeApply: (rid: string, title: string, description: string) =>
     api.post<{ applied: boolean; warnings: string[] }>(`/api/optimize/records/${rid}/apply`, { title, description }),
+  optimizeSaveDraft: (rid: string, title: string, description: string) =>
+    api.post<{ saved: boolean }>(`/api/optimize/records/${rid}/draft`, { title, description }),
   optimizeRollback: (rid: string) => api.post<{ rolled_back: boolean }>(`/api/optimize/records/${rid}/rollback`),
   aiSettings: () =>
     request<{
@@ -1118,6 +1123,8 @@ export function attrValsText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(attrValsText).join(' / ');
   if (typeof value === 'object') {
+    const pair = value as Record<string, unknown>;
+    if (typeof pair.attrName === 'string' && pair.attrVal != null) return `${pair.attrName}: ${String(pair.attrVal)}`;
     return Object.entries(value as Record<string, unknown>)
       .map(([k, v]) => `${k}: ${attrValsText(v)}`)
       .join('，');

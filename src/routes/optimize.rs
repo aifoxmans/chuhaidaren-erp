@@ -27,7 +27,7 @@ struct ProductRow {
 async fn load_product(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<ProductRow> {
     let row: Option<(Uuid, Option<Uuid>, Option<String>, String, String, String, String, Option<Value>)> =
         sqlx::query_as(
-            "SELECT id, shop_id, tiktok_product_id, title, description, status, source, raw_payload
+            "SELECT id, shop_id, tiktok_product_id, title, COALESCE(NULLIF(desc_html, ''), NULLIF(description, ''), raw_payload->>'description', ''), status, source, raw_payload
              FROM products WHERE id = $1 AND tenant_id = $2",
         )
         .bind(id)
@@ -56,7 +56,7 @@ async fn load_product(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
 }
 
 fn is_site(p: &ProductRow) -> bool {
-    p.status == "site_product" || p.source == "tiktok_sync"
+    p.tiktok_product_id.is_some() || p.status == "site_product" || p.source == "tiktok_sync"
 }
 
 fn leaf_category_id(raw: &Value) -> Option<String> {
@@ -67,9 +67,12 @@ fn leaf_category_id(raw: &Value) -> Option<String> {
             }
         }
     }
-    raw.pointer("/category/id")
+    raw.get("category_chains").and_then(Value::as_array)
+        .and_then(|chain| chain.last()).and_then(|c| c.get("id"))
+        .and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+        .or_else(|| raw.pointer("/category/id")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+        .map(|s| s.to_string()))
 }
 
 /// Best-effort official optimization inputs for a site product. Every call
@@ -405,6 +408,25 @@ pub struct ApplyBody {
     pub description: String,
 }
 
+/// Save a reviewed draft without changing the product or calling TikTok.
+pub async fn save_draft(
+    State(state): State<AppState>, user: AuthUser, Path(rid): Path<Uuid>,
+    Json(body): Json<ApplyBody>,
+) -> ApiResult<Json<Value>> {
+    let title = body.title.trim();
+    if title.is_empty() || title.chars().count() > 255 {
+        return Err(ApiError::bad("title must contain 1–255 characters"));
+    }
+    let result = sqlx::query(
+        "UPDATE optimization_records SET after_json = after_json || $3::jsonb, updated_at = now()
+         WHERE id = $1 AND tenant_id = $2 AND status IN ('draft', 'confirmed')",
+    ).bind(rid).bind(user.tenant_id)
+        .bind(json!({"title": title, "description": body.description}))
+        .execute(&state.pool).await?;
+    if result.rows_affected() == 0 { return Err(ApiError::bad("草稿不存在或已经回写，请刷新记录")); }
+    Ok(ok(json!({"saved": true})))
+}
+
 async fn partial_edit(
     state: &AppState,
     user: &AuthUser,
@@ -438,7 +460,7 @@ async fn partial_edit(
 
 async fn apply_local(state: &AppState, tenant_id: Uuid, p: &ProductRow, title: &str, description: &str) -> ApiResult<()> {
     sqlx::query(
-        "UPDATE products SET title = $3, description = $4,
+        "UPDATE products SET title = $3, description = $4, desc_html = $4,
            raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
                               THEN jsonb_set(jsonb_set(raw_payload, '{title}', to_jsonb($3::text)), '{description}', to_jsonb($4::text))
                               ELSE raw_payload END,
@@ -474,11 +496,11 @@ pub async fn apply(
         return Err(ApiError::bad(format!("record is {status_val}, cannot apply")));
     }
     let title = body.title.trim().to_string();
-    if title.is_empty() {
-        return Err(ApiError::bad("title is empty"));
+    if title.is_empty() || title.chars().count() > 255 {
+        return Err(ApiError::bad("title must contain 1–255 characters"));
     }
     let p = load_product(&state, user.tenant_id, product_id).await?;
-    if scope == "site" {
+    if scope == "site" || is_site(&p) {
         partial_edit(&state, &user, &p, &title, &body.description).await?;
     }
     apply_local(&state, user.tenant_id, &p, &title, &body.description).await?;
@@ -514,7 +536,7 @@ pub async fn rollback(
     let title = before.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let description = before.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let p = load_product(&state, user.tenant_id, product_id).await?;
-    if scope == "site" {
+    if scope == "site" || is_site(&p) {
         partial_edit(&state, &user, &p, &title, &description).await?;
     }
     apply_local(&state, user.tenant_id, &p, &title, &description).await?;
@@ -550,6 +572,11 @@ pub async fn records(
 #[cfg(test)]
 mod tests {
     use super::parse_ai_json;
+
+    #[test]
+    fn synced_category_chain_uses_leaf() {
+        assert_eq!(super::leaf_category_id(&serde_json::json!({"category_chains":[{"id":"parent"},{"id":"leaf"}]})).as_deref(), Some("leaf"));
+    }
 
     #[test]
     fn parses_plain_json() {

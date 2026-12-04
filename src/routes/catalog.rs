@@ -52,6 +52,10 @@ struct ProductRow {
     variants: Value,
     shop_name: String,
     raw_payload: Option<Value>,
+    tiktok_product_id: Option<String>,
+    ext_code: Option<String>,
+    from_plat: Option<String>,
+    updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<Value> {
@@ -63,7 +67,7 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
                 package_height::float8 AS package_height, package_weight::float8 AS package_weight,
                 variants,
                 COALESCE((SELECT shop_name FROM shops WHERE id = products.shop_id),'') AS shop_name,
-                raw_payload
+                raw_payload, tiktok_product_id, ext_code, from_plat, updated_at
          FROM products WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
@@ -77,9 +81,13 @@ async fn product_json(state: &AppState, tenant_id: Uuid, id: Uuid) -> ApiResult<
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
+    let description = if !r.desc_html.is_empty() { r.desc_html.clone() }
+        else if !r.description.is_empty() { r.description.clone() }
+        else { r.raw_payload.as_ref().and_then(|v| v.get("description")).and_then(Value::as_str).unwrap_or("").to_string() };
     Ok(json!({
         "id": r.id, "shop_id": r.shop_id, "source": r.source, "status": r.status, "title": r.title,
-        "description": r.description, "desc_html": r.desc_html, "currency": r.currency, "price_min": r.price_min, "price_max": r.price_max,
+        "description": description, "desc_html": description, "currency": r.currency, "price_min": r.price_min, "price_max": r.price_max,
+        "tiktok_product_id": r.tiktok_product_id, "ext_code": r.ext_code, "from_plat": r.from_plat, "updated_at": r.updated_at,
         "stock_total": r.stock_total, "main_image_url": r.main_image_url, "images": r.images, "video_url": r.video_url,
         "category_id": r.category_id, "category_code": r.category_code, "category_name": r.category_name,
         "brand": r.brand,
@@ -184,10 +192,10 @@ pub async fn list_products(
                    AND ($12::text IS NULL OR
                         CASE WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
                                  + (char_length(p.title) < 40)::int
-                                 + (char_length(COALESCE(p.description, '')) < 100)::int) = 0 THEN '优质'
+                                 + (char_length(btrim(regexp_replace(COALESCE(NULLIF(p.desc_html, ''), NULLIF(p.description, ''), p.raw_payload->>'description', ''), '<[^>]*>', ' ', 'g'))) < 100)::int) = 0 THEN '优质'
                              WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
                                  + (char_length(p.title) < 40)::int
-                                 + (char_length(COALESCE(p.description, '')) < 100)::int) = 1 THEN '一般'
+                                 + (char_length(btrim(regexp_replace(COALESCE(NULLIF(p.desc_html, ''), NULLIF(p.description, ''), p.raw_payload->>'description', ''), '<[^>]*>', ' ', 'g'))) < 100)::int) = 1 THEN '一般'
                              ELSE '低质' END = $12)
                  ORDER BY
                    CASE WHEN $11 = 'updated_asc' THEN p.updated_at END ASC,
@@ -247,10 +255,10 @@ pub async fn list_products(
                AND ($9::text IS NULL OR
                     CASE WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
                              + (char_length(p.title) < 40)::int
-                             + (char_length(COALESCE(p.description, '')) < 100)::int) = 0 THEN '优质'
+                             + (char_length(btrim(regexp_replace(COALESCE(NULLIF(p.desc_html, ''), NULLIF(p.description, ''), p.raw_payload->>'description', ''), '<[^>]*>', ' ', 'g'))) < 100)::int) = 0 THEN '优质'
                          WHEN ((CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END < 3)::int
                              + (char_length(p.title) < 40)::int
-                             + (char_length(COALESCE(p.description, '')) < 100)::int) = 1 THEN '一般'
+                             + (char_length(btrim(regexp_replace(COALESCE(NULLIF(p.desc_html, ''), NULLIF(p.description, ''), p.raw_payload->>'description', ''), '<[^>]*>', ' ', 'g'))) < 100)::int) = 1 THEN '一般'
                          ELSE '低质' END = $9)",
         )
         .bind(user.tenant_id)
@@ -663,7 +671,7 @@ pub async fn edit_product(
             .bind(user.tenant_id)
             .bind(&new_title)
             .bind(&new_desc)
-            .bind(req.description_html.is_some())
+            .bind(req.description_html.is_some() || req.description.is_some())
             .execute(&state.pool)
             .await?;
         }
