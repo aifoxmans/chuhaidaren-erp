@@ -29,6 +29,7 @@ export interface PhoneAttrGroup {
 
 export function ProductPhonePreview({
   images,
+  imageVariants,
   title,
   priceText,
   originalPriceText,
@@ -42,6 +43,7 @@ export function ProductPhonePreview({
   onImageIndex,
 }: {
   images: string[];
+  imageVariants?: Map<string, string[]>;
   title: string;
   priceText: string;
   originalPriceText?: string;
@@ -67,11 +69,12 @@ export function ProductPhonePreview({
   const idx = imageIndex ?? innerIdx;
   const setIdx = onImageIndex ?? setInnerIdx;
   const imgs = images.length > 0 ? images : [''];
+  const currentImage = imgs[Math.min(idx, imgs.length - 1)];
   return (
     <PhoneFrame>
       <div className="phone-scroll">
         <div className="pp-imgwrap">
-          <SafeImg src={imgSrc(imgs[Math.min(idx, imgs.length - 1)])} alt="" />
+          <SafeImg src={imgSrc(currentImage)} fallbackSrcs={imageVariants?.get(currentImage)?.map(imgSrc)} alt="" />
           <div className="pp-topbar">
             <span className="pp-circle">‹</span>
             <span className="pp-topbar-right">

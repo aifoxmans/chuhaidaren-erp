@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { productImageVariants } from '../imageSources';
 import { api, currencySymbol, imgSrc } from '../api';
 import type { ProductDetail, ProductSku } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
@@ -279,6 +280,7 @@ export default function ProductEdit() {
     return product.main_image_url ? [product.main_image_url] : [];
   }, [product]);
 
+  const variants = useMemo(() => productImageVariants(product?.raw_payload), [product?.raw_payload]);
   const { attrGroups, pvSku, pvSel, setPvSel } = usePreviewSkus(product);
 
   if (loading) return <Loading />;
@@ -456,7 +458,7 @@ export default function ProductEdit() {
               {images.length === 0 && <span className="muted">暂无图片</span>}
               {images.map((src, i) => (
                 <div className="img-cell" key={i}>
-                  <SafeImg src={imgSrc(src)} alt="" />
+                  <SafeImg src={imgSrc(src)} fallbackSrcs={variants.get(src)?.map(imgSrc)} alt="" />
                   {i === 0 && <div className="main-tag">主图</div>}
                 </div>
               ))}
@@ -717,6 +719,7 @@ export default function ProductEdit() {
           </div>
           <ProductPhonePreview
             images={images}
+            imageVariants={variants}
             title={title}
             priceText={pvPrice !== null && pvPrice !== undefined ? `${sym}${pvPrice.toFixed(2)}` : ''}
             shopName={product.shop_name}

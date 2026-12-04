@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { csvText, dateRangeError, isHttpUrl, localDate, priceRangeError, skuInputError } from '../src/validation.ts';
 import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle } from '../src/ranking.ts';
-import { imageVariants } from '../src/imageSources.ts';
+import { imageVariants, productImageVariants } from '../src/imageSources.ts';
 
 test('image variants preserve platform CDN order and signatures without mixing unrelated data', () => {
   const primary = 'https://p16.example/image?signature=abc%2Bdef&expires=123';
@@ -12,6 +12,17 @@ test('image variants preserve platform CDN order and signatures without mixing u
   assert.deepEqual(imageVariants(undefined), []);
   assert.deepEqual(imageVariants({urls: [{url: primary}]}), [primary]);
   assert.deepEqual(imageVariants({urls: [primary, backup], thumb_urls: ['https://p19.example/thumb']}, true), ['https://p19.example/thumb', primary, backup]);
+});
+
+test('product image fallbacks stay with the selected photo after a gallery reorder', () => {
+  const a = 'https://cdn.example/a', b = 'https://cdn.example/b';
+  const variants = productImageVariants({main_images: [
+    {urls: [a, a + '?backup']}, {urls: [b], thumb_urls: [b + '?thumb']},
+  ]});
+  assert.deepEqual(variants.get(b), [b, b + '?thumb']);
+  assert.deepEqual(variants.get(a + '?backup'), [a, a + '?backup']);
+  assert.equal(variants.has('https://cdn.example/new-photo'), false);
+  assert.equal(productImageVariants(null).size, 0);
 });
 
 test('ranking source links use exact video IDs and usernames rather than ambiguous nicknames', () => {

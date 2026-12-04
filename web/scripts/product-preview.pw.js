@@ -2,13 +2,20 @@
 // playwright-cli run-code --filename=scripts/product-preview.pw.js
 async page => {
   const origin = 'http://127.0.0.1:5173';
+  const cdn = 'https://product-preview.example';
+  const primary = cdn + '/main', backup = cdn + '/alternate';
   const product = {
     id: 'preview-fixture', title: 'Catalog title', description: '<p>Catalog copy</p>',
-    status: 'draft', scope: 'draft', images: [], skus: [], price_min: 12, currency: 'USD',
+    status: 'draft', scope: 'draft', images: [primary], skus: [], price_min: 12, currency: 'USD',
+    raw_payload: { main_images: [{ urls: [primary, backup] }] },
   };
   const copy = { title: 'Generated title', description: '<p>Generated copy</p>' };
   let releaseContext;
   const contextReady = new Promise(resolve => { releaseContext = resolve; });
+  await page.route(primary, route => route.abort());
+  await page.route(backup, route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="23" height="23"/>',
+  }));
   await page.addInitScript(origin => {
     if (location.origin === origin) localStorage.setItem('kxx_token', 'fixture');
   }, origin);
@@ -28,6 +35,10 @@ async page => {
   await page.goto(origin + '/products/' + product.id + '/optimize');
   const rail = page.getByRole('complementary', { name: '手机预览' });
   await rail.getByText(product.title, { exact: true }).waitFor();
+  await page.waitForFunction(url => {
+    const image = document.querySelector('.product-phone-rail .pp-imgwrap img');
+    return image?.currentSrc === url && image.naturalWidth === 23;
+  }, backup);
   await page.setViewportSize({ width: 390, height: 844 });
   await rail.getByRole('button', { name: '展开预览' }).click();
   releaseContext();

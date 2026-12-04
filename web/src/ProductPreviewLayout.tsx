@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { productImageVariants } from './imageSources';
 import { api, formatPrice } from './api';
 import type { ProductDetail } from './api';
 import { ProductPhonePreview } from './PhonePreview';
@@ -15,12 +16,13 @@ interface PreviewProps {
 
 export function ProductPreview({ product, title, description, imageIndex, onImageIndex }: PreviewProps) {
   const images = product.images?.length ? product.images : product.main_image_url ? [product.main_image_url] : [];
+  const variants = useMemo(() => productImageVariants(product.raw_payload), [product.raw_payload]);
   const { attrGroups, pvSku, pvSel, setPvSel } = usePreviewSkus(product);
   const price = pvSku?.price_sale;
   const priceText = price == null
     ? formatPrice(product.currency, product.price_min, product.price_max)
     : formatPrice(product.currency, price);
-  return <ProductPhonePreview images={images} title={title} priceText={priceText} shopName={product.shop_name}
+  return <ProductPhonePreview images={images} imageVariants={variants} title={title} priceText={priceText} shopName={product.shop_name}
     descriptionHtml={description} imageIndex={imageIndex} onImageIndex={onImageIndex}
     attrGroups={attrGroups} selected={pvSel} onSelect={(name, value) => setPvSel(prev => ({ ...prev, [name]: value }))} />;
 }

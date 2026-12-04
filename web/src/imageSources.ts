@@ -11,3 +11,20 @@ export function imageVariants(value: unknown, preferThumbnails = false): string[
   };
   return [...new Set(collect(value, 5))];
 }
+
+/** Match by the stored image URL so reordered galleries still use the correct photo. */
+export function productImageVariants(raw?: Record<string, unknown> | null): Map<string, string[]> {
+  const variants = new Map<string, string[]>();
+  if (!raw) return variants;
+  const photos = [
+    ...(Array.isArray(raw.main_images) ? raw.main_images : []),
+    ...(Array.isArray(raw.images) ? raw.images : []),
+    raw.main_image, raw.product_image, raw.image,
+  ];
+  for (const photo of photos) {
+    const sources = imageVariants(photo);
+    if (sources.length < 2) continue;
+    for (const url of sources) variants.set(url, sources);
+  }
+  return variants;
+}
