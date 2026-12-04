@@ -266,15 +266,24 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
 
 /// Locate the profile object inside the ( variably shaped ) response data.
 fn find_profile(v: &Value) -> Value {
-    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    // get_creator_profile goes through api_call, which already returns the
+    // envelope's `data` level — descending into v["data"] again yields Null
+    // and every pick comes back empty (this is why authorized creators had
+    // no name/avatar: extraction never matched, at grant time or on
+    // refresh). Accept either level, then the known nesting keys.
+    let root = if v.get("data").is_some_and(|d| d.is_object()) && v.get("code").is_some() {
+        v.get("data").cloned().unwrap_or(Value::Null)
+    } else {
+        v.clone()
+    };
     for key in ["creator_profile", "profile", "creator"] {
-        if let Some(p) = data.get(key) {
+        if let Some(p) = root.get(key) {
             if p.is_object() {
                 return p.clone();
             }
         }
     }
-    data
+    root
 }
 
 fn pick(v: &Value, keys: &[&str]) -> String {
@@ -372,6 +381,19 @@ pub async fn refresh_creator_profile(
     let username = pick(&p, &["username", "user_name", "creator_username"]);
     let avatar = pick_image(&p, &["avatar_url", "avatar", "avatar_uri", "profile_image_url"]);
     let region = pick(&p, &["selection_region", "region", "sales_region"]);
+    if username.is_empty() && avatar.is_empty() {
+        // Surface the real shape instead of a silent no-op: if the platform
+        // profile fields ever move again, the excerpt shows where they went.
+        let raw = serde_json::to_string(&profile).unwrap_or_default();
+        let mut end = raw.len().min(400);
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        return Err(ApiError::bad(format!(
+            "profile response carried no username/avatar; raw excerpt: {}",
+            &raw[..end]
+        )));
+    }
     sqlx::query(
         "UPDATE creators SET
            username = CASE WHEN $2 <> '' THEN $2 ELSE username END,
