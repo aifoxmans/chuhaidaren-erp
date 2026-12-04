@@ -1,0 +1,537 @@
+use super::content::{load_creator_ctx, log_ctx};
+use crate::{
+    ai,
+    auth::AuthUser,
+    error::{ok, ApiError, ApiResult},
+    tiktok, AppState,
+};
+use axum::{
+    extract::{Multipart, Path, State},
+    http::header,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+const MAX_VIDEO: usize = 100 * 1024 * 1024;
+
+fn video_type(bytes: &[u8]) -> ApiResult<&'static str> {
+    if bytes.get(4..8) == Some(b"ftyp") {
+        return Ok(if bytes.get(8..12) == Some(b"qt  ") {
+            "video/quicktime"
+        } else {
+            "video/mp4"
+        });
+    }
+    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Ok("video/webm");
+    }
+    Err(ApiError::bad("请选择 MP4、MOV 或 WebM 视频"))
+}
+
+fn web_url(text: &str) -> bool {
+    reqwest::Url::parse(text)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Generation {
+    request_id: Uuid,
+    product_id: Uuid,
+    prompt: String,
+    ratio: String,
+    resolution: String,
+    duration: u8,
+    first_frame: Option<String>,
+    last_frame: Option<String>,
+}
+
+pub async fn generate(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(input): Json<Generation>,
+) -> ApiResult<Json<Value>> {
+    if input.prompt.trim().is_empty()
+        || input.prompt.chars().count() > 4000
+        || !matches!(input.ratio.as_str(), "9:16" | "16:9" | "1:1")
+        || !matches!(input.resolution.as_str(), "720p" | "1080p")
+        || !(4..=15).contains(&input.duration)
+        || input
+            .first_frame
+            .iter()
+            .chain(input.last_frame.iter())
+            .any(|s| !web_url(s))
+        || input.last_frame.is_some() && input.first_frame.is_none()
+    {
+        return Err(ApiError::bad("请检查提示词、视频参数和首尾帧地址"));
+    }
+    let settings = ai::load_settings(&state, user.tenant_id).await?;
+    if settings.video_model.trim().is_empty() {
+        return Err(ApiError::bad("请先在 AI 设置填写视频模型"));
+    }
+    let product = product_context(&state, user.tenant_id, input.product_id).await?;
+    let id = input.request_id;
+    let inserted = sqlx::query(
+        "INSERT INTO ai_tasks (id,tenant_id,kind,model,input_ref,status,studio_input)
+        VALUES ($1,$2,'video',$3,$4,'queued',$5) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(user.tenant_id)
+    .bind(&settings.video_model)
+    .bind(input.product_id.to_string())
+    .bind(json!(&input))
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        let existing: Option<Value> = sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
+            .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
+        if existing.as_ref() != Some(&json!(&input)) {
+            return Err(ApiError::bad("生成请求已变更，请重新生成"));
+        }
+        return Ok(ok(json!({"id":id})));
+    }
+    let mut payload = json!({"model":settings.video_model,"prompt":format!("{}\n{}", product.title, input.prompt.trim()),
+        "mode":if input.first_frame.is_some() {"i2v"} else {"t2v"}, "seconds":input.duration.to_string(),
+        "duration":input.duration,"size":input.resolution,"resolution":input.resolution,"aspect_ratio":input.ratio,
+        "parameters":{"duration":input.duration,"resolution":input.resolution,"ratio":input.ratio,"aspect_ratio":input.ratio}});
+    if let Some(first) = &input.first_frame {
+        for key in ["image", "image_url", "first_frame_url"] {
+            payload[key] = json!(first);
+        }
+    }
+    if let Some(last) = &input.last_frame {
+        for key in ["end_frame_url", "last_frame_url"] {
+            payload[key] = json!(last);
+        }
+    }
+    match ai::submit_task(&state, &settings, "video", payload).await {
+        Ok(remote) => {
+            sqlx::query("UPDATE ai_tasks SET gateway_task_id=$2, updated_at=now() WHERE id=$1")
+                .bind(id)
+                .bind(remote)
+                .execute(&state.pool)
+                .await?;
+        }
+        Err(e) => {
+            sqlx::query(
+                "UPDATE ai_tasks SET status='failed',error=$2,updated_at=now() WHERE id=$1",
+            )
+            .bind(id)
+            .bind(&e.msg)
+            .execute(&state.pool)
+            .await?;
+            return Err(e);
+        }
+    }
+    Ok(ok(json!({"id":id})))
+}
+
+#[derive(FromRow)]
+struct Product {
+    title: String,
+    shop_id: Option<Uuid>,
+    shop_name: Option<String>,
+    external: Option<String>,
+    cover: Option<String>,
+}
+async fn product_context(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Product> {
+    sqlx::query_as("SELECT p.title,p.shop_id,s.shop_name,p.tiktok_product_id AS external,p.main_image_url AS cover
+        FROM products p LEFT JOIN shops s ON s.id=p.shop_id AND s.tenant_id=p.tenant_id WHERE p.id=$1 AND p.tenant_id=$2")
+        .bind(id).bind(tenant).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("找不到该商品"))
+}
+
+fn media_response(mime: &str, bytes: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+pub async fn generation_media(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let remote: String = sqlx::query_scalar("SELECT gateway_task_id FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status IN ('succeeded','completed') AND gateway_task_id IS NOT NULL")
+        .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("视频尚未生成"))?;
+    let settings = ai::load_settings(&state, user.tenant_id).await?;
+    let mut url =
+        reqwest::Url::parse(&settings.base_url).map_err(|_| ApiError::bad("AI 网关地址无效"))?;
+    url.path_segments_mut()
+        .map_err(|_| ApiError::bad("AI 网关地址无效"))?
+        .pop_if_empty()
+        .extend(["v1", "videos", &remote, "content"]);
+    let mut r = state
+        .http
+        .get(url)
+        .bearer_auth(settings.api_key)
+        .send()
+        .await
+        .map_err(|_| ApiError::bad("无法读取网关视频"))?;
+    if !r.status().is_success() {
+        return Err(ApiError::bad(format!(
+            "网关暂未提供视频文件（HTTP {}）",
+            r.status()
+        )));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = r
+        .chunk()
+        .await
+        .map_err(|_| ApiError::bad("网关视频下载中断"))?
+    {
+        if bytes.len() + chunk.len() > MAX_VIDEO {
+            return Err(ApiError::bad("视频超过 100 MB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(media_response(video_type(&bytes)?, bytes))
+}
+
+#[derive(Deserialize)]
+struct Submission {
+    request_id: Uuid,
+    product_id: Uuid,
+    creator_id: Option<Uuid>,
+    mode: String,
+    title: String,
+    anchor: String,
+    precheck: bool,
+    #[serde(default)]
+    images: Vec<String>,
+    ai_task_id: Option<Uuid>,
+}
+
+pub async fn enqueue(
+    State(state): State<AppState>,
+    user: AuthUser,
+    mut mp: Multipart,
+) -> ApiResult<Json<Value>> {
+    let mut metadata = None;
+    let mut bytes = Vec::new();
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|_| ApiError::bad("无法读取素材，视频上限为 100 MB"))?
+    {
+        match field.name() {
+            Some("metadata") => {
+                metadata = Some(
+                    serde_json::from_str::<Submission>(
+                        &field
+                            .text()
+                            .await
+                            .map_err(|_| ApiError::bad("发布资料无效"))?,
+                    )
+                    .map_err(|_| ApiError::bad("发布资料无效"))?,
+                )
+            }
+            Some("file") => {
+                bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|_| ApiError::bad("视频读取失败"))?
+                    .to_vec();
+                if bytes.len() > MAX_VIDEO {
+                    return Err(ApiError::bad("视频超过 100 MB"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let m = metadata.ok_or_else(|| ApiError::bad("缺少发布资料"))?;
+    let kind = match m.mode.as_str() {
+        "photo"
+            if bytes.is_empty()
+                && (1..=35).contains(&m.images.len())
+                && m.images.iter().all(|u| web_url(u)) =>
+        {
+            "photo"
+        }
+        "upload" | "ai" if !bytes.is_empty() => "video",
+        _ => return Err(ApiError::bad("请提供一个视频或 1–35 张图片")),
+    };
+    if m.title.trim().is_empty()
+        || m.title.chars().count() > 2200
+        || m.anchor.trim().is_empty()
+        || m.anchor.chars().count() > 30
+    {
+        return Err(ApiError::bad("请填写发布文案及 1–30 字的锚点标题"));
+    }
+    let tenant = user.tenant_id;
+    let product = product_context(&state, tenant, m.product_id).await?;
+    if m.mode == "ai" {
+        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_tasks WHERE tenant_id=$1 AND id=$2 AND input_ref=$3 AND kind='video' AND status IN ('completed','succeeded'))")
+            .bind(tenant).bind(m.ai_task_id).bind(m.product_id.to_string()).fetch_one(&state.pool).await?;
+        if !owned {
+            return Err(ApiError::bad("该商品的 AI 视频尚未完成"));
+        }
+    }
+    if let Some(cid) = m.creator_id {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM creators WHERE id=$1 AND tenant_id=$2)",
+        )
+        .bind(cid)
+        .bind(tenant)
+        .fetch_one(&state.pool)
+        .await?;
+        if !owned {
+            return Err(ApiError::bad("达人账号无效"));
+        }
+    }
+    let external = product.external.unwrap_or_default();
+    let precheck = kind == "video" && m.precheck;
+    let payload = json!({"studio":true,"mode":m.mode,"catalog_id":m.product_id,"shop_id":product.shop_id,"shop_name":product.shop_name,
+        "product_title":product.title,"image_urls":m.images,"ai_task_id":m.ai_task_id,"precheck":precheck});
+    let mut tx = state.pool.begin().await?;
+    let inserted = sqlx::query("INSERT INTO content_posts (id,tenant_id,creator_id,kind,caption,product_id_external,anchor_title,status,payload,cover_url,precheck_status)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_publish',$8,$9,$10) ON CONFLICT(id) DO NOTHING")
+        .bind(m.request_id).bind(tenant).bind(m.creator_id).bind(kind).bind(m.title.trim()).bind(external).bind(m.anchor.trim()).bind(payload)
+        .bind(product.cover).bind(precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
+    if inserted == 1 && kind == "video" {
+        sqlx::query("INSERT INTO content_video_media (post_id,mime,media) VALUES ($1,$2,$3)")
+            .bind(m.request_id)
+            .bind(video_type(&bytes)?)
+            .bind(bytes)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM content_posts WHERE id=$1 AND tenant_id=$2")
+            .bind(m.request_id)
+            .bind(tenant)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::bad("无效的提交编号"))?;
+    tx.commit().await?;
+    if inserted == 1 && precheck && m.creator_id.is_some() {
+        if let Err(e) = process(&state, tenant, m.request_id, "precheck", None).await {
+            return Ok(ok(
+                json!({"id":m.request_id,"status":status,"warning":e.msg}),
+            ));
+        }
+    }
+    Ok(ok(json!({"id":m.request_id,"status":status})))
+}
+
+pub async fn media(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let (mime,bytes): (String,Vec<u8>) = sqlx::query_as("SELECT m.mime,m.media FROM content_video_media m JOIN content_posts p ON p.id=m.post_id WHERE p.id=$1 AND p.tenant_id=$2")
+        .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("该记录无本地视频"))?;
+    Ok(media_response(&mime, bytes))
+}
+
+#[derive(Deserialize)]
+pub struct Operation {
+    action: String,
+    creator_id: Option<Uuid>,
+}
+
+pub async fn action(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(op): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    process(&state, user.tenant_id, id, &op.action, op.creator_id).await?;
+    Ok(ok(json!({"id":id})))
+}
+
+#[derive(FromRow)]
+struct QueuedVideo {
+    creator_id: Option<Uuid>,
+    caption: String,
+    product_id_external: String,
+    anchor_title: String,
+    file_id: String,
+    precheck_status: Option<String>,
+    precheck_task_id: Option<String>,
+    payload: Value,
+}
+
+pub(crate) async fn process(
+    state: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+    op: &str,
+    assign: Option<Uuid>,
+) -> ApiResult<()> {
+    if !matches!(op, "publish" | "precheck") {
+        return Err(ApiError::bad("未知操作"));
+    }
+    let mut tx = state.pool.begin().await?;
+    let mut row: QueuedVideo = sqlx::query_as("SELECT creator_id,caption,product_id_external,anchor_title,file_id,precheck_status,precheck_task_id,payload
+        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' FOR UPDATE")
+        .bind(id).bind(tenant).fetch_optional(&mut *tx).await?.ok_or_else(|| ApiError::bad("任务已处理或不可发布"))?;
+    let creator = row
+        .creator_id
+        .or(assign)
+        .ok_or_else(|| ApiError::bad("请选择发布账号"))?;
+    if row.product_id_external.is_empty() {
+        let catalog = row.payload["catalog_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| ApiError::bad("未关联商品"))?;
+        row.product_id_external = product_context(state, tenant, catalog)
+            .await?
+            .external
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| ApiError::bad("请先将该商品发布到 TikTok 店铺，再进行预检或发布"))?;
+        sqlx::query("UPDATE content_posts SET product_id_external=$2 WHERE id=$1")
+            .bind(id)
+            .bind(&row.product_id_external)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let checked = row.payload["precheck"] == true;
+    if op == "publish" && checked && row.precheck_status.as_deref() != Some("passed") {
+        return Err(ApiError::bad("请先完成视频预检"));
+    }
+    if op == "precheck" && !checked {
+        return Err(ApiError::bad("该任务未勾选预检"));
+    }
+    let ctx = load_creator_ctx(state, tenant, creator).await?;
+    let log = log_ctx(state, tenant, ctx.app_id);
+    let mut file = row.file_id;
+    if file.is_empty() {
+        let (mime, bytes): (String, Vec<u8>) =
+            sqlx::query_as("SELECT mime,media FROM content_video_media WHERE post_id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let filename = match mime.as_str() {
+            "video/webm" => "video.webm",
+            "video/quicktime" => "video.mov",
+            _ => "video.mp4",
+        };
+        file = tiktok::upload_shoppable_video_file(
+            &state.http,
+            &ctx.app,
+            &ctx.token,
+            filename,
+            bytes,
+            Some(&log),
+        )
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+        sqlx::query("UPDATE content_posts SET creator_id=$2,file_id=$3 WHERE id=$1")
+            .bind(id)
+            .bind(creator)
+            .bind(&file)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if op == "precheck" {
+        let mut remote = row.precheck_task_id;
+        let result = if let Some(task) = &remote {
+            let path = format!("/affiliate_creator/202511/videos/precheck_tasks/{task}");
+            tiktok::api_call(
+                &state.http,
+                &ctx.app,
+                &ctx.token,
+                "GET",
+                &path,
+                &[],
+                None,
+                Some(&log),
+            )
+            .await
+            .map(|v| {
+                match v.pointer("/precheck_task/result").and_then(Value::as_str) {
+                    Some("SUCCESS") => ("passed", None),
+                    Some("FAIL") => ("rejected", Some(v["precheck_task"]["issues"].to_string())),
+                    _ => ("checking", None),
+                }
+            })
+        } else {
+            tiktok::create_video_precheck(
+                &state.http,
+                &ctx.app,
+                &ctx.token,
+                &file,
+                &row.product_id_external,
+                &row.anchor_title,
+                Some(&log),
+            )
+            .await
+            .and_then(|v| {
+                remote = v
+                    .pointer("/precheck/task_id")
+                    .or_else(|| v.get("task_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                anyhow::ensure!(remote.is_some(), "平台未返回预检编号");
+                Ok(("checking", None))
+            })
+        };
+        let (status, error) = result.unwrap_or_else(|e| ("precheck_error", Some(e.to_string())));
+        sqlx::query("UPDATE content_posts SET precheck_task_id=$2,precheck_status=$3,error=$4,updated_at=now() WHERE id=$1")
+            .bind(id).bind(remote).bind(status).bind(&error).execute(&mut *tx).await?;
+        tx.commit().await?;
+        if let Some(msg) = error {
+            return Err(ApiError::bad(msg));
+        }
+        return Ok(());
+    }
+    // Commit the claim before the external write so retries cannot publish a video twice.
+    sqlx::query(
+        "UPDATE content_posts SET status='posting',error=NULL,updated_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let result = tiktok::post_shoppable_video(
+        &state.http,
+        &ctx.app,
+        &ctx.token,
+        &file,
+        &row.caption,
+        &row.product_id_external,
+        &row.anchor_title,
+        row.payload["mode"] == "ai",
+        Some(&log),
+    )
+    .await;
+    let result = result.and_then(|v| {
+        let video = v
+            .pointer("/video/id")
+            .or_else(|| v.get("video_id"))
+            .or_else(|| v.get("id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("平台未返回视频编号，请核对达人账号发布记录"))?
+            .to_string();
+        Ok((video, v))
+    });
+    match result {
+        Ok((video, v)) => {
+            sqlx::query("UPDATE content_posts SET status='processing',tiktok_video_id=$2,raw_post=$3,updated_at=now() WHERE id=$1")
+            .bind(id).bind(video).bind(v).execute(&state.pool).await?;
+        }
+        Err(e) => {
+            sqlx::query(
+                "UPDATE content_posts SET status='failed',error=$2,updated_at=now() WHERE id=$1",
+            )
+            .bind(id)
+            .bind(e.to_string())
+            .execute(&state.pool)
+            .await?;
+            return Err(ApiError::bad(e.to_string()));
+        }
+    }
+    Ok(())
+}

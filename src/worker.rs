@@ -658,6 +658,11 @@ pub fn spawn(state: AppState) {
                     Err(e) => tracing::warn!("content post {post_id} status poll failed: {e}"),
                 }
             }
+            let checks: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id,tenant_id FROM content_posts WHERE status='pending_publish' AND precheck_status='checking' AND precheck_task_id IS NOT NULL ORDER BY updated_at LIMIT 10")
+                .fetch_all(&s5.pool).await.unwrap_or_default();
+            for (id,tenant) in checks {
+                let _ = crate::routes::studio::process(&s5,tenant,id,"precheck",None).await;
+            }
         }
     });
 

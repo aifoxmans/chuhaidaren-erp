@@ -4,7 +4,7 @@ import type { OppFavorite, Shop } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
 import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
 import { useDialog, useLatestRequest } from '../hooks';
-import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle } from '../ranking';
+import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle, recentRankingDate } from '../ranking';
 import { imageVariants } from '../imageSources';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
@@ -71,16 +71,12 @@ function scalarText(v: unknown): string {
   return '';
 }
 
-function todayStr(): string {
-  // 畅销榜数据约滞后 2 天，平台拒绝更新的日期（28001022）；默认取最新可用日。
-  return new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
-}
 
 export default function Trending() {
   const [shops, setShops] = useState<Shop[]>([]);
   const [shopId, setShopId] = useState('');
   const [kind, setKind] = useState<Kind>('videos');
-  const [date, setDate] = useState(todayStr());
+  const [date, setDate] = useState(recentRankingDate);
   const [slot, setSlot] = useState('7D');
   const [authorType, setAuthorType] = useState('ALL');
   const [filter, setFilter] = useState('');

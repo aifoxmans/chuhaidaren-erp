@@ -74,9 +74,9 @@ pub async fn test_settings(State(state): State<AppState>, user: AuthUser) -> Api
 
 /// GET /api/ai/tasks — this tenant's async AI tasks (newest first).
 pub async fn list_tasks(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(uuid::Uuid, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>)> =
+    let rows: Vec<(uuid::Uuid, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>, Option<Value>)> =
         sqlx::query_as(
-            "SELECT id, kind, model, gateway_task_id, status, input_ref, result_url, error, created_at
+            "SELECT id, kind, model, gateway_task_id, status, input_ref, result_url, error, created_at, studio_input
              FROM ai_tasks WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100",
         )
         .bind(user.tenant_id)
@@ -85,7 +85,7 @@ pub async fn list_tasks(State(state): State<AppState>, user: AuthUser) -> ApiRes
     Ok(ok(json!({
         "items": rows.iter().map(|r| json!({
             "id": r.0, "kind": r.1, "model": r.2, "gateway_task_id": r.3, "status": r.4,
-            "input_ref": r.5, "result_url": r.6, "error": r.7, "created_at": r.8,
+            "input_ref": r.5, "result_url": r.6, "error": r.7, "created_at": r.8, "studio_input":r.9,
         })).collect::<Vec<_>>()
     })))
 }

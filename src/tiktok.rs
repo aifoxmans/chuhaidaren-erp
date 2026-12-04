@@ -724,10 +724,11 @@ pub async fn post_shoppable_video(
     title: &str,
     product_id: &str,
     anchor_title: &str,
+    ai_generated: bool,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
     let body = json!({
-        "video_info": {"file_id": file_id, "title": title},
+        "video_info": {"file_id": file_id, "title": title, "is_ai_generated": ai_generated},
         "product_link_info": {"product_id": product_id, "title": anchor_title},
     });
     api_call(http, app, access_token, "POST", "/affiliate_creator/202603/videos", &[], Some(body), log).await
@@ -755,9 +756,11 @@ pub async fn create_video_precheck(
     app: &TikTokApp,
     access_token: &str,
     file_id: &str,
+    product_id: &str,
+    anchor_title: &str,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
-    let body = json!({"video_info": {"file_id": file_id}});
+    let body = json!({"video_info": {"file_id": file_id}, "product_link_info": {"product_id": product_id, "title": anchor_title}});
     api_call(http, app, access_token, "POST", "/affiliate_creator/202511/videos/precheck_task", &[], Some(body), log).await
 }
 

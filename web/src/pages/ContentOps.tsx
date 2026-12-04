@@ -4,6 +4,7 @@ import { api, formatTime } from '../api';
 import type { ContentPost, Creator, Shop } from '../api';
 import { ErrorBox, GenericData, Loading, SafeImg, StatusBadge } from '../components';
 import { ContentPhonePreview } from '../PhonePreview';
+import { PostMedia, errorMessage } from '../StudioMedia';
 import { useDialog, useLatestRequest } from '../hooks';
 import { csvText, dateRangeError, isHttpUrl, localDate } from '../validation';
 
@@ -68,6 +69,7 @@ function downloadCsv(filename: string, rows: Record<string, unknown>[]) {
 }
 
 const STATUS_OPTIONS: [string, string][] = [
+  ['pending_publish', '待发布'],
   ['', '全部状态'],
   ['posting', '发布中'],
   ['processing', '处理中'],
@@ -126,7 +128,7 @@ export default function ContentOps() {
         </div>
         <div className="co-head-actions">
           <button className="btn" onClick={() => navigate('/creators')}>＋ 添加账号</button>
-          <button className="btn teal" onClick={() => setTab('publish')}>＋ 新建发布任务</button>
+          <button className="btn teal" onClick={() => navigate('/content')}>＋ 新建创作</button>
         </div>
       </div>
       <ErrorBox message={error} />
@@ -197,7 +199,19 @@ function PublishTab(props: {
   const [view, setView] = useState<'list' | 'calendar'>('list');
   const [acctScope, setAcctScope] = useState<'all' | 'current'>('all');
   const [statusFilter, setStatusFilter] = useState('');
-  const [kindFilter, setKindFilter] = useState<'video' | 'photo'>('video');
+  const [kindFilter, setKindFilter] = useState<'video' | 'photo'>(()=>new URLSearchParams(window.location.search).get('kind')==='photo'?'photo':'video');
+  const [assignees,setAssignees] = useState<Record<string,string>>({});
+  useEffect(()=>{ if(location.hash==='#tasks')document.getElementById('tasks')?.scrollIntoView(); },[]);
+  const checking = posts.some(p=>p.status==='pending_publish' && p.precheck_status==='checking');
+  useEffect(()=>{if(!checking)return;const timer=setInterval(()=>void reload(),15000);return ()=>clearInterval(timer);},[checking,reload]);
+  async function operate(p:ContentPost,action:'precheck'|'publish') {
+    if(action==='publish' && !window.confirm('确认将这条带货视频发布到所选达人账号？'))return;
+    setBusy(p.id);setError('');setSuccess('');
+    try {
+      await api.studioAction(p.id,action,p.creator_id || assignees[p.id]);
+      setSuccess(action==='publish'?'视频已提交平台处理。':'已更新平台预检状态。');
+    }catch(e){setError(errorMessage(e));}finally{await reload();setBusy('');}
+  }
   const [search, setSearch] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [previewPost, setPreviewPost] = useState<ContentPost | null>(null);
@@ -499,7 +513,7 @@ function PublishTab(props: {
       {/* right: task list */}
       <div className="card">
         <div className="co-card-head">
-          <h3 style={{ margin: 0 }}>发布带货内容任务列表</h3>
+          <h3 id="tasks" style={{ margin: 0, scrollMarginTop: 80 }}>发布带货内容任务列表</h3>
           <div className="seg-ctrl small">
             <button className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}>列表</button>
             <button className={view === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>日历</button>
@@ -564,14 +578,19 @@ function PublishTab(props: {
                         </div>
                       </div>
                     </td>
-                    <td>{creatorName(creatorById.get(p.creator_id))}</td>
+                    <td>{!p.creator_id && p.payload?.studio && p.kind==='video' ? <select className="input" aria-label="分配发布账号" value={assignees[p.id] || ''} onChange={e=>setAssignees(s=>({...s,[p.id]:e.target.value}))}>
+                      <option value="">选择达人账号</option>{creators.map(c=><option key={c.id} value={c.id}>{creatorName(c)}</option>)}</select> : creatorName(creatorById.get(p.creator_id || '')) || '待分配'}</td>
                     <td className="mono muted">{p.product_id_external}</td>
                     <td><StatusBadge status={p.status} /></td>
-                    <td>{p.precheck_status ?? ''}</td>
+                    <td>{({pending:'待预检',checking:'平台预检中',passed:'通过',rejected:'未通过',precheck_error:'预检出错'} as Record<string,string>)[p.precheck_status || ''] || p.precheck_status || '—'}</td>
                     <td>{formatTime(p.created_at)}</td>
                     <td>
                       <button className="btn small" onClick={() => setPreviewPost(p)}>手机预览</button>{' '}
-                      {p.kind === 'video' && p.status !== 'draft' && (
+                      {p.payload?.studio && p.status==='pending_publish' && (p.kind==='photo' ? <span className="muted">图文待人工发布</span> : <>
+                        {p.payload.precheck && p.precheck_status!=='passed' ? <button className="btn small" disabled={!!busy || !(p.creator_id || assignees[p.id]) || p.precheck_status==='rejected'} onClick={()=>void operate(p,'precheck')}>
+                          {p.precheck_status==='checking'?'查询预检':'发起预检'}</button> : <button className="btn small teal" disabled={!!busy || !(p.creator_id || assignees[p.id])} onClick={()=>void operate(p,'publish')}>确认发布</button>}
+                      </>)}
+                      {p.kind === 'video' && p.tiktok_video_id && (
                         <button className="btn small" disabled={busy !== ''} onClick={() => void refreshStatus(p.id)}>
                           {busy === `status:${p.id}` ? '刷新中…' : '刷新状态'}
                         </button>
@@ -634,15 +653,15 @@ function PublishTab(props: {
               <button className="btn" onClick={() => setPreviewPost(null)}>×</button>
             </div>
             <div className="sc-drawer-body">
-              <ContentPhonePreview
+              {previewPost.payload?.studio ? <><PostMedia key={previewPost.id} post={previewPost}/><h3>{previewPost.caption}</h3><p>{previewPost.payload.shop_name} · {previewPost.anchor_title}</p></> : <ContentPhonePreview
                 coverUrl={previewPost.kind !== 'photo' ? (previewPost.cover_url ?? undefined) : undefined}
                 images={previewPost.kind === 'photo' ? previewPost.payload?.image_urls : undefined}
                 caption={previewPost.caption || previewPost.anchor_title || ''}
-                authorName={creatorName(creatorById.get(previewPost.creator_id))}
-                authorAvatar={creatorById.get(previewPost.creator_id)?.avatar_url}
+                authorName={creatorName(creatorById.get(previewPost.creator_id || ''))}
+                authorAvatar={creatorById.get(previewPost.creator_id || '')?.avatar_url}
                 product={previewPost.anchor_title ? { title: previewPost.anchor_title } : undefined}
                 isPhoto={previewPost.kind === 'photo'}
-              />
+              />}
             </div>
           </div>
         </>
@@ -900,7 +919,7 @@ function CommentsTab(props: {
             <SafeImg src={p.kind === 'photo' ? p.payload?.image_urls?.[0] : p.cover_url ?? undefined} style={{ width: 30, height: 40, objectFit: 'cover', borderRadius: 4 }} />
             <span style={{ minWidth: 0 }}>
               <span className="co-ellipsis">{p.caption || p.anchor_title || '（无标题）'}</span>
-              <span className="muted" style={{ display: 'block', fontSize: 12 }}>{creatorName(creatorById.get(p.creator_id))} · {formatTime(p.created_at)}</span>
+              <span className="muted" style={{ display: 'block', fontSize: 12 }}>{creatorName(creatorById.get(p.creator_id || ''))} · {formatTime(p.created_at)}</span>
             </span>
             {postId === p.id && <span className="acct-check">✓</span>}
           </div>

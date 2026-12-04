@@ -156,4 +156,6 @@ sql(f"UPDATE products SET title = 'Newer product edit' WHERE id = '{product}';")
 assert request(f'/api/optimize/records/{record}/apply', 'POST', edited, token)[0] == 400
 assert request('/api/analytics/creator-media?shop_id=' + str(uuid4()) + '&name=alpha', token=token)[0] == 404
 
-print("PASS: SPA routes, tenant isolation, catalog, effective descriptions, quality, optimization draft/save/apply/rollback, media authorization, assets workflows")
+from studio_smoke import run as run_studio_checks
+run_studio_checks(BASE, request, sql, tenant, token, other["token"], published)
+print("PASS: SPA routes, tenant isolation, catalog, optimization, media, assets and content studio workflows")

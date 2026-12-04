@@ -1,0 +1,127 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, extractImageUrl, formatTime, imgSrc, studioVideo } from './api';
+import type { AiTask, ContentPost, ProductDetail } from './api';
+import { ErrorBox, SafeImg, StatusBadge } from './components';
+import { rankingItems, rankingSourceUrl, rankingTitle, recentRankingDate } from './ranking';
+
+export const finishedVideo = (task?: AiTask) => !!task && ['completed','succeeded'].includes(task.status);
+export const errorMessage = (e: unknown) => e instanceof Error ? e.message : '请求失败，请重试';
+
+export async function generatedFile(task: AiTask, signal?: AbortSignal): Promise<Blob> {
+  try { return await studioVideo(task.id, true, signal); }
+  catch (error) {
+    if (!task.result_url || signal?.aborted) throw error;
+    const r = await fetch(task.result_url, { signal, credentials: 'omit' });
+    if (!r.ok) throw error;
+    return r.blob();
+  }
+}
+
+export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentPost; task?: AiTask }) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const direct = post?.payload?.source_url;
+  const [attempt,setAttempt] = useState(0);
+  const taskId = task?.id, resultUrl = task?.result_url, postId = post?.id;
+  useEffect(() => {
+    setUrl(''); setError('');
+    const abort = new AbortController();
+    let objectUrl = '';
+    async function load() {
+      if (direct) { setUrl(direct); return; }
+      let blob: Blob;
+      if (file) blob = file;
+      else if (task) blob = await generatedFile(task, abort.signal);
+      else if (postId) blob = await studioVideo(postId,false,abort.signal);
+      else return;
+      if (!abort.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); }
+    }
+    load().catch(e => { if (!abort.signal.aborted) setError(errorMessage(e)); });
+    return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [file,postId,taskId,resultUrl,direct,attempt]);
+  return error ? <div className="studio-notice" role="status">{error} <button className="btn small" onClick={()=>setAttempt(n=>n+1)}>重试</button></div>
+    : url ? <video className="studio-video" controls playsInline preload="metadata" src={url} onError={()=>setError('浏览器无法播放此视频')} />
+    : <p className="muted" role="status">正在读取视频…</p>;
+}
+
+interface Reference { url: string; title: string; image: string; embedded: boolean }
+export function References({ product }: { product: ProductDetail | null }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [refs,setRefs] = useState<Reference[]>([]);
+  const [selected,setSelected] = useState('');
+  const [loading,setLoading] = useState(false);
+  const [error,setError] = useState('');
+  const [retry,setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setSelected(''); setError('');
+    const own: Reference[] = product?.video_url ? [{url:product.video_url,title:'当前商品视频',image:product.main_image_url || '',embedded:false}] : [];
+    setRefs(own);
+    if (!product?.shop_id) { setLoading(false); return; }
+    setLoading(true);
+    api.analyticsBestselling(product.shop_id,'videos',recentRankingDate(),'7D').then(data => {
+      const rows = rankingItems(data,'videos') || [];
+      const ranked = rows.map(row => ({
+        url:rankingSourceUrl(row,'videos'),title:rankingTitle(row), image: extractImageUrl({cover_url:row.cover_url,video_cover:row.video_cover}), embedded:true,
+      })).filter(r=>r.url);
+      if (active) setRefs([...new Map([...own,...ranked].map(r=>[r.url,r])).values()].slice(0,16));
+    }).catch(e=>{ if(active) setError(errorMessage(e)); }).finally(()=>{ if(active) setLoading(false); });
+    return () => { active=false; };
+  }, [product,retry]);
+  const current = refs.find(r=>r.url===selected);
+  return <section className="studio-card">
+    <div className="studio-section-head"><div><h2>推荐参考视频</h2><small>当前商品视频与店铺近 7 天带货视频榜</small></div>
+      {refs.length>1 && <div className="studio-arrows">{([-1,1] as const).map(dir=><button key={dir} aria-label={dir===1?'向右浏览参考视频':'向左浏览参考视频'}
+        onClick={()=>rail.current?.scrollBy({left:dir*300,behavior:'smooth'})}>{dir===1?'→':'←'}</button>)}</div>}</div>
+    {refs.length>0 && <div ref={rail} className="studio-references">{refs.map((r,i)=><button key={r.url} className="studio-reference" aria-pressed={selected===r.url} onClick={()=>setSelected(r.url)}>
+      <span className="studio-poster">{r.image && <SafeImg src={imgSrc(r.image)} alt="" />}<span aria-hidden="true">▶</span></span>
+      <span><small>{r.embedded?'带货视频榜':'商品素材'} · {i+1}</small><strong>{r.title}</strong></span></button>)}</div>}
+    {loading && <p className="muted" role="status">正在读取店铺视频榜…</p>}
+    {!refs.length && !loading && !error && <p className="studio-notice">{product?'当前店铺暂无可预览的参考视频。':'选择店铺商品后可浏览参考视频。'}</p>}
+    {error && <p className="studio-notice">视频榜暂不可用 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
+    {current && <div className="studio-reference-view"><div className="studio-section-head"><strong>{current.title}</strong><button className="btn small" onClick={()=>setSelected('')}>收起预览</button></div>
+      {current.embedded ? <><iframe title={current.title} src={current.url} allowFullScreen allow="fullscreen" /><a href={current.url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></> :
+        <video controls playsInline src={current.url} />}</div>}
+  </section>;
+}
+
+export function PostMedia({ post }: { post: ContentPost }) {
+  const [index,setIndex] = useState(0);
+  const photos = post.payload?.image_urls || [];
+  const external = rankingSourceUrl({video_id:post.tiktok_video_id},'videos');
+  if (post.kind === 'photo' && photos.length) return <div><SafeImg className="studio-photo" src={imgSrc(photos[Math.min(index,photos.length-1)])} alt={'图文第 '+(index+1)+' 张'} />
+    {photos.length>1 && <div className="studio-page-controls"><button disabled={!index} onClick={()=>setIndex(i=>i-1)}>上一张</button>{index+1} / {photos.length}<button disabled={index+1===photos.length} onClick={()=>setIndex(i=>i+1)}>下一张</button></div>}</div>;
+  if (post.kind==='video' && (post.payload?.studio || post.payload?.source_url)) return <VideoPlayer post={post} />;
+  if (external) return <iframe className="studio-embed" title="已发布的带货视频" src={external} allowFullScreen />;
+  return <p className="studio-notice">此历史记录没有可播放的素材。</p>;
+}
+
+export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh }: {
+  posts:ContentPost[];tasks:AiTask[];product:ProductDetail|null;onUse:(t:AiTask)=>void;error:string;onRefresh:()=>void;
+}) {
+  const [all,setAll] = useState(false);
+  const [selected,setSelected] = useState('');
+  const postsHere = posts.filter(p=>all || !product || p.payload?.catalog_id===product.id || p.product_id_external===product.tiktok_product_id);
+  const tasksHere = tasks.filter(t=>t.studio_input && (all || !product || t.input_ref===product.id));
+  const entries = [...postsHere.map(post=>({id:post.id,at:post.created_at,title:post.caption,status:post.status,post,task:undefined as AiTask|undefined})),
+    ...tasksHere.map(task=>({id:task.id,at:task.created_at,title:task.studio_input?.prompt || task.model,status:task.status,task,post:undefined as ContentPost|undefined}))].sort((a,b)=>b.at.localeCompare(a.at));
+  const entry = entries.find(e=>e.id===selected);
+  return <aside className="studio-history" aria-label="历史创作"><div className="studio-section-head"><h2>历史创作</h2><button className="btn small" onClick={onRefresh}>刷新</button></div>
+    <div className="studio-phone"><div className="studio-phone-status"><span>9:41</span><i/><span>5G ▰</span></div>
+      <div className="studio-phone-body"><div className="studio-phone-header"><strong>{entry?'作品详情':'创作记录'}</strong>{entry
+        ? <button onClick={()=>setSelected('')}>返回列表</button>
+        : <select aria-label="历史创作范围" value={all?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product">当前商品</option><option value="all">全部商品</option></select>}</div>
+      <ErrorBox message={error} />
+      {entry ? <article className="studio-history-detail">
+        {entry.post ? <PostMedia key={entry.id} post={entry.post}/> : entry.task && finishedVideo(entry.task) ? <VideoPlayer task={entry.task}/> : null}
+        <StatusBadge status={entry.status}/><h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
+        {entry.post && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
+        <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
+        {entry.task && finishedVideo(entry.task) && entry.task.input_ref===product?.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
+      </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
+        <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
+        <span><strong>{e.title || '无标题'}</strong><small>{formatTime(e.at)}</small><StatusBadge status={e.status}/></span></button>)}</div>
+        : <div className="studio-phone-empty"><strong>还没有创作记录</strong><p>生成的视频和已提交运营的作品会出现在这里。</p></div>}
+      </div><div className="studio-home-line"/></div>
+  </aside>;
+}
