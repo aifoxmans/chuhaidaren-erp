@@ -892,6 +892,10 @@ pub struct StatusReq {
     pub status: String,
 }
 
+fn local_status_transition_allowed(from: &str, to: &str) -> bool {
+    from == to || matches!((from, to), ("draft", "pending_publish") | ("pending_publish", "draft"))
+}
+
 pub async fn update_product_status(
     State(state): State<AppState>,
     user: AuthUser,
@@ -907,11 +911,7 @@ pub async fn update_product_status(
         .fetch_optional(&state.pool)
         .await?;
     let cur = cur.ok_or_else(|| ApiError::not_found("product not found"))?;
-    let allowed = matches!(
-        (cur.as_str(), req.status.as_str()),
-        ("draft", "pending_publish") | ("pending_publish", "draft") | ("pending_publish", "site_product") | ("site_product", "pending_publish")
-    );
-    if !allowed && cur != req.status {
+    if !local_status_transition_allowed(&cur, &req.status) {
         return Err(ApiError::bad(format!("cannot move product from {cur} to {}", req.status)));
     }
     sqlx::query("UPDATE products SET status = $1, updated_at = now() WHERE id = $2")
@@ -930,12 +930,15 @@ pub async fn publish_product(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    // Serialize publication of this draft so repeated submissions cannot create
+    // multiple platform products. A failed request rolls back on drop.
+    let mut tx = state.pool.begin().await?;
     let row: Option<(Option<Uuid>, String, Option<Value>)> = sqlx::query_as(
-        "SELECT shop_id, status, raw_payload FROM products WHERE id = $1 AND tenant_id = $2",
+        "SELECT shop_id, status, raw_payload FROM products WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(user.tenant_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let (shop_id, status, raw) = row.ok_or_else(|| ApiError::not_found("product not found"))?;
     if status != "pending_publish" {
@@ -966,12 +969,29 @@ pub async fn publish_product(
         .await
         .map_err(ApiError::from)?;
     let tiktok_id = data.get("product_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    if tiktok_id.is_empty() {
+        return Err(ApiError::bad("平台未返回商品 ID，请先同步店铺核对发布结果，勿重复提交"));
+    }
     sqlx::query("UPDATE products SET status = 'site_product', tiktok_product_id = NULLIF($1,''), updated_at = now() WHERE id = $2")
         .bind(&tiktok_id)
         .bind(id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(ok(json!({"product_id": id, "tiktok_product_id": tiktok_id, "status": "site_product"})))
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::local_status_transition_allowed;
+
+    #[test]
+    fn local_actions_cannot_fake_publication_or_revert_platform_products() {
+        assert!(local_status_transition_allowed("draft", "pending_publish"));
+        assert!(local_status_transition_allowed("pending_publish", "draft"));
+        assert!(!local_status_transition_allowed("pending_publish", "site_product"));
+        assert!(!local_status_transition_allowed("site_product", "pending_publish"));
+    }
 }
 
 // ---------- orders (admin) ----------

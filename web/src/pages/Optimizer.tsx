@@ -8,6 +8,7 @@ import type {
   Shop,
 } from '../api';
 import { ErrorBox, Loading, Pagination, SafeImg } from '../components';
+import { useDebouncedValue, useDialog, useLatestRequest } from '../hooks';
 
 const PAGE_SIZE = 50;
 
@@ -67,6 +68,7 @@ function OptimizeDrawer({
   const [records, setRecords] = useState<OptimizeRecord[] | null>(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  const drawerRef = useDialog(true, () => { if (!submitting) onClose(); });
   const p = product;
   const hasTextIssues = p.issues.includes('商品名称') || p.issues.includes('描述');
   const images = p.images.length > 0 ? p.images : p.main_image_url ? [p.main_image_url] : [];
@@ -135,7 +137,7 @@ function OptimizeDrawer({
   return (
     <>
       <div className="sc-drawer-mask" onClick={onClose} />
-      <div className="sc-drawer" style={{ width: 560 }}>
+      <div ref={drawerRef} aria-label="商品优化" className="sc-drawer" style={{ width: 560 }}>
         <div className="sc-drawer-head">
           <div className="cell-flex" style={{ minWidth: 0 }}>
             {images[0] ? (
@@ -363,26 +365,31 @@ export default function Optimizer() {
   const [showSettings, setShowSettings] = useState(false);
   const [aiDefault, setAiDefault] = useState(false);
   const [aiModels, setAiModels] = useState<{ text: string; image: string; video: string } | null>(null);
+  const settingsRef = useDialog(showSettings, () => setShowSettings(false));
+  const beginRequest = useLatestRequest();
+  const query = useDebouncedValue(q.trim());
 
   const load = useCallback(async () => {
+    const isCurrent = beginRequest();
     setLoading(true);
     try {
       const r = await api.optimizerProducts({
         shop_id: shopId || undefined,
-        q: q || undefined,
+        q: query || undefined,
         page,
         page_size: PAGE_SIZE,
         quality: quality || undefined,
         issue: issue || undefined,
       });
+      if (!isCurrent()) return;
       setData(r);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败');
+      if (isCurrent()) setError(err instanceof Error ? err.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [shopId, q, page, quality, issue]);
+  }, [shopId, query, page, quality, issue, beginRequest]);
 
   useEffect(() => {
     (async () => {
@@ -660,7 +667,7 @@ export default function Optimizer() {
       {showSettings && (
         <>
           <div className="sc-drawer-mask" onClick={() => setShowSettings(false)} />
-          <div className="sc-drawer" style={{ width: 440 }}>
+          <div ref={settingsRef} aria-label="AI 优化工具设置" className="sc-drawer" style={{ width: 440 }}>
             <div className="sc-drawer-head">
               <span>AI 优化工具设置</span>
               <button className="btn" onClick={() => setShowSettings(false)}>

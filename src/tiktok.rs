@@ -125,9 +125,9 @@ pub fn authorize_url(app: &TikTokApp) -> String {
 #[derive(Debug, Clone)]
 pub struct TokenSet {
     pub access_token: String,
-    pub access_token_expire_in: i64,
+    pub access_token_expires_at: chrono::DateTime<chrono::Utc>,
     pub refresh_token: String,
-    pub refresh_token_expire_in: i64,
+    pub refresh_token_expires_at: chrono::DateTime<chrono::Utc>,
     pub granted_scopes: String,
     pub seller_name: String,
     pub seller_base_region: String,
@@ -136,17 +136,24 @@ pub struct TokenSet {
 }
 
 fn parse_token_response(v: &Value) -> Result<TokenSet> {
-    let data = v.get("data").ok_or_else(|| anyhow!("no data in token response: {v}"))?;
+    let data = v.get("data").ok_or_else(|| anyhow!("no data in token response"))?;
     let get_s = |k: &str| data.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-    let get_i = |k: &str| data.get(k).and_then(|x| x.as_i64()).unwrap_or_default();
+    // Despite the *_expire_in names, TikTok returns Unix timestamps, not TTLs.
+    let get_expiry = |key: &str| -> Result<chrono::DateTime<chrono::Utc>> {
+        let seconds = data.get(key).and_then(|x| x.as_i64())
+            .filter(|seconds| *seconds > 0)
+            .ok_or_else(|| anyhow!("token response missing or invalid {key}"))?;
+        chrono::DateTime::from_timestamp(seconds, 0)
+            .ok_or_else(|| anyhow!("token response invalid {key}"))
+    };
     if get_s("access_token").is_empty() {
-        return Err(anyhow!("token response missing access_token: {v}"));
+        return Err(anyhow!("token response missing access_token"));
     }
     Ok(TokenSet {
         access_token: get_s("access_token"),
-        access_token_expire_in: get_i("access_token_expire_in"),
+        access_token_expires_at: get_expiry("access_token_expire_in")?,
         refresh_token: get_s("refresh_token"),
-        refresh_token_expire_in: get_i("refresh_token_expire_in"),
+        refresh_token_expires_at: get_expiry("refresh_token_expire_in")?,
         granted_scopes: data
             .get("granted_scopes")
             .map(|s| s.to_string())
@@ -415,6 +422,29 @@ pub async fn create_product(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_expiry_is_absolute_and_survives_persistence() {
+        let tokens = parse_token_response(&json!({ "data": {
+            "access_token": "test-access", "refresh_token": "test-refresh",
+            "access_token_expire_in": 1796947200_i64,
+            "refresh_token_expire_in": 1827878400_i64
+        }})).unwrap();
+        assert_eq!(tokens.access_token_expires_at.timestamp(), 1796947200);
+        assert_eq!(tokens.refresh_token_expires_at.timestamp(), 1827878400);
+        assert_eq!(tokens.access_token_expires_at.to_rfc3339(), "2026-12-11T00:00:00+00:00");
+    }
+
+    #[test]
+    fn invalid_token_expiry_does_not_leak_credentials() {
+        for expiry in [Value::Null, json!(-1), json!(i64::MAX)] {
+            let err = parse_token_response(&json!({ "data": {
+                "access_token": "must-not-leak", "access_token_expire_in": expiry
+            }})).unwrap_err().to_string();
+            assert!(err.contains("access_token_expire_in"));
+            assert!(!err.contains("must-not-leak"));
+        }
+    }
 
     #[test]
     fn truncate_value_survives_multibyte_boundary() {

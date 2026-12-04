@@ -144,7 +144,7 @@ async fn main() -> anyhow::Result<()> {
                 // SPA fallback: client-side routes (e.g. the /shops?authorized=1
                 // redirect target after the TikTok OAuth callback) have no file
                 // on disk; serve the app shell instead of a 404.
-                .not_found_service(ServeFile::new(format!("{}/index.html", config.web_dist))),
+                .fallback(ServeFile::new(format!("{}/index.html", config.web_dist))),
         )
         .layer(CorsLayer::permissive())
         .with_state(state);

@@ -644,8 +644,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   } catch {
     throw new Error(`请求失败（HTTP ${resp.status}）`);
   }
-  if (body.code !== 0) {
-    throw new Error(body.msg || `请求失败（code=${body.code}）`);
+  if (!resp.ok || !body || body.code !== 0) {
+    throw new Error(body?.msg || `请求失败（HTTP ${resp.status}）`);
   }
   return body.data;
 }
@@ -990,6 +990,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+  publishProduct: (id: string) => api.post<{ tiktok_product_id: string }>(`/api/products/${id}/publish`),
   setProductStatus: (id: string, status: ProductStatus) =>
     api.patch<ProductDetail>(`/api/products/${id}/status`, { status }),
 

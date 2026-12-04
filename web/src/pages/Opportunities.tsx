@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, OppKeyword, Shop, SiteProductItem } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
+import { useDialog, useLatestRequest } from '../hooks';
 
 type Tab = 'hot' | 'keywords' | 'rankings' | 'favorites' | 'submissions';
 
@@ -134,6 +135,7 @@ function OppDetailDrawer({
 }) {
   const [pick, setPick] = useState('');
   const [showRaw, setShowRaw] = useState(false);
+  const drawerRef = useDialog(true, onClose);
   useEffect(() => {
     onEnsureOwnProducts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,7 +143,7 @@ function OppDetailDrawer({
   return (
     <>
       <div className="sc-drawer-mask" onClick={onClose} />
-      <div className="sc-drawer" style={{ width: 560 }}>
+      <div ref={drawerRef} aria-label="商品机会详情" className="sc-drawer" style={{ width: 560 }}>
         <div className="sc-drawer-head">
           <span>机会详情</span>
           <button className="btn" onClick={onClose}>
@@ -299,10 +301,11 @@ function KeywordDrawer({
   onClose: () => void;
   onToggleFav: (kw: OppKeyword) => void;
 }) {
+  const drawerRef = useDialog(true, onClose);
   return (
     <>
       <div className="sc-drawer-mask" onClick={onClose} />
-      <div className="sc-drawer" style={{ width: 520 }}>
+      <div ref={drawerRef} aria-label="关键词详情" className="sc-drawer" style={{ width: 520 }}>
         <div className="sc-drawer-head">
           <span>关键词详情</span>
           <button className="btn" onClick={onClose}>
@@ -381,6 +384,7 @@ export default function Opportunities() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const beginRequest = useLatestRequest();
   const [items, setItems] = useState<OppItem[]>([]);
   const [rawNote, setRawNote] = useState('');
   const [keywords, setKeywords] = useState<OppKeyword[]>([]);
@@ -427,10 +431,12 @@ export default function Opportunities() {
 
   const loadBestselling = useCallback(async () => {
     if (!shopId) return;
+    const isCurrent = beginRequest();
     setBusy(true);
     setError('');
     try {
       const data = await api.analyticsBestselling(shopId, 'products', todayStr(), '7D');
+      if (!isCurrent()) return;
       const arr = findArray(data, 3);
       setItems((arr ?? []).map(toOppItem));
       setRawNote(
@@ -439,28 +445,32 @@ export default function Opportunities() {
           : '畅销榜接口未返回可识别的商品列表（原始数据可在 数据中心 查看）',
       );
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : '加载畅销榜失败');
       setItems([]);
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
-  }, [shopId]);
+  }, [shopId, beginRequest]);
 
   const loadKeywords = useCallback(async () => {
     if (!shopId) return;
+    const isCurrent = beginRequest();
     setBusy(true);
     setError('');
     try {
       const r = await api.oppKeywords(shopId);
+      if (!isCurrent()) return;
       setKeywords(r.keywords);
       setKwNote(r.note ?? '');
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : '加载关键词失败');
       setKeywords([]);
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
-  }, [shopId]);
+  }, [shopId, beginRequest]);
 
   useEffect(() => {
     if (!shopId) return;
@@ -534,7 +544,7 @@ export default function Opportunities() {
       await api.oppFavoriteAdd({
         kind: 'submission',
         item_key: item.key,
-        status: '审核中',
+        status: '已登记（本地）',
         payload: {
           opp_title: item.title,
           opp_image: item.image,
@@ -880,7 +890,7 @@ export default function Opportunities() {
               <tr key={f.id}>
                 <td>{strOf(f.payload.opp_title) || f.item_key}</td>
                 <td>{strOf(f.payload.own_title) || '—'}</td>
-                <td>{f.status ?? '审核中'}</td>
+                <td>{!f.status || f.status === '审核中' ? '已登记（本地）' : f.status}</td>
                 <td>{formatDateTime(f.created_at)}</td>
                 <td>
                   <button className="btn" onClick={() => void removeFav(f)}>

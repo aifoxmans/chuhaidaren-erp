@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, formatDateTime, formatMoney, formatTime, imgSrc } from '../api';
 import type {
   OfficialOrderItem,
@@ -8,6 +8,7 @@ import type {
   Shop,
 } from '../api';
 import { ErrorBox, Loading, Pagination, SafeImg, StatusBadge } from '../components';
+import { useDebouncedValue, useDialog, useLatestRequest } from '../hooks';
 
 const PAGE_SIZE = 100;
 
@@ -49,9 +50,27 @@ export default function Orders() {
   const [pkgInput, setPkgInput] = useState('');
   const [opsBusy, setOpsBusy] = useState('');
   const [opsMsg, setOpsMsg] = useState('');
+  const [recipientError, setRecipientError] = useState('');
+  const detailVersion = useRef(0);
+  const beginListRequest = useLatestRequest();
+  const query = useDebouncedValue(q.trim());
+  const detailOpen = detailLoading || !!detail || !!detailError;
+  function closeDetail() {
+    if (opsBusy) return;
+    detailVersion.current += 1;
+    setDetail(null);
+    setDetailError('');
+    setDetailLoading(false);
+    setRecipientBusy(false);
+    setRecipientError('');
+    setPkgInput('');
+    setOpsMsg('');
+  }
+  const dialogRef = useDialog(detailOpen, closeDetail);
+  useEffect(() => () => { detailVersion.current += 1; }, []);
 
   async function runPackageOp(orderId: string, kind: 'combine' | 'uncombine' | 'deliver') {
-    const ids = pkgInput.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
+    const ids = [...new Set(pkgInput.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean))];
     if (kind === 'combine' && ids.length < 2) {
       setOpsMsg('合并需要至少两个包裹 ID（逗号分隔）');
       return;
@@ -88,26 +107,28 @@ export default function Orders() {
   }
 
   const load = useCallback(async () => {
+    const isCurrent = beginListRequest();
     setLoading(true);
     try {
       const res = await api.ordersOfficial({
         tab,
         shop_id: shopId || undefined,
-        q: q || undefined,
+        q: query || undefined,
         page,
         page_size: PAGE_SIZE,
       });
+      if (!isCurrent()) return;
       setItems(res.items);
       setTotal(res.total);
       setCounts(res.counts);
       setPendingAwaiting(res.pending_stats?.awaiting_shipment ?? 0);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败');
+      if (isCurrent()) setError(err instanceof Error ? err.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [tab, shopId, q, page]);
+  }, [tab, shopId, query, page, beginListRequest]);
 
   useEffect(() => {
     void load();
@@ -121,31 +142,35 @@ export default function Orders() {
   }, []);
 
   async function refreshRecipient(id: string) {
+    const version = detailVersion.current;
     setRecipientBusy(true);
+    setRecipientError('');
     try {
       const info = await api.refreshRecipient(id);
-      setDetail((d) => (d && d.id === id ? { ...d, recipient_info: info } : d));
-    } catch {
-      /* best-effort: the masked block stays visible */
+      if (version === detailVersion.current) setDetail((d) => (d && d.id === id ? { ...d, recipient_info: info } : d));
+    } catch (err) {
+      if (version === detailVersion.current) setRecipientError(err instanceof Error ? err.message : '收件信息拉取失败');
     } finally {
-      setRecipientBusy(false);
+      if (version === detailVersion.current) setRecipientBusy(false);
     }
   }
 
   async function openDetail(id: string) {
+    const version = ++detailVersion.current;
     setDetail(null);
     setDetailError('');
     setDetailLoading(true);
+    setPkgInput('');
+    setOpsMsg('');
+    setRecipientError('');
     try {
       const d = await api.order(id);
+      if (version !== detailVersion.current) return;
       setDetail(d);
-      if (!d.recipient_info) {
-        void refreshRecipient(id);
-      }
     } catch (err) {
-      setDetailError(err instanceof Error ? err.message : '加载订单详情失败');
+      if (version === detailVersion.current) setDetailError(err instanceof Error ? err.message : '加载订单详情失败');
     } finally {
-      setDetailLoading(false);
+      if (version === detailVersion.current) setDetailLoading(false);
     }
   }
 
@@ -162,7 +187,7 @@ export default function Orders() {
         <div className="pending-title">待处理</div>
         <div className="pending-grid">
           <div className="pending-item">
-            <div className="p-label">24 小时内发货</div>
+            <div className="p-label">待发货 / 待揽收</div>
             <div className="p-num">{pendingAwaiting}</div>
           </div>
           <div className="pending-item">
@@ -265,7 +290,7 @@ export default function Orders() {
                 return (
                   <tr key={o.id} className="clickable" onClick={() => void openDetail(o.id)}>
                     <td>
-                      <div className="mono">{o.tiktok_order_id}</div>
+                      <button className="link-btn mono" aria-label={`查看订单 ${o.tiktok_order_id}`} onClick={(e) => { e.stopPropagation(); void openDetail(o.id); }}>{o.tiktok_order_id}</button>
                       <div className="sub-text">{formatDateTime(o.platform_create_time)}</div>
                     </td>
                     <td>{o.buyer_name || o.buyer_uid || '--'}</td>
@@ -302,19 +327,21 @@ export default function Orders() {
         </div>
       )}
 
-      {(detailLoading || detail || detailError) && (
-        <div className="modal-mask" onClick={() => !detailLoading && setDetail(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+      {detailOpen && (
+        <div className="modal-mask" onClick={closeDetail}>
+          <div ref={dialogRef} className="modal" aria-label="订单详情" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <h3>订单详情</h3>
-              <button className="btn small" onClick={() => setDetail(null)}>
+              <button className="btn small" disabled={!!opsBusy} onClick={closeDetail}>
                 关闭
               </button>
             </div>
             {detailLoading && <Loading />}
             <ErrorBox message={detailError} />
+            <ErrorBox message={recipientError} />
             {detail && (
               <div>
+                {!detail.recipient_info && <button className="btn small" disabled={recipientBusy} onClick={() => void refreshRecipient(detail.id)}>{recipientBusy ? '拉取中…' : '拉取收件信息'}</button>}
                 <dl className="kv">
                   <dt>TikTok 订单号</dt>
                   <dd className="mono">{detail.tiktok_order_id}</dd>

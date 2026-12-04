@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, formatTime } from '../api';
 import type { AuthorizeApp, Shop } from '../api';
 import { ErrorBox, Loading, StatusBadge } from '../components';
+import { openAuthorization } from '../browser';
 
 export default function Shops() {
   const [shops, setShops] = useState<Shop[]>([]);
@@ -11,6 +12,8 @@ export default function Shops() {
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string>('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [authUrl, setAuthUrl] = useState('');
 
   const load = useCallback(async () => {
     const [s, a] = await Promise.all([api.shops(), api.authorizeApps()]);
@@ -32,19 +35,32 @@ export default function Shops() {
   }, [load]);
 
   async function authorize() {
+    if (busyId) return;
     if (!appId) {
       setError('请先选择平台应用');
       return;
     }
     setError('');
     setSuccess('');
+    setAuthUrl('');
+    setBusyId('authorize');
     try {
-      const { url } = await api.tiktokAuthorizeUrl(appId);
-      window.open(url, '_blank', 'noopener,noreferrer');
-      setSuccess('已打开 TikTok 授权页面，在新窗口完成授权后回到本页刷新店铺列表。');
+      const { url, opened } = await openAuthorization(() => api.tiktokAuthorizeUrl(appId));
+      setAuthUrl(url);
+      setSuccess(opened ? '已打开 TikTok 授权页面，完成后刷新店铺列表。' : '浏览器拦截了新窗口，请点击下方链接继续授权。');
     } catch (err) {
       setError(err instanceof Error ? err.message : '获取授权链接失败');
+    } finally {
+      setBusyId('');
     }
+  }
+
+  async function refreshList() {
+    setRefreshing(true);
+    setError('');
+    try { await load(); }
+    catch (err) { setError(err instanceof Error ? err.message : '刷新列表失败，请重试'); }
+    finally { setRefreshing(false); }
   }
 
   async function runAction(id: string, action: 'refresh' | 'products' | 'orders') {
@@ -78,11 +94,13 @@ export default function Shops() {
       <p className="page-desc">目前支持 TikTok Shop 店铺授权，授权后可同步商品与订单。</p>
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}
+      {authUrl && <p><a href={authUrl} target="_blank" rel="noopener noreferrer">继续 TikTok 店铺授权 ↗</a></p>}
       <div className="card">
         <h3>授权新店铺（TikTok Shop）</h3>
         <div className="toolbar" style={{ marginBottom: 0 }}>
           <select
             className="input"
+            aria-label="店铺授权区域"
             value={appId}
             onChange={(e) => setAppId(e.target.value)}
             style={{ minWidth: 320 }}
@@ -94,11 +112,11 @@ export default function Shops() {
               </option>
             ))}
           </select>
-          <button className="btn primary" onClick={authorize} disabled={!appId}>
-            授权 TikTok 店铺
+          <button className="btn primary" onClick={authorize} disabled={!appId || !!busyId}>
+            {busyId === 'authorize' ? '准备授权…' : '授权 TikTok 店铺'}
           </button>
-          <button className="btn" onClick={() => void load()}>
-            刷新列表
+          <button className="btn" disabled={refreshing || !!busyId} onClick={() => void refreshList()}>
+            {refreshing ? '刷新中…' : '刷新列表'}
           </button>
         </div>
       </div>

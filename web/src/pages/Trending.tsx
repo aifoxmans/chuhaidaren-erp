@@ -3,6 +3,7 @@ import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, Shop } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
 import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
+import { useDialog, useLatestRequest } from '../hooks';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
 
@@ -123,6 +124,8 @@ export default function Trending() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const beginRequest = useLatestRequest();
+  const drawerRef = useDialog(!!detail, () => setDetail(null));
 
   const favKind = `trend_${kind}`;
   const favKeys = useMemo(
@@ -163,6 +166,8 @@ export default function Trending() {
 
   const load = useCallback(async () => {
     if (!shopId) return;
+    const isCurrent = beginRequest();
+    if (!date) { setError('请选择榜单日期'); setBusy(false); return; }
     setBusy(true);
     setError('');
     try {
@@ -173,6 +178,7 @@ export default function Trending() {
         slot,
         kind === 'creators' ? authorType : undefined,
       );
+      if (!isCurrent()) return;
       const arr = findArray(data, 3);
       setItems((arr ?? []).map((o, i) => toItem(o, kind, i)));
       setNote(
@@ -181,12 +187,13 @@ export default function Trending() {
           : '榜单接口未返回可识别的列表（原始数据可在 数据中心 查看）',
       );
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : '加载榜单失败');
       setItems([]);
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
-  }, [shopId, kind, date, slot, authorType]);
+  }, [shopId, kind, date, slot, authorType, beginRequest]);
 
   useEffect(() => {
     if (shopId) void load();
@@ -415,7 +422,7 @@ export default function Trending() {
       {detail && (
         <>
           <div className="sc-drawer-mask" onClick={() => setDetail(null)} />
-          <div className="sc-drawer" style={{ width: 440 }}>
+          <div ref={drawerRef} aria-label="榜单详情" className="sc-drawer" style={{ width: 440 }}>
             <div className="sc-drawer-head">
               <span>详情</span>
               <button className="btn" onClick={() => setDetail(null)}>

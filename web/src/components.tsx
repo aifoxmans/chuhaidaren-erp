@@ -3,7 +3,7 @@ import type { ImgHTMLAttributes } from 'react';
 import { extractImageUrl, imgSrc } from './api';
 
 export function Loading() {
-  return <div className="empty">加载中…</div>;
+  return <div className="empty" role="status" aria-live="polite">加载中…</div>;
 }
 
 /** 灰色占位图（图片加载失败/无图时展示，避免破图图标） */
@@ -32,7 +32,7 @@ export function SafeImg(props: ImgHTMLAttributes<HTMLImageElement>) {
 
 export function ErrorBox({ message }: { message: string }) {
   if (!message) return null;
-  return <div className="alert error">{message}</div>;
+  return <div className="alert error" role="alert">{message}</div>;
 }
 
 export function Pagination({
@@ -81,6 +81,15 @@ const STATUS_LABEL: Record<string, string> = {
   completed: '已完成',
   failed: '失败',
   expired: '已过期',
+  posting: '发布中',
+  processing: '处理中',
+  UNPAID: '待支付',
+  AWAITING_SHIPMENT: '待发货',
+  AWAITING_COLLECTION: '待揽收',
+  IN_TRANSIT: '运输中',
+  DELIVERED: '已送达',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
 };
 
 export function statusLabel(status: string): string {
@@ -131,7 +140,7 @@ export function StatusBadge({ status }: { status: string }) {
     cls += ' green';
   } else if (['failed', 'expired', 'disabled'].includes(status)) {
     cls += ' red';
-  } else if (['pending', 'running', 'pending_publish'].includes(status)) {
+  } else if (['pending', 'running', 'pending_publish', 'posting', 'processing'].includes(status)) {
     cls += ' orange';
   } else if (status === 'draft') {
     cls += ' gray';

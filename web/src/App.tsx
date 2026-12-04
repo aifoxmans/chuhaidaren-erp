@@ -144,6 +144,7 @@ function Layout() {
   const [tenants, setTenants] = useState<AdminTenant[]>([]);
   const viewTenant = getViewTenant();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [disabledKeys, setDisabledKeys] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -159,11 +160,25 @@ function Layout() {
   // in the config page apply immediately; the user menu closes on nav too.
   useEffect(() => {
     setUserMenuOpen(false);
+    setOpenGroup(null);
     api
       .menuConfig()
       .then((r) => setDisabledKeys(new Set(r.disabled_keys)))
       .catch(() => undefined);
   }, [location.pathname]);
+
+  useEffect(() => {
+    const dismiss = (event: MouseEvent) => {
+      if (!(event.target as Element).closest('.menu-group')) setOpenGroup(null);
+      if (!(event.target as Element).closest('.topnav-right')) setUserMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setOpenGroup(null); setUserMenuOpen(false); }
+    };
+    document.addEventListener('mousedown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('mousedown', dismiss); document.removeEventListener('keydown', escape); };
+  }, []);
 
   const groupDisabled = (g: MenuGroup) => disabledKeys.has(`g:${g.label}`);
   const itemDisabled = (g: MenuGroup, it: MenuItem) =>
@@ -209,12 +224,16 @@ function Layout() {
                 <div
                   key={g.label}
                   className={`menu-group${g.items.some((it) => itemActive(location.pathname, it)) ? ' active' : ''}`}
+                  data-open={openGroup === g.label}
+                  onMouseEnter={() => setOpenGroup(g.label)}
+                  onMouseLeave={() => setOpenGroup(null)}
+                  onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOpenGroup(null); }}
                 >
-                  <span className="menu-top">
+                  <button type="button" className="menu-top" aria-expanded={openGroup === g.label} aria-controls={`menu-${g.label}`} onClick={() => setOpenGroup(openGroup === g.label ? null : g.label)}>
                     {g.label}
                     <span className="caret">▾</span>
-                  </span>
-                  <div className="submenu">
+                  </button>
+                  <div id={`menu-${g.label}`} className="submenu">
                     {g.items.map((it) => (
                       <NavLink key={it.to + it.label} to={it.to} end={it.end} className={({ isActive }) => (isActive ? 'active' : '')}>
                         {it.label}
@@ -227,7 +246,7 @@ function Layout() {
           </nav>
           <div className="topnav-right">
             <span className="sc-menu-wrap">
-              <button className="user-chip" onClick={() => setUserMenuOpen(!userMenuOpen)} title={user?.email ?? ''}>
+              <button className="user-chip" aria-expanded={userMenuOpen} aria-label="账号菜单" onClick={() => setUserMenuOpen(!userMenuOpen)} title={user?.email ?? ''}>
                 <span className="user-avatar">{(user?.email ?? '?').slice(0, 1).toUpperCase()}</span>
                 <span className="user-chip-name">
                   {viewTenant ? `视角·${viewTenantName ?? '…'}` : (user?.email?.split('@')[0] ?? '')}

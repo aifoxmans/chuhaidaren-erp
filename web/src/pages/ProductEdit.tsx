@@ -4,6 +4,7 @@ import { api, currencySymbol, imgSrc } from '../api';
 import type { ProductDetail, ProductSku } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { ProductPhonePreview } from '../PhonePreview';
+import { skuInputError } from '../validation';
 
 const TT_STATUS_LABEL: Record<string, string> = {
   ACTIVATE: '在售',
@@ -381,6 +382,13 @@ export default function ProductEdit() {
 
   async function save(localOnly: boolean) {
     if (!id || !product) return;
+    if (!title.trim() || title.trim().length > 255) { setError('商品名称需为 1–255 个字符'); return; }
+    for (const sku of product.skus) {
+      const edit = skuEdits[sku.id];
+      if (!edit) continue;
+      const message = skuInputError(edit.price, edit.stock, sku.price_sale != null);
+      if (message) { setError(`${sku.sku_code || 'SKU'}：${message}`); return; }
+    }
     const body: Parameters<typeof api.editProduct>[1] = { local_only: localOnly };
     if (title !== product.title) body.title = title;
     if (descHtml !== descInit) body.description_html = descHtml;
@@ -421,6 +429,7 @@ export default function ProductEdit() {
         setError(
           `部分回写失败：${failed.map((f) => `${PART_LABEL[f.part] ?? f.part} — ${f.error ?? ''}`).join('；')}（成功部分已保存）`,
         );
+        return; // Keep failed edits and the platform error available for retry.
       } else {
         setNotice(
           (localOnly
