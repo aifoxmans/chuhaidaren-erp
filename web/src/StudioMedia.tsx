@@ -3,6 +3,7 @@ import { api, extractImageUrl, formatTime, imgSrc, studioVideo } from './api';
 import type { AiTask, ContentPost, ProductDetail } from './api';
 import { ErrorBox, SafeImg, StatusBadge } from './components';
 import { rankingItems, rankingSourceUrl, rankingTitle, recentRankingDate } from './ranking';
+import { imageVariants } from './imageSources';
 
 export const finishedVideo = (task?: AiTask) => !!task && ['completed','succeeded'].includes(task.status);
 export const errorMessage = (e: unknown) => e instanceof Error ? e.message : '请求失败，请重试';
@@ -44,7 +45,7 @@ export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentP
     : <p className="muted" role="status">正在读取视频…</p>;
 }
 
-interface Reference { url: string; title: string; image: string; embedded: boolean }
+interface Reference { url: string; title: string; image: string; embedded: boolean; productIds?:string[]; author?:string; alternatives?:string[]; productImage?:boolean }
 export function References({ product }: { product: ProductDetail | null }) {
   const rail = useRef<HTMLDivElement>(null);
   const [refs,setRefs] = useState<Reference[]>([]);
@@ -59,12 +60,29 @@ export function References({ product }: { product: ProductDetail | null }) {
     setRefs(own);
     if (!product?.shop_id) { setLoading(false); return; }
     setLoading(true);
-    api.analyticsBestselling(product.shop_id,'videos',recentRankingDate(),'7D').then(data => {
+    const shop=product.shop_id, date=recentRankingDate();
+    api.analyticsBestselling(shop,'videos',date,'7D').then(async data => {
       const rows = rankingItems(data,'videos') || [];
-      const ranked = rows.map(row => ({
-        url:rankingSourceUrl(row,'videos'),title:rankingTitle(row), image: extractImageUrl({cover_url:row.cover_url,video_cover:row.video_cover}), embedded:true,
-      })).filter(r=>r.url);
-      if (active) setRefs([...new Map([...own,...ranked].map(r=>[r.url,r])).values()].slice(0,16));
+      const ranked:Reference[] = rows.map(row => {
+        const linked=Array.isArray(row.product_infos)?row.product_infos:[];
+        return {url:rankingSourceUrl(row,'videos'),title:String(row.video_title || row.title || linked[0]?.product_name || rankingTitle(row)),
+          image:extractImageUrl({cover_url:row.cover_url || row.video_cover}), embedded:true,
+          author:typeof row.nick_name==='string'?row.nick_name:undefined,
+          productIds:linked.map(p=>String(p?.product_id || ''))};
+      }).filter(r=>r.url);
+      ranked.sort((a,b)=>Number(b.productIds?.includes(product.tiktok_product_id || '') || false)-Number(a.productIds?.includes(product.tiktok_product_id || '') || false));
+      const cards=[...new Map([...own,...ranked].map(r=>[r.url,r])).values()].slice(0,16);
+      if(!active)return;
+      setRefs(cards);
+      if(!cards.some(c=>!c.image && c.productIds?.length))return;
+      // Link product art only by the exact platform ID and label it separately from video covers.
+      const products=await api.analyticsBestselling(shop,'products',date,'7D').catch(()=>null);
+      if(!active)return;
+      const art=new Map((rankingItems(products,'products') || []).map(p=>[String(p.id || p.product_id),imageVariants(p.product_image,true)]));
+      setRefs(cards.map(card=>{
+        const urls=card.productIds?.map(id=>art.get(id)).find(list=>list?.length);
+        return !card.image && urls ? {...card,image:urls[0],alternatives:urls.slice(1),productImage:true} : card;
+      }));
     }).catch(e=>{ if(active) setError(errorMessage(e)); }).finally(()=>{ if(active) setLoading(false); });
     return () => { active=false; };
   }, [product,retry]);
@@ -74,8 +92,8 @@ export function References({ product }: { product: ProductDetail | null }) {
       {refs.length>1 && <div className="studio-arrows">{([-1,1] as const).map(dir=><button key={dir} aria-label={dir===1?'向右浏览参考视频':'向左浏览参考视频'}
         onClick={()=>rail.current?.scrollBy({left:dir*300,behavior:'smooth'})}>{dir===1?'→':'←'}</button>)}</div>}</div>
     {refs.length>0 && <div ref={rail} className="studio-references">{refs.map((r,i)=><button key={r.url} className="studio-reference" aria-pressed={selected===r.url} onClick={()=>setSelected(r.url)}>
-      <span className="studio-poster">{r.image && <SafeImg src={imgSrc(r.image)} alt="" />}<span aria-hidden="true">▶</span></span>
-      <span><small>{r.embedded?'带货视频榜':'商品素材'} · {i+1}</small><strong>{r.title}</strong></span></button>)}</div>}
+      <span className="studio-poster">{r.image && <SafeImg src={imgSrc(r.image)} fallbackSrcs={r.alternatives?.map(imgSrc)} alt="" />}{r.productImage && <em>关联商品图</em>}<span aria-hidden="true">▶</span></span>
+      <span><small>{r.author || (r.embedded?'带货视频榜':'商品素材')} · {i+1}</small><strong>{r.title}</strong></span></button>)}</div>}
     {loading && <p className="muted" role="status">正在读取店铺视频榜…</p>}
     {!refs.length && !loading && !error && <p className="studio-notice">{product?'当前店铺暂无可预览的参考视频。':'选择店铺商品后可浏览参考视频。'}</p>}
     {error && <p className="studio-notice">视频榜暂不可用 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
@@ -96,10 +114,11 @@ export function PostMedia({ post }: { post: ContentPost }) {
   return <p className="studio-notice">此历史记录没有可播放的素材。</p>;
 }
 
-export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh }: {
+export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh,scope }: {
   posts:ContentPost[];tasks:AiTask[];product:ProductDetail|null;onUse:(t:AiTask)=>void;error:string;onRefresh:()=>void;
+  scope:{all:boolean;setAll:(all:boolean)=>void;more:boolean;loadMore:()=>void};
 }) {
-  const [all,setAll] = useState(false);
+  const {all,setAll}=scope;
   const [selected,setSelected] = useState('');
   const postsHere = posts.filter(p=>all || !product || p.payload?.catalog_id===product.id || p.product_id_external===product.tiktok_product_id);
   const tasksHere = tasks.filter(t=>t.studio_input && (all || !product || t.input_ref===product.id));
@@ -122,6 +141,7 @@ export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh }: {
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
         <span><strong>{e.title || '无标题'}</strong><small>{formatTime(e.at)}</small><StatusBadge status={e.status}/></span></button>)}</div>
         : <div className="studio-phone-empty"><strong>还没有创作记录</strong><p>生成的视频和已提交运营的作品会出现在这里。</p></div>}
+      {!entry && scope.more && <button className="btn small" onClick={scope.loadMore}>加载更早记录</button>}
       </div><div className="studio-home-line"/></div>
   </aside>;
 }

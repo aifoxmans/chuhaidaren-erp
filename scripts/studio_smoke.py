@@ -96,6 +96,10 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert submit({**manual,'request_id': str(uuid4()),'mode':'photo','images':['https://example.test/p.jpg']})['code'] == 0
         posts = request('/api/content/posts', token=token)[1]['data']
         assert any(p['id'] == manual['request_id'] and p['creator_id'] is None for p in posts)
+        assert request(f'/api/content/posts?product_id={product}', token=token)[1]['data']
+        assert not request(f'/api/content/posts?product_id={uuid4()}', token=token)[1]['data']
+        assert request(f'/api/ai/tasks?product_id={product}&studio=true', token=token)[1]['data']['items'][0]['id'] == job
+        assert not request('/api/ai/tasks?offset=100&studio=true', token=token)[1]['data']['items']
     finally:
         server.shutdown()
         server.server_close()

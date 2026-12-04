@@ -373,8 +373,10 @@ pub(crate) async fn process(
     }
     let mut tx = state.pool.begin().await?;
     let mut row: QueuedVideo = sqlx::query_as("SELECT creator_id,caption,product_id_external,anchor_title,file_id,precheck_status,precheck_task_id,payload
-        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' FOR UPDATE")
-        .bind(id).bind(tenant).fetch_optional(&mut *tx).await?.ok_or_else(|| ApiError::bad("任务已处理或不可发布"))?;
+        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' FOR UPDATE NOWAIT")
+        .bind(id).bind(tenant).fetch_optional(&mut *tx).await.map_err(|e| {
+            if e.as_database_error().and_then(|d| d.code()).as_deref()==Some("55P03") { ApiError::bad("另一项操作正在处理该任务，请稍后刷新") } else { e.into() }
+        })?.ok_or_else(|| ApiError::bad("任务已处理或不可发布"))?;
     let creator = row
         .creator_id
         .or(assign)

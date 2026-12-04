@@ -25,7 +25,8 @@
 .studio-reference[aria-pressed=true] {border-color:#007e78}
 .studio-reference>span:last-child {display:grid;gap:4px;padding:8px}
 .studio-reference strong,.studio-history-list strong {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.studio-poster {display:grid;place-items:center;height:69px;position:relative;overflow:hidden;background:#203d43;color:#fff}
+.studio-poster {display:grid;place-items:center;height:86px;position:relative;overflow:hidden;background:#203d43;color:#fff}
+.studio-poster em {position:absolute;left:4px;bottom:4px;padding:1px 4px;color:white;background:#17343be0;font-size:10px;font-style:normal;border-radius:3px}
 .studio-poster img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .studio-poster span {z-index:1;border:1px solid #ffffff90;border-radius:50%;background:#16343bc9;padding:5px 8px;font-size:12px}
 .studio-reference-view {margin-top:12px;border-top:1px solid #e0e7e8;padding-top:10px}

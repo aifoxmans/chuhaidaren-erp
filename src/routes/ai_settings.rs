@@ -4,7 +4,7 @@ use crate::{
     error::{ok, ApiError, ApiResult},
     AppState,
 };
-use axum::{extract::State, Json};
+use axum::{extract::{State, Query}, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -73,13 +73,17 @@ pub async fn test_settings(State(state): State<AppState>, user: AuthUser) -> Api
 }
 
 /// GET /api/ai/tasks — this tenant's async AI tasks (newest first).
-pub async fn list_tasks(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct TaskQuery { product_id: Option<uuid::Uuid>, offset: Option<i64>, studio: Option<bool> }
+pub async fn list_tasks(State(state): State<AppState>, user: AuthUser, Query(q): Query<TaskQuery>) -> ApiResult<Json<Value>> {
     let rows: Vec<(uuid::Uuid, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>, Option<Value>)> =
         sqlx::query_as(
             "SELECT id, kind, model, gateway_task_id, status, input_ref, result_url, error, created_at, studio_input
-             FROM ai_tasks WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100",
+             FROM ai_tasks WHERE tenant_id = $1 AND ($2::text IS NULL OR input_ref=$2)
+             AND (NOT $3 OR studio_input IS NOT NULL) ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET $4",
         )
         .bind(user.tenant_id)
+        .bind(q.product_id.map(|id|id.to_string())).bind(q.studio.unwrap_or(false)).bind(q.offset.unwrap_or(0).max(0))
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(json!({

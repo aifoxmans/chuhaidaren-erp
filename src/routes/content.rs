@@ -363,6 +363,8 @@ pub async fn create_photo_task(
 pub struct ListPostsQuery {
     pub status: Option<String>,
     pub kind: Option<String>,
+    pub product_id: Option<Uuid>,
+    pub offset: Option<i64>,
 }
 
 pub async fn list_posts(
@@ -377,11 +379,15 @@ pub async fn list_posts(
              WHERE tenant_id = $1
                AND ($2::text IS NULL OR status = $2)
                AND ($3::text IS NULL OR kind = $3)
-             ORDER BY created_at DESC LIMIT 100",
+               AND ($4::uuid IS NULL OR payload->>'catalog_id'=$4::uuid::text OR
+                 product_id_external=(SELECT NULLIF(tiktok_product_id,'') FROM products WHERE id=$4 AND tenant_id=$1))
+             ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET $5",
         )
         .bind(user.tenant_id)
         .bind(q.status.as_deref())
         .bind(q.kind.as_deref())
+        .bind(q.product_id)
+        .bind(q.offset.unwrap_or(0).max(0))
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(rows

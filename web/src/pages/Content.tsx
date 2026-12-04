@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, imgSrc } from '../api';
 import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop } from '../api';
@@ -6,6 +6,7 @@ import { ErrorBox, SafeImg, StatusBadge } from '../components';
 import { HistoryPhone, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import { isHttpUrl } from '../validation';
 import '../studio.css';
+import { useStudioHistory } from '../useStudioHistory';
 
 type Mode = 'ai' | 'upload' | 'photo';
 const modes: [Mode,string][] = [['ai','AI 视频'],['upload','上传视频'],['photo','图文编辑']];
@@ -53,18 +54,9 @@ export default function Content() {
   const [creators,setCreators] = useState<Creator[]>([]);
   const [model,setModel] = useState('');
   const [configured,setConfigured] = useState(false);
-  const [posts,setPosts] = useState<ContentPost[]>([]);
-  const [tasks,setTasks] = useState<AiTask[]>([]);
+  const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id);
   const [error,setError] = useState('');
-  const [historyError,setHistoryError] = useState('');
   const [reload,setReload] = useState(0);
-  const refresh = useCallback(async ()=>{
-    const [p,t] = await Promise.allSettled([api.contentPosts(),api.aiTasks()]);
-    if(p.status==='fulfilled') setPosts(p.value);
-    if(t.status==='fulfilled') setTasks(t.value.items);
-    setHistoryError([p,t].flatMap(r=>r.status==='rejected'?[errorMessage(r.reason)]:[]).join(' · '));
-  },[]);
-  useEffect(()=>{void refresh();},[refresh]);
   useEffect(()=>{
     setError('');let active=true;
     const onError = (e:unknown)=>{if(active)setError(errorMessage(e));};
@@ -91,15 +83,16 @@ export default function Content() {
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
       <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} configured={configured}
-        posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} historyError={historyError}/>}
+        posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
   </main>;
 }
 
 interface StudioProps {
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
+  scope:ReturnType<typeof useStudioHistory>['scope'];
 }
-function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,refresh,historyError}:StudioProps) {
+function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   const [prompt,setPrompt] = useState('');
   const [ratio,setRatio] = useState('9:16');
@@ -188,16 +181,17 @@ function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,re
           <button disabled={!i} aria-label={'前移第 '+(i+1)+' 张'} onClick={()=>{const copy=[...images];[copy[i-1],copy[i]]=[copy[i],copy[i-1]];setImages(copy);}}>←</button>
           <button aria-label={'移除第 '+(i+1)+' 张'} onClick={()=>setImages(images.filter((_,j)=>j!==i))}>移除</button></div></div>)}</div></div>}
     </section>
-    <section className="studio-card studio-fields"><h2>发布预选</h2><div className="studio-inputs"><label>发布账号<select className="input" value={creator} onChange={e=>setCreator(e.target.value)}>
+    <section className="studio-card studio-fields"><h2>发布预选</h2><div className="studio-inputs"><label>发布账号<select className="input" aria-label="发布账号" value={creator} onChange={e=>setCreator(e.target.value)}>
       <option value="">由运营分配</option>{creators.map(c=><option key={c.id} value={c.id}>{c.nickname || c.username || c.creator_open_id}</option>)}</select></label>
       <label>商品锚点<input className="input" value={anchor} onChange={e=>setAnchor(clip(e.target.value,30))}/><small>{Array.from(anchor).length} / 30</small></label></div>
       <label>发布标题 / 文案<textarea className="input" rows={3} value={caption} onChange={e=>setCaption(clip(e.target.value,2200))}/></label>
       {mode!=='photo' ? <label className="studio-check"><input type="checkbox" checked={precheck} onChange={e=>setPrecheck(e.target.checked)}/> 提交后进行视频预检</label>
         : <p className="studio-notice">图文将进入运营任务列表，可预览图集并由运营人员手动发布。</p>}
       {precheck && !creator && mode!=='photo' && <small>运营分配达人账号后即可发起平台预检。</small>}
+      {product && !product.tiktok_product_id && <small>此商品尚未取得平台商品 ID，可先提交创作，待商品上架后进行预检和发布。</small>}
     </section></fieldset><ErrorBox message={error}/>
     <div className="studio-submit">{submitted ? <><div role="status">{success}</div><Link className="btn primary" to={'/content-ops?kind='+(mode==='photo'?'photo':'video')+'#tasks'}>查看运营任务</Link>
       <button className="btn" onClick={()=>{setSubmitted('');setSuccess('');setFile(undefined);setTaskId('');setImages([]);requestId.current=crypto.randomUUID();}}>继续创作</button></> :
       <><small>提交后由运营人员确认发布。</small><button className="btn primary" disabled={!!busy || !product} onClick={()=>void submit()}>{busy==='submit'?'正在提交…':'提交运营'}</button></>}</div>
-  </div><HistoryPhone posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} onRefresh={()=>void refresh()}/></div>;
+  </div><HistoryPhone posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={()=>void refresh()}/></div>;
 }
