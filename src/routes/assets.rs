@@ -110,6 +110,15 @@ pub struct BrandBody {
     pub notes: Option<String>,
 }
 
+async fn validate_brand_shop(state: &AppState, tenant_id: Uuid, shop_id: Option<Uuid>) -> ApiResult<()> {
+    if let Some(id) = shop_id {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM shops WHERE id = $1 AND tenant_id = $2)")
+            .bind(id).bind(tenant_id).fetch_one(&state.pool).await?;
+        if !exists { return Err(ApiError::not_found("shop not found")); }
+    }
+    Ok(())
+}
+
 pub async fn brand_create(
     State(state): State<AppState>,
     user: AuthUser,
@@ -118,6 +127,7 @@ pub async fn brand_create(
     if b.name.trim().is_empty() {
         return Err(ApiError::bad("name is required"));
     }
+    validate_brand_shop(&state, user.tenant_id, b.shop_id).await?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO brand_profiles (tenant_id, shop_id, name, logo_url, primary_color,
                                      visual_keywords, positioning, tone, audience, banned_words, notes)
@@ -148,6 +158,7 @@ pub async fn brand_update(
     if b.name.trim().is_empty() {
         return Err(ApiError::bad("name is required"));
     }
+    validate_brand_shop(&state, user.tenant_id, b.shop_id).await?;
     let n = sqlx::query(
         "UPDATE brand_profiles SET shop_id = $3, name = $4, logo_url = $5,
                 primary_color = $6, visual_keywords = $7, positioning = $8,
@@ -208,6 +219,9 @@ pub async fn knowledge_get(
     user: AuthUser,
     Path(product_id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND tenant_id = $2)")
+        .bind(product_id).bind(user.tenant_id).fetch_one(&state.pool).await?;
+    if !exists { return Err(ApiError::not_found("product not found")); }
     let row: Option<KnowledgeRow> = sqlx::query_as(
         "SELECT product_id, selling_points, scenarios, audience, faq, materials, updated_at
          FROM product_knowledge WHERE tenant_id = $1 AND product_id = $2",

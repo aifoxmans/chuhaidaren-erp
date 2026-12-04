@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import type { OptimizeRecord } from '../api';
 import { ErrorBox, Loading } from '../components';
@@ -64,7 +64,10 @@ export default function Optimize() {
       setUsedWords(r.used_words ?? []);
       setNotes(typeof r.notes === 'string' ? r.notes : '');
       setWarnings(r.warnings ?? []);
-      await load();
+      // Refresh history only: reloading context here overwrote the newly
+      // generated title/description with the old product text.
+      const records = await api.optimizeRecords(id);
+      setRecords(records.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : '生成失败');
     } finally {
@@ -74,6 +77,7 @@ export default function Optimize() {
 
   async function apply() {
     if (!recordId) return;
+    if (!editTitle.trim() || editTitle.trim().length > 255) { setError('商品标题须为 1–255 个字符'); return; }
     if (!window.confirm('确认将右侧内容回写？站点商品会直接提交到 TikTok，草稿商品更新本地数据。')) return;
     setBusy(true);
     setError('');
@@ -82,6 +86,7 @@ export default function Optimize() {
       const r = await api.optimizeApply(recordId, editTitle, editDesc);
       setWarnings(r.warnings ?? []);
       setMsg('已回写');
+      setRecordId('');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : '回写失败');
@@ -97,6 +102,7 @@ export default function Optimize() {
     try {
       await api.optimizeRollback(rid);
       setMsg('已回滚');
+      setRecordId('');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : '回滚失败');
@@ -113,6 +119,7 @@ export default function Optimize() {
 
   return (
     <div>
+      <p><Link to={`/products/${id}`}>← 返回商品详情</Link></p>
       <h1 className="page-title">AI 优化</h1>
       <p className="page-desc">
         {ctx.product.scope === 'site' ? '站点商品：官方诊断/SEO/推荐 + AI 生成，确认后回写 TikTok。' : '草稿商品：仅 AI 生成，确认后更新本地草稿。'}所有回写均需人工确认，并留版本可回滚。
@@ -158,7 +165,7 @@ export default function Optimize() {
 
       <div className="card">
         <h3>前后对比（右侧可编辑，确认后才回写）</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+        <div className="compare-grid">
           <div>
             <div className="form-row">
               <label>原标题</label>

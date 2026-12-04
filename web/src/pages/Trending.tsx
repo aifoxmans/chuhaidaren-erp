@@ -3,6 +3,8 @@ import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, Shop } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
 import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
+import { useDialog, useLatestRequest } from '../hooks';
+import { rankingItems, rankingKey, rankingTitle } from '../ranking';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
 
@@ -14,36 +16,12 @@ const KIND_TABS: [Kind, string][] = [
 ];
 
 interface TrendItem {
+  kind: Kind;
   key: string;
   title: string;
   image: string;
   stats: { label: string; value: string }[];
   raw: Record<string, unknown>;
-}
-
-function findArray(v: unknown, depth: number): Record<string, unknown>[] | null {
-  if (Array.isArray(v)) {
-    const objs = v.filter(
-      (x) => x !== null && typeof x === 'object' && !Array.isArray(x),
-    ) as Record<string, unknown>[];
-    return objs.length > 0 ? objs : null;
-  }
-  if (v !== null && typeof v === 'object' && depth > 0) {
-    for (const val of Object.values(v as Record<string, unknown>)) {
-      const found = findArray(val, depth - 1);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
-function firstStr(o: Record<string, unknown>, keys: string[]): string {
-  for (const k of keys) {
-    const v = o[k];
-    if (typeof v === 'string' && v) return v;
-    if (typeof v === 'number') return String(v);
-  }
-  return '';
 }
 
 const STAT_LABELS: Record<string, string> = {
@@ -65,21 +43,9 @@ const STAT_LABELS: Record<string, string> = {
   price: '价格',
 };
 
-function toItem(o: Record<string, unknown>, kind: Kind, idx: number): TrendItem {
-  const key =
-    firstStr(o, ['video_id', 'creator_id', 'product_id', 'live_id', 'room_id', 'id']) ||
-    `${kind}-${idx}`;
-  const title =
-    firstStr(o, [
-      'title',
-      'video_title',
-      'name',
-      'creator_name',
-      'nickname',
-      'product_name',
-      'room_title',
-      'live_title',
-    ]) || '(无标题)';
+function toItem(o: Record<string, unknown>, kind: Kind): TrendItem {
+  const key = rankingKey(o, kind);
+  const title = rankingTitle(o);
   const image = extractImageUrl(o);
   const stats: { label: string; value: string }[] = [];
   for (const [k, label] of Object.entries(STAT_LABELS)) {
@@ -92,7 +58,7 @@ function toItem(o: Record<string, unknown>, kind: Kind, idx: number): TrendItem 
   if (typeof o['gmv_range'] === 'string' && o['gmv_range']) {
     stats.unshift({ label: 'GMV', value: o['gmv_range'] });
   }
-  return { key, title, image, stats, raw: o };
+  return { kind, key, title, image, stats, raw: o };
 }
 
 function scalarText(v: unknown): string {
@@ -123,6 +89,9 @@ export default function Trending() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [savingFavorite, setSavingFavorite] = useState(false);
+  const beginRequest = useLatestRequest();
+  const drawerRef = useDialog(!!detail, () => setDetail(null));
 
   const favKind = `trend_${kind}`;
   const favKeys = useMemo(
@@ -141,8 +110,8 @@ export default function Trending() {
     try {
       const r = await api.oppFavorites();
       setFavorites(r.items.filter((f) => f.kind.startsWith('trend_')));
-    } catch {
-      /* auxiliary */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '刷新收藏失败，请重试');
     }
   }, []);
 
@@ -163,6 +132,8 @@ export default function Trending() {
 
   const load = useCallback(async () => {
     if (!shopId) return;
+    const isCurrent = beginRequest();
+    if (!date) { setError('请选择榜单日期'); setBusy(false); return; }
     setBusy(true);
     setError('');
     try {
@@ -173,20 +144,22 @@ export default function Trending() {
         slot,
         kind === 'creators' ? authorType : undefined,
       );
-      const arr = findArray(data, 3);
-      setItems((arr ?? []).map((o, i) => toItem(o, kind, i)));
+      if (!isCurrent()) return;
+      const arr = rankingItems(data, kind);
+      setItems((arr ?? []).map((o) => toItem(o, kind)));
       setNote(
         arr
           ? ''
           : '榜单接口未返回可识别的列表（原始数据可在 数据中心 查看）',
       );
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : '加载榜单失败');
       setItems([]);
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
-  }, [shopId, kind, date, slot, authorType]);
+  }, [shopId, kind, date, slot, authorType, beginRequest]);
 
   useEffect(() => {
     if (shopId) void load();
@@ -202,6 +175,9 @@ export default function Trending() {
   }, [items, filter]);
 
   async function toggleFav(item: TrendItem) {
+    if (savingFavorite) return;
+    setSavingFavorite(true);
+    setError('');
     try {
       if (favKeys.has(item.key)) {
         await api.oppFavoriteRemove(favKind, item.key);
@@ -220,15 +196,22 @@ export default function Trending() {
       await loadFavorites();
     } catch (err) {
       setError(err instanceof Error ? err.message : '收藏操作失败');
+    } finally {
+      setSavingFavorite(false);
     }
   }
 
   async function removeFav(f: OppFavorite) {
+    if (savingFavorite) return;
+    setSavingFavorite(true);
+    setError('');
     try {
       await api.oppFavoriteRemove(f.kind, f.item_key);
       await loadFavorites();
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setSavingFavorite(false);
     }
   }
 
@@ -240,6 +223,7 @@ export default function Trending() {
       raw?: Record<string, unknown>;
     };
     setDetail({
+      kind: f.kind.replace('trend_', '') as Kind,
       key: f.item_key,
       title: p.title ?? f.item_key,
       image: p.image ?? '',
@@ -378,12 +362,16 @@ export default function Trending() {
           ) : (
             <div className="mob-grid">
               {visible.map((item, i) => (
-                <div className="mob-card" key={item.key} onClick={() => setDetail(item)}>
+                <div className="mob-card" key={item.key}>
                   <SafeImg src={imgSrc(item.image)} alt="" />
                   <div className="mob-shade" />
+                  <button className="mob-detail" aria-label={`详情：${item.title}`} onClick={() => setDetail(item)} />
                   <span className={`rank-badge mob-rank${i < 3 ? ' top' : ''}`}>TOP {i + 1}</span>
                   <button
                     className="mob-fav"
+                    aria-label={favKeys.has(item.key) ? '取消收藏' : '收藏'}
+                    aria-pressed={favKeys.has(item.key)}
+                    disabled={savingFavorite}
                     title={favKeys.has(item.key) ? '取消收藏' : '收藏'}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -415,7 +403,7 @@ export default function Trending() {
       {detail && (
         <>
           <div className="sc-drawer-mask" onClick={() => setDetail(null)} />
-          <div className="sc-drawer" style={{ width: 440 }}>
+          <div ref={drawerRef} aria-label="榜单详情" className="sc-drawer" style={{ width: 440 }}>
             <div className="sc-drawer-head">
               <span>详情</span>
               <button className="btn" onClick={() => setDetail(null)}>
@@ -426,7 +414,7 @@ export default function Trending() {
               <div className="sub-text" style={{ textAlign: 'center', marginBottom: 8 }}>
                 手机端展示效果
               </div>
-              {kind === 'products' ? (
+              {detail.kind === 'products' ? (
                 <ProductPhonePreview
                   images={detail.image ? [detail.image] : []}
                   title={detail.title}

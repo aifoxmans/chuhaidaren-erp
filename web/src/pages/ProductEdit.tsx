@@ -4,6 +4,7 @@ import { api, currencySymbol, imgSrc } from '../api';
 import type { ProductDetail, ProductSku } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { ProductPhonePreview } from '../PhonePreview';
+import { skuInputError } from '../validation';
 
 const TT_STATUS_LABEL: Record<string, string> = {
   ACTIVATE: '在售',
@@ -345,7 +346,7 @@ export default function ProductEdit() {
   const raw = asRecord(product.raw_payload);
   const ttStatus = strOf(raw?.status);
   const ttId = strOf(raw?.id);
-  const isSite = product.source === 'tiktok_sync';
+  const isSite = product.status === 'site_product' || product.source === 'tiktok_sync';
   const sym = currencySymbol(product.currency);
 
   function skuEditOf(sku: ProductSku) {
@@ -381,6 +382,14 @@ export default function ProductEdit() {
 
   async function save(localOnly: boolean) {
     if (!id || !product) return;
+    setNotice('');
+    if (!title.trim() || title.trim().length > 255) { setError('商品名称需为 1–255 个字符'); return; }
+    for (const sku of product.skus) {
+      const edit = skuEdits[sku.id];
+      if (!edit) continue;
+      const message = skuInputError(edit.price, edit.stock, sku.price_sale != null);
+      if (message) { setError(`${sku.sku_code || 'SKU'}：${message}`); return; }
+    }
     const body: Parameters<typeof api.editProduct>[1] = { local_only: localOnly };
     if (title !== product.title) body.title = title;
     if (descHtml !== descInit) body.description_html = descHtml;
@@ -395,7 +404,12 @@ export default function ProductEdit() {
           values: a.values.filter((v) => v.name.trim() !== ''),
         }));
     }
-    if (JSON.stringify(pkg) !== pkgInit) body.package = { ...pkg };
+    if (JSON.stringify(pkg) !== pkgInit) {
+      if ([pkg.weight_value, pkg.length, pkg.width, pkg.height].some((v) => v.trim() !== '' && (!Number.isFinite(Number(v)) || Number(v) <= 0))) {
+        setError('包裹重量和尺寸必须大于 0'); return;
+      }
+      body.package = { ...pkg };
+    }
     if (JSON.stringify(comp) !== compInit) body.compliance = { ...comp };
     const hasChange =
       body.title !== undefined ||
@@ -421,6 +435,7 @@ export default function ProductEdit() {
         setError(
           `部分回写失败：${failed.map((f) => `${PART_LABEL[f.part] ?? f.part} — ${f.error ?? ''}`).join('；')}（成功部分已保存）`,
         );
+        return; // Keep failed edits and the platform error available for retry.
       } else {
         setNotice(
           (localOnly
@@ -460,7 +475,7 @@ export default function ProductEdit() {
         )}
         <div style={{ flex: 1 }} />
         <button className="btn" disabled={busy !== ''} onClick={() => void save(true)}>
-          {busy === 'local' ? '保存中…' : '另存为草稿'}
+          {busy === 'local' ? '保存中…' : '仅保存本地'}
         </button>
         <button className="btn teal" disabled={busy !== ''} onClick={() => void save(false)}>
           {busy === 'save' ? '更新中…' : '更新'}
@@ -469,7 +484,7 @@ export default function ProductEdit() {
       <div className="sub-text" style={{ marginBottom: 10 }}>
         店铺：{product.shop_name}
         {ttId ? ` · TikTok 商品 ID：${ttId}` : ''}
-        {isSite ? ' · 「更新」回写 TikTok（标题/描述/价格走 partial_edit，库存走库存更新接口）；「另存为草稿」只存本地' : ' · 本地商品，保存仅作用于 ERP'}
+        {isSite ? ' · 「更新」同步到 TikTok；「仅保存本地」更新当前 ERP 记录，不创建新草稿。' : ' · 本地商品，保存仅作用于 ERP'}
       </div>
       <ErrorBox message={error} />
       {notice && <div className="alert success">{notice}</div>}
@@ -622,7 +637,7 @@ export default function ProductEdit() {
                 应用
               </button>
             </div>
-            <table className="tbl">
+            <div className="tbl-wrap"><table className="tbl">
               <thead>
                 <tr>
                   <th>规格</th>
@@ -670,7 +685,7 @@ export default function ProductEdit() {
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
           </div>
 
           {/* 物流信息 */}

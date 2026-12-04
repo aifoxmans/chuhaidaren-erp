@@ -12,6 +12,8 @@ import type {
   SiteProductSku,
 } from '../api';
 import { ErrorBox, Loading, Pagination, StatusBadge, SafeImg } from '../components';
+import { useDebouncedValue, useDialog, useLatestRequest } from '../hooks';
+import { priceRangeError, skuInputError } from '../validation';
 
 const PAGE_SIZE = 100;
 
@@ -149,6 +151,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   const [quality, setQuality] = useState('');
   const [draftQuality, setDraftQuality] = useState('');
   const [menu, setMenu] = useState<string | null>(null);
+  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [skuEdits, setSkuEdits] = useState<Record<string, SkuEdit>>({});
@@ -157,14 +160,19 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
+  const beginRequest = useLatestRequest();
+  const query = useDebouncedValue(q.trim());
+  const [filterError, setFilterError] = useState('');
+  const drawerRef = useDialog(drawerOpen, () => setDrawerOpen(false));
 
   const load = useCallback(async () => {
+    const isCurrent = beginRequest();
     setLoading(true);
     try {
       const res = await api.productsOfficial({
         tab,
         shop_id: shopId || undefined,
-        q: q || undefined,
+        q: query || undefined,
         page,
         page_size: PAGE_SIZE,
         sort,
@@ -173,17 +181,19 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
         price_max: priceMax ? Number(priceMax) : undefined,
         quality: quality || undefined,
       });
+      if (!isCurrent()) return;
       setItems(res.items);
+      setSelected((current) => new Set([...current].filter((id) => res.items.some((item) => item.id === id))));
       setTotal(res.total);
       setTabCounts(res.tab_counts);
       setSoldoutCount(res.soldout_count ?? 0);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败');
+      if (isCurrent()) setError(err instanceof Error ? err.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [tab, shopId, q, page, sort, stockFilter, priceMin, priceMax, quality]);
+  }, [tab, shopId, query, page, sort, stockFilter, priceMin, priceMax, quality, beginRequest]);
 
   useEffect(() => {
     void load();
@@ -193,10 +203,12 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   useEffect(() => {
     if (!menu) return;
     function onDoc(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
+      if (!(e.target as Element).closest('.sc-menu-wrap')) setMenu(null);
     }
+    function onKey(e: KeyboardEvent) { if (e.key === 'Escape') setMenu(null); }
     document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
   }, [menu]);
 
   function changeTab(key: ProductTab) {
@@ -240,7 +252,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
 
   async function toggleDelete(p: SiteProductItem) {
     const isDeleted = p.tiktok_status === 'DELETED';
-    const verb = isDeleted ? '恢复' : p.tiktok_status === 'ACTIVATE' ? '下架' : '删除';
+    const verb = isDeleted ? '恢复' : '删除';
     if (!window.confirm(isDeleted ? `确认在 TikTok 恢复商品「${p.title}」？` : `确认在 TikTok ${verb}商品「${p.title}」？（经平台删除接口执行，之后可在已删除页签恢复。）`)) return;
     setBusy(p.id);
     setError('');
@@ -275,8 +287,9 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
     }
     setBusy('');
     setSelected(new Set());
-    if (failures.length > 0) setError(`部分失败 — ${failures.join('；')}`);
     await load();
+    if (failures.length > 0) setError(`部分失败 — ${failures.join('；')}`);
+    else setNotice(`已${recover ? '恢复' : '删除'} ${targets.length} 件商品`);
   }
 
   async function syncProducts() {
@@ -310,13 +323,15 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   function skuDirty(sku: SiteProductSku): boolean {
     const e = skuEdits[sku.id];
     if (!e) return false;
-    const priceChanged = e.price !== '' && Number(e.price) !== sku.price_sale;
-    const stockChanged = e.stock !== '' && Number(e.stock) !== sku.stock;
+    const priceChanged = e.price !== (sku.price_sale == null ? '' : String(sku.price_sale));
+    const stockChanged = e.stock !== String(sku.stock);
     return priceChanged || stockChanged;
   }
 
   async function saveSku(p: SiteProductItem, sku: SiteProductSku) {
     const e = skuEditOf(sku);
+    const validation = skuInputError(e.price, e.stock, sku.price_sale != null);
+    if (validation) { setError(validation); return; }
     const body: { sku_id: string; price?: number; stock?: number } = { sku_id: sku.id };
     if (e.price !== '' && Number(e.price) !== sku.price_sale) body.price = Number(e.price);
     if (e.stock !== '' && Number(e.stock) !== sku.stock) body.stock = Number(e.stock);
@@ -328,6 +343,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
       const failed = res.results.filter((r) => !r.ok);
       if (failed.length > 0) {
         setError(`SKU 保存部分失败：${failed.map((f) => `${f.part} — ${f.error ?? ''}`).join('；')}`);
+        return;
       } else {
         setNotice('SKU 已保存并回写 TikTok');
       }
@@ -389,7 +405,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
         <button className="btn" disabled={busy !== ''} onClick={() => void syncProducts()}>
           {busy === 'sync' ? '提交中…' : '同步产品'}
         </button>
-        <button className="btn teal" onClick={onAddProduct}>添加商品</button>
+        <button className="btn teal" onClick={onAddProduct}>草稿 / 待发布</button>
       </div>
 
       <div className="tabs sc-tabs">
@@ -434,6 +450,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
             setDraftPriceMin(priceMin);
             setDraftPriceMax(priceMax);
             setDraftQuality(quality);
+            setFilterError('');
             setDrawerOpen(true);
           }}
         >
@@ -565,9 +582,13 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                           编辑
                         </button>{' '}
                         <span className="sc-menu-wrap">
-                          <button className="btn small" onClick={() => setMenu(menu === p.id ? null : p.id)}>···</button>
+                          <button className="btn small" aria-label={`更多操作：${p.title}`} aria-expanded={menu === p.id} onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setMenuPosition({ top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 216)), left: Math.max(8, Math.min(rect.right - 210, window.innerWidth - 218)) });
+                            setMenu(menu === p.id ? null : p.id);
+                          }}>···</button>
                           {menu === p.id && (
-                            <div className="sc-menu">
+                            <div className="sc-menu" style={{ position: 'fixed', right: 'auto', ...menuPosition }}>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/optimize`); }}>AI 优化</button>
@@ -578,7 +599,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                                 disabled={busy !== ''}
                                 onClick={() => { setMenu(null); void toggleDelete(p); }}
                               >
-                                {p.tiktok_status === 'DELETED' ? '恢复' : p.tiktok_status === 'ACTIVATE' ? '下架' : '删除'}
+                                {p.tiktok_status === 'DELETED' ? '恢复' : '删除'}
                               </button>
                             </div>
                           )}
@@ -711,12 +732,13 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
       {drawerOpen && (
         <div>
           <div className="sc-drawer-mask" onClick={() => setDrawerOpen(false)} />
-          <div className="sc-drawer">
+          <div ref={drawerRef} aria-label="商品筛选条件" className="sc-drawer">
             <div className="sc-drawer-head">
               <span>筛选条件</span>
-              <button className="link-btn" onClick={() => setDrawerOpen(false)}>✕</button>
+              <button className="link-btn" aria-label="关闭筛选条件" onClick={() => setDrawerOpen(false)}>✕</button>
             </div>
             <div className="sc-drawer-body">
+              <ErrorBox message={filterError} />
               <div className="sc-filter-sec">
                 <div className="sec-title">发品质量</div>
                 <div className="sc-radio-row">
@@ -830,6 +852,8 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
               <button
                 className="btn teal"
                 onClick={() => {
+                  const message = priceRangeError(draftPriceMin, draftPriceMax);
+                  if (message) { setFilterError(message); return; }
                   setStockFilter(draftStock);
                   setPriceMin(draftPriceMin);
                   setPriceMax(draftPriceMax);
@@ -873,26 +897,31 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
   const [shopId, setShopId] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const beginRequest = useLatestRequest();
+  const query = useDebouncedValue(q.trim());
 
   const load = useCallback(async () => {
+    const isCurrent = beginRequest();
     setLoading(true);
     try {
       const res = await api.products({
         status,
         shop_id: shopId || undefined,
-        q: q || undefined,
+        q: query || undefined,
         page,
         page_size: PAGE_SIZE,
       });
+      if (!isCurrent()) return;
       setItems(res.items);
       setTotal(res.total);
       setError('');
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [status, shopId, q, page]);
+  }, [status, shopId, query, page, beginRequest]);
 
   useEffect(() => {
     void load();

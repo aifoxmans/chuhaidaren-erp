@@ -170,7 +170,7 @@ pub async fn list_products(
                      FROM order_items oi JOIN orders o ON o.id = oi.order_id
                      WHERE o.tenant_id = $1 GROUP BY 1
                  ) sales ON sales.tt_id = p.tiktok_product_id
-                 WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+                 WHERE p.tenant_id = $1 AND (p.source = 'tiktok_sync' OR p.status = 'site_product')
                    AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
                    AND ($3::uuid IS NULL OR p.shop_id = $3)
                    AND (p.title ILIKE $4 OR p.tiktok_product_id = $10
@@ -233,7 +233,7 @@ pub async fn list_products(
         let sales_map: std::collections::HashMap<String, (i64, Option<f64>)> =
             sales_rows.into_iter().map(|(k, c, a)| (k, (c, a))).collect();
         let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM products p WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+            "SELECT COUNT(*) FROM products p WHERE p.tenant_id = $1 AND (p.source = 'tiktok_sync' OR p.status = 'site_product')
                AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
                AND ($3::uuid IS NULL OR p.shop_id = $3)
                AND (p.title ILIKE $4 OR p.tiktok_product_id = $5
@@ -266,7 +266,7 @@ pub async fn list_products(
         .await?;
         // 售罄 chip count: sold-out products inside the same tab/shop/search scope
         let soldout_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM products p WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+            "SELECT COUNT(*) FROM products p WHERE p.tenant_id = $1 AND (p.source = 'tiktok_sync' OR p.status = 'site_product')
                AND ($2::text[] IS NULL OR p.raw_payload->>'status' = ANY($2))
                AND ($3::uuid IS NULL OR p.shop_id = $3)
                AND (p.title ILIKE $4 OR p.tiktok_product_id = $5
@@ -284,7 +284,7 @@ pub async fn list_products(
         // tab counts across the tenant's synced products (shop filter applies)
         let count_rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT COALESCE(raw_payload->>'status',''), COUNT(*) FROM products
-             WHERE tenant_id = $1 AND source = 'tiktok_sync' AND ($2::uuid IS NULL OR shop_id = $2)
+             WHERE tenant_id = $1 AND (source = 'tiktok_sync' OR status = 'site_product') AND ($2::uuid IS NULL OR shop_id = $2)
              GROUP BY 1",
         )
         .bind(user.tenant_id)
@@ -523,7 +523,7 @@ pub struct EditPackageReq {
 
 /// POST /api/products/:id/edit — title/description + SKU price/stock editing.
 ///
-/// Site products (source = tiktok_sync) write back per part, independently:
+/// Products with a platform ID write back per part, independently:
 /// title/description and SKU prices go through partial_edit (202509), SKU
 /// stock through the inventory update endpoint (202309). A part that fails
 /// upstream is reported in `results` with the platform error verbatim and is
@@ -545,12 +545,24 @@ pub async fn edit_product(
         .bind(user.tenant_id)
         .fetch_optional(&state.pool)
         .await?;
-    let (shop_id, source, cur_title, cur_desc, currency, tt_id) =
+    let (shop_id, _source, cur_title, cur_desc, currency, tt_id) =
         prow.ok_or_else(|| ApiError::not_found("product not found"))?;
     let local_only = req.local_only.unwrap_or(false);
-    let is_site = source == "tiktok_sync"
-        && tt_id.as_deref().map_or(false, |t| !t.is_empty())
-        && !local_only;
+    if let Some(title) = &req.title {
+        if title.trim().is_empty() || title.chars().count() > 255 {
+            return Err(ApiError::bad("商品名称需为 1–255 个字符"));
+        }
+    }
+    if let Some(pkg) = &req.package {
+        for value in [&pkg.weight_value, &pkg.length, &pkg.width, &pkg.height].into_iter().flatten() {
+            if !value.trim().is_empty() && !value.parse::<f64>().map_or(false, |v| v.is_finite() && v > 0.0) {
+                return Err(ApiError::bad("包裹重量和尺寸必须大于 0"));
+            }
+        }
+    }
+    // A published plugin draft also has a platform binding. Its original
+    // ingestion source must not silently turn subsequent edits into local-only saves.
+    let is_site = tt_id.as_deref().map_or(false, |t| !t.is_empty()) && !local_only;
 
     // Resolve requested SKU edits against the product's own SKUs.
     let sku_reqs = req.skus.clone().unwrap_or_default();
@@ -778,9 +790,7 @@ pub async fn edit_product(
         if ok_flag {
             sqlx::query(
                 "UPDATE products SET
-                   raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
-                                      THEN jsonb_set(raw_payload, '{product_attributes}', $3)
-                                      ELSE raw_payload END,
+                   raw_payload = jsonb_set(CASE WHEN jsonb_typeof(raw_payload) = 'object' THEN raw_payload ELSE '{}'::jsonb END, '{product_attributes}', $3),
                    updated_at = now()
                  WHERE id = $1 AND tenant_id = $2",
             )
@@ -822,9 +832,7 @@ pub async fn edit_product(
             sqlx::query(
                 "UPDATE products SET package_weight = $3, package_length = $4,
                    package_width = $5, package_height = $6,
-                   raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
-                                      THEN jsonb_set(jsonb_set(raw_payload, '{package_weight}', $7), '{package_dimensions}', $8)
-                                      ELSE raw_payload END,
+                   raw_payload = jsonb_set(jsonb_set(CASE WHEN jsonb_typeof(raw_payload) = 'object' THEN raw_payload ELSE '{}'::jsonb END, '{package_weight}', $7), '{package_dimensions}', $8),
                    updated_at = now()
                  WHERE id = $1 AND tenant_id = $2",
             )
@@ -846,9 +854,7 @@ pub async fn edit_product(
     if let Some(comp) = &req.compliance {
         sqlx::query(
             "UPDATE products SET
-               raw_payload = CASE WHEN raw_payload IS NOT NULL AND jsonb_typeof(raw_payload) = 'object'
-                                  THEN jsonb_set(raw_payload, '{compliance}', $3)
-                                  ELSE raw_payload END,
+               raw_payload = jsonb_set(CASE WHEN jsonb_typeof(raw_payload) = 'object' THEN raw_payload ELSE '{}'::jsonb END, '{compliance}', $3),
                updated_at = now()
              WHERE id = $1 AND tenant_id = $2",
         )
@@ -892,6 +898,10 @@ pub struct StatusReq {
     pub status: String,
 }
 
+fn local_status_transition_allowed(from: &str, to: &str) -> bool {
+    from == to || matches!((from, to), ("draft", "pending_publish") | ("pending_publish", "draft"))
+}
+
 pub async fn update_product_status(
     State(state): State<AppState>,
     user: AuthUser,
@@ -907,18 +917,19 @@ pub async fn update_product_status(
         .fetch_optional(&state.pool)
         .await?;
     let cur = cur.ok_or_else(|| ApiError::not_found("product not found"))?;
-    let allowed = matches!(
-        (cur.as_str(), req.status.as_str()),
-        ("draft", "pending_publish") | ("pending_publish", "draft") | ("pending_publish", "site_product") | ("site_product", "pending_publish")
-    );
-    if !allowed && cur != req.status {
+    if !local_status_transition_allowed(&cur, &req.status) {
         return Err(ApiError::bad(format!("cannot move product from {cur} to {}", req.status)));
     }
-    sqlx::query("UPDATE products SET status = $1, updated_at = now() WHERE id = $2")
+    let updated = sqlx::query("UPDATE products SET status = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3 AND status = $4")
         .bind(&req.status)
         .bind(id)
+        .bind(user.tenant_id)
+        .bind(&cur)
         .execute(&state.pool)
         .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::bad("商品状态已变化，请刷新后重试"));
+    }
     Ok(ok(product_json(&state, user.tenant_id, id).await?))
 }
 
@@ -930,12 +941,15 @@ pub async fn publish_product(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    // Serialize publication of this draft so repeated submissions cannot create
+    // multiple platform products. A failed request rolls back on drop.
+    let mut tx = state.pool.begin().await?;
     let row: Option<(Option<Uuid>, String, Option<Value>)> = sqlx::query_as(
-        "SELECT shop_id, status, raw_payload FROM products WHERE id = $1 AND tenant_id = $2",
+        "SELECT shop_id, status, raw_payload FROM products WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(user.tenant_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let (shop_id, status, raw) = row.ok_or_else(|| ApiError::not_found("product not found"))?;
     if status != "pending_publish" {
@@ -966,12 +980,29 @@ pub async fn publish_product(
         .await
         .map_err(ApiError::from)?;
     let tiktok_id = data.get("product_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    if tiktok_id.is_empty() {
+        return Err(ApiError::bad("平台未返回商品 ID，请先同步店铺核对发布结果，勿重复提交"));
+    }
     sqlx::query("UPDATE products SET status = 'site_product', tiktok_product_id = NULLIF($1,''), updated_at = now() WHERE id = $2")
         .bind(&tiktok_id)
         .bind(id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(ok(json!({"product_id": id, "tiktok_product_id": tiktok_id, "status": "site_product"})))
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::local_status_transition_allowed;
+
+    #[test]
+    fn local_actions_cannot_fake_publication_or_revert_platform_products() {
+        assert!(local_status_transition_allowed("draft", "pending_publish"));
+        assert!(local_status_transition_allowed("pending_publish", "draft"));
+        assert!(!local_status_transition_allowed("pending_publish", "site_product"));
+        assert!(!local_status_transition_allowed("site_product", "pending_publish"));
+    }
 }
 
 // ---------- orders (admin) ----------

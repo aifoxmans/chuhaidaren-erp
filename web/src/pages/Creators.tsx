@@ -3,6 +3,8 @@ import { api, extractImageUrl, formatTime, imgSrc } from '../api';
 import type { AuthorizeApp, Creator } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { CreatorPhonePreview } from '../PhonePreview';
+import { openAuthorization } from '../browser';
+import { useDialog, useLatestRequest } from '../hooks';
 
 export default function Creators() {
   const [creators, setCreators] = useState<Creator[]>([]);
@@ -14,18 +16,30 @@ export default function Creators() {
   const [busyId, setBusyId] = useState<string>('');
   const [preview, setPreview] = useState<Creator | null>(null);
   const [previewImgs, setPreviewImgs] = useState<string[]>([]);
+  const [previewError, setPreviewError] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [authUrl, setAuthUrl] = useState('');
+  const beginPreview = useLatestRequest();
+  function closePreview() { beginPreview(); setPreview(null); }
+  const previewRef = useDialog(!!preview, closePreview);
 
   async function openPreview(c: Creator) {
+    const isCurrent = beginPreview();
     setPreview(c);
     setPreviewImgs([]);
+    setPreviewError('');
+    setPreviewLoading(true);
     try {
       const data = (await api.creatorShowcase(c.id)) as {
         products?: Record<string, unknown>[];
       } | null;
       const imgs = (data?.products ?? []).map((p) => extractImageUrl(p)).filter(Boolean);
-      setPreviewImgs(imgs);
-    } catch {
-      /* 橱窗拉取失败时预览只显示主页头部 */
+      if (isCurrent()) setPreviewImgs(imgs);
+    } catch (err) {
+      if (isCurrent()) setPreviewError(err instanceof Error ? err.message : '橱窗暂时不可用');
+    } finally {
+      if (isCurrent()) setPreviewLoading(false);
     }
   }
 
@@ -49,19 +63,32 @@ export default function Creators() {
   }, [load]);
 
   async function authorize() {
+    if (busyId) return;
     if (!appId) {
       setError('请先选择平台应用');
       return;
     }
     setError('');
     setSuccess('');
+    setAuthUrl('');
+    setBusyId('authorize');
     try {
-      const { url } = await api.creatorAuthorizeUrl(appId);
-      window.open(url, '_blank', 'noopener,noreferrer');
-      setSuccess('已打开 TikTok 达人授权页面，在新窗口完成授权后回到本页刷新达人列表。');
+      const { url, opened } = await openAuthorization(() => api.creatorAuthorizeUrl(appId));
+      setAuthUrl(url);
+      setSuccess(opened ? '已打开 TikTok 达人授权页面，完成后刷新达人列表。' : '浏览器拦截了新窗口，请点击下方链接继续授权。');
     } catch (err) {
       setError(err instanceof Error ? err.message : '获取授权链接失败');
+    } finally {
+      setBusyId('');
     }
+  }
+
+  async function refreshList() {
+    setRefreshing(true);
+    setError('');
+    try { await load(); }
+    catch (err) { setError(err instanceof Error ? err.message : '刷新列表失败，请重试'); }
+    finally { setRefreshing(false); }
   }
 
   async function refresh(id: string) {
@@ -108,6 +135,7 @@ export default function Creators() {
       </p>
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}
+      {authUrl && <p><a href={authUrl} target="_blank" rel="noopener noreferrer">继续 TikTok 达人授权 ↗</a></p>}
       <div className="card">
         <h3>授权新达人（TikTok Shop Creator）</h3>
         <div className="toolbar" style={{ marginBottom: 0 }}>
@@ -124,11 +152,11 @@ export default function Creators() {
               </option>
             ))}
           </select>
-          <button className="btn primary" onClick={authorize} disabled={!appId}>
-            授权 TikTok 达人
+          <button className="btn primary" onClick={authorize} disabled={!appId || !!busyId}>
+            {busyId === 'authorize' ? '准备授权…' : '授权 TikTok 达人'}
           </button>
-          <button className="btn" onClick={() => void load()}>
-            刷新列表
+          <button className="btn" disabled={refreshing || !!busyId} onClick={() => void refreshList()}>
+            {refreshing ? '刷新中…' : '刷新列表'}
           </button>
         </div>
       </div>
@@ -202,15 +230,17 @@ export default function Creators() {
 
       {preview && (
         <>
-          <div className="sc-drawer-mask" onClick={() => setPreview(null)} />
-          <div className="sc-drawer" style={{ width: 400 }}>
+          <div className="sc-drawer-mask" onClick={closePreview} />
+          <div ref={previewRef} aria-label="达人手机预览" className="sc-drawer" style={{ width: 400 }}>
             <div className="sc-drawer-head">
               <span>手机端展示效果 · 达人主页</span>
-              <button className="btn" onClick={() => setPreview(null)}>
+              <button className="btn" aria-label="关闭达人预览" onClick={closePreview}>
                 ×
               </button>
             </div>
             <div className="sc-drawer-body">
+              {previewLoading && <Loading />}
+              <ErrorBox message={previewError} />
               <CreatorPhonePreview
                 name={preview.nickname || preview.username || '未命名达人'}
                 avatarUrl={preview.avatar_url}

@@ -58,7 +58,6 @@ pub async fn save_creator_tokens(
     creator_id: Uuid,
     tokens: &tiktok::TokenSet,
 ) -> Result<(), sqlx::Error> {
-    let now = chrono::Utc::now();
     sqlx::query(
         "INSERT INTO creator_tokens (creator_id, access_token, access_token_expires_at, refresh_token, refresh_token_expires_at, granted_scopes, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6, now())
@@ -70,9 +69,9 @@ pub async fn save_creator_tokens(
     )
     .bind(creator_id)
     .bind(&tokens.access_token)
-    .bind(now + chrono::Duration::seconds(tokens.access_token_expire_in))
+    .bind(tokens.access_token_expires_at)
     .bind(&tokens.refresh_token)
-    .bind(now + chrono::Duration::seconds(tokens.refresh_token_expire_in))
+    .bind(tokens.refresh_token_expires_at)
     .bind(&tokens.granted_scopes)
     .execute(&state.pool)
     .await?;
@@ -160,13 +159,12 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
         };
         // Step 1: tokens — exchange once, persist immediately (incl. open_id).
         let (tokens, open_id) = if let (Some(at), Some(rt)) = (at.clone(), rt.clone()) {
-            let now = chrono::Utc::now();
             (
                 tiktok::TokenSet {
                     access_token: at,
-                    access_token_expire_in: at_exp.map(|t| (t - now).num_seconds()).unwrap_or(0),
+                    access_token_expires_at: at_exp.unwrap_or_else(chrono::Utc::now),
                     refresh_token: rt,
-                    refresh_token_expire_in: rt_exp.map(|t| (t - now).num_seconds()).unwrap_or(0),
+                    refresh_token_expires_at: rt_exp.unwrap_or_else(chrono::Utc::now),
                     granted_scopes: scopes.clone(),
                     seller_name: String::new(),
                     seller_base_region: String::new(),
@@ -178,7 +176,6 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
             let t = tiktok::exchange_auth_code(&state.http, &app, &code, Some(&log))
                 .await
                 .map_err(|e| e.to_string())?;
-            let now = chrono::Utc::now();
             let _ = sqlx::query(
                 "UPDATE oauth_callbacks SET access_token = $1, access_token_expires_at = $2,
                         refresh_token = $3, refresh_token_expires_at = $4, granted_scopes = $5,
@@ -186,9 +183,9 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
                  WHERE id = $7",
             )
             .bind(&t.access_token)
-            .bind(now + chrono::Duration::seconds(t.access_token_expire_in))
+            .bind(t.access_token_expires_at)
             .bind(&t.refresh_token)
-            .bind(now + chrono::Duration::seconds(t.refresh_token_expire_in))
+            .bind(t.refresh_token_expires_at)
             .bind(&t.granted_scopes)
             .bind(if t.open_id.is_empty() { None } else { Some(t.open_id.clone()) })
             .bind(cb_id)

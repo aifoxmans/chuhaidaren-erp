@@ -4,6 +4,8 @@ import { api, formatTime } from '../api';
 import type { ContentPost, Creator, Shop } from '../api';
 import { ErrorBox, GenericData, Loading, SafeImg, StatusBadge } from '../components';
 import { ContentPhonePreview } from '../PhonePreview';
+import { useDialog, useLatestRequest } from '../hooks';
+import { csvText, dateRangeError, isHttpUrl, localDate } from '../validation';
 
 // 内容运营：按参考图改造的四页签工作台 —— 内容发布 / 内容表现 / 评论互动 / 账号管理。
 // 数据纪律：发布与任务走现有 Shop 达人接口（真实链路）；评论与流量内容依赖
@@ -14,7 +16,7 @@ type Tab = 'publish' | 'perf' | 'comments' | 'accounts';
 type FlowType = 'shoppable' | 'traffic';
 
 function isoDaysAgo(n: number): string {
-  return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  return localDate(new Date(Date.now() - n * 86400000));
 }
 
 /** Local (browser) calendar day of an ISO timestamp, YYYY-MM-DD. */
@@ -57,18 +59,12 @@ function extractRows(data: unknown): Record<string, unknown>[] {
 
 function downloadCsv(filename: string, rows: Record<string, unknown>[]) {
   if (rows.length === 0) return;
-  const keys: string[] = [];
-  for (const r of rows) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k);
-  const esc = (v: unknown) => {
-    const s = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    return `"${s.replace(/"/g, '""')}"`;
-  };
-  const csv = '﻿' + [keys.join(','), ...rows.map((r) => keys.map((k) => esc(r[k])).join(','))].join('\r\n');
+  const csv = csvText(rows);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(a.href);
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 const STATUS_OPTIONS: [string, string][] = [
@@ -83,6 +79,7 @@ const STATUS_OPTIONS: [string, string][] = [
 export default function ContentOps() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>('publish');
+  useEffect(() => { setError(''); }, [tab]);
   const [creators, setCreators] = useState<Creator[]>([]);
   const [shops, setShops] = useState<Shop[]>([]);
   const [posts, setPosts] = useState<ContentPost[]>([]);
@@ -92,7 +89,8 @@ export default function ContentOps() {
   const [busy, setBusy] = useState('');
 
   const loadPosts = useCallback(async () => {
-    setPosts(await api.contentPosts());
+    try { setPosts(await api.contentPosts()); }
+    catch (err) { setError(err instanceof Error ? err.message : '刷新任务失败，请重试'); }
   }, []);
 
   useEffect(() => {
@@ -128,7 +126,7 @@ export default function ContentOps() {
         </div>
         <div className="co-head-actions">
           <button className="btn" onClick={() => navigate('/creators')}>＋ 添加账号</button>
-          <button className="btn teal" onClick={() => setTab('publish')}>＋ 批量发布</button>
+          <button className="btn teal" onClick={() => setTab('publish')}>＋ 新建发布任务</button>
         </div>
       </div>
       <ErrorBox message={error} />
@@ -203,6 +201,22 @@ function PublishTab(props: {
   const [search, setSearch] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [previewPost, setPreviewPost] = useState<ContentPost | null>(null);
+  const [pickerError, setPickerError] = useState('');
+  const pickerRef = useDialog(pickerOpen, () => setPickerOpen(false));
+  const previewRef = useDialog(!!previewPost, () => setPreviewPost(null));
+  const beginProducts = useLatestRequest();
+
+  useEffect(() => {
+    beginProducts();
+    setShopProducts([]);
+    setProductId('');
+    setProductName('');
+    setAnchorTitle('');
+    setFileId('');
+    setFileName('');
+    setPickerError('');
+    if (fileRef.current) fileRef.current.value = '';
+  }, [creatorId, beginProducts]);
 
   useEffect(() => {
     const preset = sessionStorage.getItem('co_preset_creator');
@@ -216,18 +230,20 @@ function PublishTab(props: {
 
   async function loadShopProducts() {
     if (!creatorId) return;
+    const isCurrent = beginProducts();
     setBusy('products');
-    setError('');
+    setPickerError('');
     try {
       const data = await api.creatorShopProducts(creatorId);
       const list =
         (data as { products?: ShopProduct[] })?.products ??
         (data as { list?: ShopProduct[] })?.list ??
         (Array.isArray(data) ? (data as ShopProduct[]) : []);
+      if (!isCurrent()) return;
       setShopProducts(list);
-      if (list.length === 0) setError('该账号暂无可绑定的店铺商品，可手动填商品 ID');
+      if (list.length === 0) setPickerError('该账号暂无可绑定的店铺商品，可手动填商品 ID');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '拉取绑定店铺商品失败');
+      if (isCurrent()) setPickerError(err instanceof Error ? err.message : '拉取绑定店铺商品失败');
     } finally {
       setBusy('');
     }
@@ -239,6 +255,7 @@ function PublishTab(props: {
       setError('先选账号和视频文件');
       return;
     }
+    if (f.size > 100 * 1024 * 1024) { setError('视频文件不能超过 100 MB'); return; }
     setBusy('upload');
     setError('');
     setSuccess('');
@@ -261,12 +278,15 @@ function PublishTab(props: {
       setError('先选择授权账号');
       return;
     }
+    if (anchorTitle.trim().length > 30) { setError('商品锚点标题不能超过 30 字'); return; }
     if (pubKind === 'photo') {
       const urls = imageUrls.split('\n').map((s) => s.trim()).filter(Boolean);
       if (urls.length === 0) {
         setError('至少填 1 个图片 URL');
         return;
       }
+      if (urls.length > 35) { setError('每个图文任务最多 35 张图片'); return; }
+      if (urls.some((url) => !isHttpUrl(url))) { setError('图片链接必须是有效的 HTTP 或 HTTPS 地址'); return; }
       setBusy('create');
       try {
         await api.createPhotoTask({
@@ -293,8 +313,8 @@ function PublishTab(props: {
       return;
     }
     if (linkMode) {
-      if (!linkUrl.trim()) {
-        setError('填视频链接');
+      if (!isHttpUrl(linkUrl.trim())) {
+        setError('请输入有效的 HTTP 或 HTTPS 视频链接');
         return;
       }
       if (!window.confirm('确认用该链接发布带货视频？服务器会先下载视频再走平台发布链路。')) return;
@@ -314,7 +334,7 @@ function PublishTab(props: {
         await reload();
       } catch (err) {
         setError(err instanceof Error ? err.message : '链接发布失败');
-        await reload();
+        await reload().catch(() => {});
       } finally {
         setBusy('');
       }
@@ -342,7 +362,7 @@ function PublishTab(props: {
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : '发布失败');
-      await reload();
+      await reload().catch(() => {});
     } finally {
       setBusy('');
     }
@@ -397,7 +417,7 @@ function PublishTab(props: {
                 管理授权账号{' '}
                 <a href="#" onClick={(e) => { e.preventDefault(); props.goAccounts(); }}>去账号管理</a>
               </div>
-              <select className="input" value={creatorId} onChange={(e) => setCreatorId(e.target.value)} style={{ width: '100%' }}>
+              <select className="input" aria-label="发布账号" disabled={!!busy} value={creatorId} onChange={(e) => setCreatorId(e.target.value)} style={{ width: '100%' }}>
                 {creators.length === 0 && <option value="">暂无已授权账号</option>}
                 {creators.map((c) => (
                   <option key={c.id} value={c.id}>{creatorName(c)}</option>
@@ -415,7 +435,7 @@ function PublishTab(props: {
 
             <div className="co-field">
               <label className="req">选择商品</label>
-              <button className="co-picker-btn" onClick={() => { setPickerOpen(true); void loadShopProducts(); }}>
+              <button className="co-picker-btn" disabled={!creatorId || !!busy} onClick={() => { setPickerOpen(true); void loadShopProducts(); }}>
                 {productId ? `${productName || ''}（${productId}）` : '＋ 选择商品'}
               </button>
               {productId && (
@@ -447,7 +467,7 @@ function PublishTab(props: {
                 </div>
                 {!linkMode ? (
                   <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <input ref={fileRef} type="file" accept="video/*" className="input" style={{ flex: 1, minWidth: 160 }} />
+                    <input ref={fileRef} type="file" aria-label="选择视频文件" accept="video/*" disabled={!!busy} onChange={() => { setFileId(''); setFileName(''); }} className="input" style={{ flex: 1, minWidth: 160 }} />
                     <button className="btn" onClick={() => void upload()} disabled={!creatorId || busy !== ''}>
                       {busy === 'upload' ? '上传中…' : '上传到 TikTok'}
                     </button>
@@ -569,12 +589,13 @@ function PublishTab(props: {
       {pickerOpen && (
         <>
           <div className="sc-drawer-mask" onClick={() => setPickerOpen(false)} />
-          <div className="sc-drawer" style={{ width: 480 }}>
+          <div ref={pickerRef} aria-label="选择商品" className="sc-drawer" style={{ width: 480 }}>
             <div className="sc-drawer-head">
               <span>选择商品</span>
-              <button className="btn" onClick={() => setPickerOpen(false)}>×</button>
+              <button className="btn" aria-label="关闭商品选择" onClick={() => setPickerOpen(false)}>×</button>
             </div>
             <div className="sc-drawer-body">
+              <ErrorBox message={pickerError} />
               <div className="toolbar" style={{ gap: 8 }}>
                 <input
                   className="input"
@@ -583,20 +604,20 @@ function PublishTab(props: {
                   onChange={(e) => { setProductId(e.target.value); setProductName(''); }}
                   style={{ flex: 1 }}
                 />
-                <button className="btn teal" onClick={() => setPickerOpen(false)}>确定</button>
+                <button className="btn teal" disabled={!productId.trim()} onClick={() => { setProductId(productId.trim()); setPickerOpen(false); }}>确定</button>
               </div>
               <p className="muted">以下为该账号绑定店铺的商品（来自平台接口），点选即填入：</p>
               {busy === 'products' && <div className="muted">拉取中…</div>}
               {shopProducts.length === 0 && busy !== 'products' && <div className="empty">暂无商品（先确认账号已授权且店铺有商品）</div>}
               {shopProducts.map((p) => (
-                <div
+                <button type="button"
                   key={spId(p)}
                   className="co-pick-row"
                   onClick={() => { setProductId(spId(p)); setProductName(spTitle(p)); setPickerOpen(false); }}
                 >
                   <span>{spTitle(p)}</span>
                   <span className="mono muted">{spId(p)}</span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -607,7 +628,7 @@ function PublishTab(props: {
       {previewPost && (
         <>
           <div className="sc-drawer-mask" onClick={() => setPreviewPost(null)} />
-          <div className="sc-drawer" style={{ width: 400 }}>
+          <div ref={previewRef} aria-label="内容手机预览" className="sc-drawer" style={{ width: 400 }}>
             <div className="sc-drawer-head">
               <span>手机端展示效果</span>
               <button className="btn" onClick={() => setPreviewPost(null)}>×</button>
@@ -697,6 +718,16 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
   const [shopId, setShopId] = useState('');
   const [perf, setPerf] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const beginRequest = useLatestRequest();
+  useEffect(() => {
+    beginRequest();
+    setPerf(null);
+    setBusy(false);
+  }, [shopId, start, end, flow, beginRequest]);
+  const rangePosts = useMemo(() => posts.filter((post) => {
+    const day = localDay(post.created_at);
+    return day >= start && day <= end;
+  }), [posts, start, end]);
 
   useEffect(() => {
     if (shops.length > 0) setShopId((p) => p || shops[0].id);
@@ -709,20 +740,24 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
 
   const counts = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const p of posts) m[p.status] = (m[p.status] ?? 0) + 1;
+    for (const p of rangePosts) m[p.status] = (m[p.status] ?? 0) + 1;
     return m;
-  }, [posts]);
+  }, [rangePosts]);
 
   async function load() {
     if (!shopId) return;
+    const message = dateRangeError(start, end);
+    if (message) { setError(message); return; }
+    const isCurrent = beginRequest();
     setBusy(true);
     setError('');
     try {
-      setPerf(await api.analyticsShopVideos(shopId, start, end));
+      const result = await api.analyticsShopVideos(shopId, start, end);
+      if (isCurrent()) setPerf(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载数据表现失败');
+      if (isCurrent()) setError(err instanceof Error ? err.message : '加载数据表现失败');
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   }
 
@@ -731,7 +766,7 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
     if (rows.length > 0) {
       downloadCsv(`内容表现-${start}-${end}.csv`, rows);
     } else {
-      downloadCsv(`发布任务汇总.csv`, posts.map((p) => ({
+      downloadCsv(`发布任务汇总-${start}-${end}.csv`, rangePosts.map((p) => ({
         类型: p.kind, 标题: p.caption, 商品ID: p.product_id_external, 状态: p.status, 创建时间: p.created_at,
       })));
     }
@@ -757,7 +792,7 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
         )}
         <button className="btn" onClick={() => void load()} disabled={busy || !shopId || flow === 'traffic'}>⟳ 刷新</button>
         <span className="spacer" />
-        <button className="btn" onClick={exportExcel}>⭳ 导出 Excel</button>
+        <button className="btn" disabled={busy || flow === 'traffic' || (extractRows(perf).length === 0 && rangePosts.length === 0)} onClick={exportExcel}>⭳ 导出 CSV</button>
       </div>
 
       {flow === 'traffic' ? (
@@ -768,7 +803,7 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
       ) : (
         <>
           <div className="opt-stats-grid" style={{ margin: '14px 0' }}>
-            <div><div className="opt-stat-num">{posts.length}</div><div className="muted">发布任务总数</div></div>
+            <div><div className="opt-stat-num">{rangePosts.length}</div><div className="muted">所选日期发布任务数</div></div>
             <div><div className="opt-stat-num">{counts['success'] ?? 0}</div><div className="muted">发布成功</div></div>
             <div><div className="opt-stat-num">{(counts['posting'] ?? 0) + (counts['processing'] ?? 0)}</div><div className="muted">进行中</div></div>
             <div><div className="opt-stat-num">{counts['failed'] ?? 0}</div><div className="muted">失败</div></div>

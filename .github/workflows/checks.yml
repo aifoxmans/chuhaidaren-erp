@@ -1,0 +1,65 @@
+name: ERP checks
+
+on:
+  pull_request:
+  push:
+    branches: ['fix/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: erp_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://erp:ci-only@localhost:5432/erp_test
+      JWT_SECRET: isolated-ci-test-secret-never-used-in-production
+      BIND_ADDR: 127.0.0.1:8080
+      TZ: Asia/Taipei
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Frontend regressions and production build
+        working-directory: web
+        run: |
+          npm ci
+          node --experimental-strip-types --test scripts/*.test.mjs
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust regression tests and build
+        run: |
+          cargo test --locked
+          cargo build --locked
+      - name: Migrations, HTTP routes and tenant workflow smoke checks
+        run: |
+          target/debug/chuhaidaren-erp > /tmp/erp-test.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          python3 scripts/smoke.py
+      - name: Upload verified frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: erp-web-${{ github.sha }}
+          path: web/dist
+          retention-days: 7

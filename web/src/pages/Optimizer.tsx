@@ -8,6 +8,7 @@ import type {
   Shop,
 } from '../api';
 import { ErrorBox, Loading, Pagination, SafeImg } from '../components';
+import { useDebouncedValue, useDialog, useLatestRequest } from '../hooks';
 
 const PAGE_SIZE = 50;
 
@@ -67,6 +68,7 @@ function OptimizeDrawer({
   const [records, setRecords] = useState<OptimizeRecord[] | null>(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  const drawerRef = useDialog(true, () => { if (!submitting) onClose(); });
   const p = product;
   const hasTextIssues = p.issues.includes('商品名称') || p.issues.includes('描述');
   const images = p.images.length > 0 ? p.images : p.main_image_url ? [p.main_image_url] : [];
@@ -75,8 +77,9 @@ function OptimizeDrawer({
     try {
       const r = await api.optimizeRecords(p.id);
       setRecords(r.items);
-    } catch {
-      setRecords([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载优化记录失败');
+      setRecords((previous) => previous ?? []);
     }
   }, [p.id]);
 
@@ -87,6 +90,7 @@ function OptimizeDrawer({
   async function generate() {
     setGenerating(true);
     setError('');
+    setDone('');
     try {
       const r = await api.optimizeGenerate(p.id);
       setGen({
@@ -97,6 +101,7 @@ function OptimizeDrawer({
         warnings: r.warnings,
         notes: r.notes,
       });
+      setRecords(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : '生成失败');
     } finally {
@@ -106,12 +111,14 @@ function OptimizeDrawer({
 
   async function submit() {
     if (!gen) return;
+    if (!gen.title.trim() || gen.title.trim().length > 255) { setError('商品标题须为 1–255 个字符'); return; }
     if (!window.confirm('确认把优化后的标题/描述回写到 TikTok 商品？')) return;
     setSubmitting(true);
     setError('');
     try {
       await api.optimizeApply(gen.recordId, gen.title, gen.description);
       setDone('已提交回写。可在「查看」页签看优化记录。');
+      setGen(null);
       onApplied();
       void loadRecords();
     } catch (err) {
@@ -122,20 +129,27 @@ function OptimizeDrawer({
   }
 
   async function rollback(r: OptimizeRecord) {
+    if (submitting || generating) return;
     if (!window.confirm('回滚这条优化记录？将恢复优化前的标题/描述。')) return;
+    setSubmitting(true);
+    setError('');
     try {
       await api.optimizeRollback(r.id);
+      setGen(null);
+      setDone('已回滚到优化前版本。');
       onApplied();
       await loadRecords();
     } catch (err) {
       setError(err instanceof Error ? err.message : '回滚失败');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   return (
     <>
       <div className="sc-drawer-mask" onClick={onClose} />
-      <div className="sc-drawer" style={{ width: 560 }}>
+      <div ref={drawerRef} aria-label="商品优化" className="sc-drawer" style={{ width: 560 }}>
         <div className="sc-drawer-head">
           <div className="cell-flex" style={{ minWidth: 0 }}>
             {images[0] ? (
@@ -363,26 +377,31 @@ export default function Optimizer() {
   const [showSettings, setShowSettings] = useState(false);
   const [aiDefault, setAiDefault] = useState(false);
   const [aiModels, setAiModels] = useState<{ text: string; image: string; video: string } | null>(null);
+  const settingsRef = useDialog(showSettings, () => setShowSettings(false));
+  const beginRequest = useLatestRequest();
+  const query = useDebouncedValue(q.trim());
 
   const load = useCallback(async () => {
+    const isCurrent = beginRequest();
     setLoading(true);
     try {
       const r = await api.optimizerProducts({
         shop_id: shopId || undefined,
-        q: q || undefined,
+        q: query || undefined,
         page,
         page_size: PAGE_SIZE,
         quality: quality || undefined,
         issue: issue || undefined,
       });
+      if (!isCurrent()) return;
       setData(r);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败');
+      if (isCurrent()) setError(err instanceof Error ? err.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [shopId, q, page, quality, issue]);
+  }, [shopId, query, page, quality, issue, beginRequest]);
 
   useEffect(() => {
     (async () => {
@@ -432,6 +451,9 @@ export default function Optimizer() {
   }
 
   async function toggleDefault() {
+    if (toggling) return;
+    setToggling('__default__');
+    setError('');
     try {
       if (aiDefault) {
         await api.oppFavoriteRemove('ai_enabled', '__default__');
@@ -447,6 +469,8 @@ export default function Optimizer() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setToggling('');
     }
   }
 
@@ -475,7 +499,7 @@ export default function Optimizer() {
             <div className="opt-stat-num">{stats ? stats.draft_records : '—'}</div>
             <div className="muted">待确认草稿</div>
           </div>
-          <div>
+          <div className="opt-stat-note-wrap">
             <div className="muted opt-stat-note">
               官方页的 GMV 增长率 / 搜索曝光 / 转化率提升来自平台归因数据，ERP
               暂无对应接口；单品的官方诊断、SEO 词与优化建议在优化抽屉与完整模式内实时获取。
@@ -556,7 +580,7 @@ export default function Optimizer() {
         <Loading />
       ) : (
         <>
-          <table className="table">
+          <div className="tbl-wrap"><table className="table">
             <thead>
               <tr>
                 <th>商品</th>
@@ -596,7 +620,7 @@ export default function Optimizer() {
                     <button
                       type="button"
                       className={`sc-toggle${p.ai_enabled ? ' on' : ''}`}
-                      disabled={toggling === p.id}
+                      disabled={!!toggling}
                       onClick={() => void toggleAi(p)}
                       title={p.ai_enabled ? '已启用' : '未启用'}
                     >
@@ -639,7 +663,7 @@ export default function Optimizer() {
                 </tr>
               )}
             </tbody>
-          </table>
+          </table></div>
           <Pagination
             page={page}
             pageSize={PAGE_SIZE}
@@ -660,7 +684,7 @@ export default function Optimizer() {
       {showSettings && (
         <>
           <div className="sc-drawer-mask" onClick={() => setShowSettings(false)} />
-          <div className="sc-drawer" style={{ width: 440 }}>
+          <div ref={settingsRef} aria-label="AI 优化工具设置" className="sc-drawer" style={{ width: 440 }}>
             <div className="sc-drawer-head">
               <span>AI 优化工具设置</span>
               <button className="btn" onClick={() => setShowSettings(false)}>
@@ -668,11 +692,15 @@ export default function Optimizer() {
               </button>
             </div>
             <div className="sc-drawer-body">
+              <ErrorBox message={error} />
               <div className="opt-sec">
                 <div className="opt-sec-title">新商品默认启用 AI 优化</div>
                 <button
                   type="button"
                   className={`sc-toggle${aiDefault ? ' on' : ''}`}
+                  aria-label="新商品默认启用 AI 优化"
+                  aria-pressed={aiDefault}
+                  disabled={!!toggling}
                   onClick={() => void toggleDefault()}
                 >
                   <span className="sc-toggle-dot" />

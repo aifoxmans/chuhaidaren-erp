@@ -7,13 +7,13 @@ import { ProductPhonePreview } from '../PhonePreview';
 
 const NEXT: Record<ProductStatus, { to: ProductStatus; label: string } | null> = {
   draft: { to: 'pending_publish', label: '提交为待发布' },
-  pending_publish: { to: 'site_product', label: '标记为站点产品' },
+  pending_publish: null,
   site_product: null,
 };
 const BACK: Record<ProductStatus, { to: ProductStatus; label: string } | null> = {
   draft: null,
   pending_publish: { to: 'draft', label: '退回草稿' },
-  site_product: { to: 'pending_publish', label: '退回待发布' },
+  site_product: null,
 };
 
 export default function ProductDetail() {
@@ -58,6 +58,20 @@ export default function ProductDetail() {
     }
   }
 
+  async function publish() {
+    if (!id || !window.confirm('确认将此商品发布到 TikTok 店铺？成功后将取得平台商品 ID。')) return;
+    setBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const result = await api.publishProduct(id);
+      await load();
+      setSuccess(`已发布到 TikTok，商品 ID：${result.tiktok_product_id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '发布失败');
+    } finally { setBusy(false); }
+  }
+
   if (loading) return <Loading />;
   if (!product) {
     return (
@@ -80,10 +94,11 @@ export default function ProductDetail() {
   return (
     <div>
       <p>
-        <Link to={`/products?status=${product.status}`}>← 返回商品列表</Link>
+        <Link to={product.status === 'site_product' ? '/products' : `/products?status=${product.status}`}>← 返回商品列表</Link>
       </p>
       <h1 className="page-title" style={{ fontSize: 18 }}>
         {product.title}{' '}
+        <button className="btn small" onClick={() => navigate(`/products/${id}/edit`)}>编辑商品</button>{' '}
         <button className="btn small" onClick={() => navigate(`/products/${id}/optimize`)}>
           AI 优化
         </button>
@@ -114,6 +129,10 @@ export default function ProductDetail() {
           <dd>{formatTime(product.updated_at)}</dd>
         </dl>
         <div className="toolbar" style={{ marginBottom: 0 }}>
+          {product.status === 'pending_publish' && <>
+            <button className="btn primary" disabled={busy || !product.shop_id || !product.raw_payload?.tiktok_create} onClick={() => void publish()}>{busy ? '发布中…' : '发布到 TikTok'}</button>
+            {(!product.shop_id || !product.raw_payload?.tiktok_create) && <span className="muted">发布资料待完善：需要目标店铺及平台类目、属性、图片资料。可退回草稿继续整理。</span>}
+          </>}
           {back && (
             <button className="btn" disabled={busy} onClick={() => void changeStatus(back.to)}>
               {back.label}
@@ -165,7 +184,7 @@ export default function ProductDetail() {
         {!product.skus || product.skus.length === 0 ? (
           <div className="empty">暂无 SKU</div>
         ) : (
-          <table className="tbl">
+          <div className="tbl-wrap"><table className="tbl">
             <thead>
               <tr>
                 <th>图片</th>
@@ -190,7 +209,7 @@ export default function ProductDetail() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </div>
     </div>
