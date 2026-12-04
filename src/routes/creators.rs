@@ -13,12 +13,44 @@ use uuid::Uuid;
 // ---------- creator tokens ----------
 
 pub async fn creator_token(state: &AppState, creator_id: Uuid) -> ApiResult<String> {
-    let row: Option<String> =
-        sqlx::query_scalar("SELECT access_token FROM creator_tokens WHERE creator_id = $1")
-            .bind(creator_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    row.ok_or_else(|| ApiError::bad("creator has no token; authorize it first"))
+    let row: Option<(String, Option<chrono::DateTime<chrono::Utc>>, Uuid)> = sqlx::query_as(
+        "SELECT t.access_token, t.access_token_expires_at, c.tenant_id
+         FROM creator_tokens t JOIN creators c ON c.id = t.creator_id
+         WHERE t.creator_id = $1",
+    )
+    .bind(creator_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (access_token, expires_at, tenant_id) =
+        row.ok_or_else(|| ApiError::bad("creator has no token; authorize it first"))?;
+    // Self-heal, mirroring shops::shop_token: if the stored access token is
+    // expired (or about to expire), refresh it on the spot instead of
+    // surfacing the platform's 105002. If the refresh itself fails (dead
+    // refresh token), fall through with the old token so the real platform
+    // error still shows. Every creator-token consumer (profile refresh,
+    // content posting, live stats) gets this, not just one handler.
+    let expiring = expires_at
+        .map(|e| e < chrono::Utc::now() + chrono::Duration::minutes(5))
+        .unwrap_or(true);
+    if expiring {
+        match crate::worker::refresh_creator(state, tenant_id, creator_id).await {
+            Ok(()) => {
+                if let Some(fresh) = sqlx::query_scalar::<_, String>(
+                    "SELECT access_token FROM creator_tokens WHERE creator_id = $1",
+                )
+                .bind(creator_id)
+                .fetch_optional(&state.pool)
+                .await?
+                {
+                    return Ok(fresh);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("on-demand token refresh failed for creator {creator_id}: {e}");
+            }
+        }
+    }
+    Ok(access_token)
 }
 
 pub async fn save_creator_tokens(
