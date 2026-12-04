@@ -611,7 +611,7 @@ export function getStoredTenant(): Tenant | null {
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...((options.headers as Record<string, string> | undefined) ?? {}),
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -663,7 +663,7 @@ function qs(params: Record<string, string | number | undefined | null>): string 
 
 export interface ContentPost {
   id: string;
-  creator_id: string;
+  creator_id: string | null;
   kind: string;
   caption: string;
   product_id_external: string;
@@ -673,7 +673,7 @@ export interface ContentPost {
   precheck_status: string | null;
   error: string | null;
   file_id: string;
-  payload?: { image_urls?: string[]; source_url?: string } | null;
+  payload?: { image_urls?: string[]; source_url?: string; studio?: boolean; mode?: string; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
   cover_url?: string | null;
   created_at: string;
 }
@@ -687,6 +687,7 @@ export interface OptimizeRecord {
 }
 
 export interface AiTask {
+  studio_input?: VideoGeneration | null;
   id: string;
   kind: string;
   model: string;
@@ -696,6 +697,29 @@ export interface AiTask {
   result_url: string | null;
   error: string | null;
   created_at: string;
+}
+
+export interface VideoGeneration {
+  request_id: string;
+  product_id: string;
+  prompt: string;
+  ratio: string;
+  resolution: string;
+  duration: number;
+  first_frame?: string;
+  last_frame?: string;
+}
+
+export async function studioVideo(id: string, generated: boolean, signal?: AbortSignal): Promise<Blob> {
+  const token = getToken(), tenant = getViewTenant();
+  const response = await fetch(`/api/${generated ? 'ai/videos' : 'content/studio'}/${encodeURIComponent(id)}/media`, {
+    signal, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(tenant ? { 'x-view-tenant': tenant } : {}) },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw Error(body?.msg || '视频读取失败');
+  }
+  return response.blob();
 }
 
 export const api = {
@@ -770,8 +794,12 @@ export const api = {
     }
     return body.data;
   },
-  contentPosts: (params?: { status?: string; kind?: string }) =>
+  contentPosts: (params?: { status?: string; kind?: string; product_id?: string; offset?: number }) =>
     request<ContentPost[]>(`/api/content/posts${qs(params ?? {})}`),
+  studioSubmit: (form: FormData) => request<{ id: string; status: string; warning?: string }>('/api/content/studio', { method: 'POST', body: form }),
+  studioAction: (id: string, action: 'publish' | 'precheck', creator_id?: string) =>
+    api.post<{ id: string }>(`/api/content/studio/${id}/action`, { action, creator_id }),
+  generateVideo: (input: VideoGeneration) => api.post<{ id: string }>('/api/ai/videos', input),
   createContentPostFromLink: (body: {
     creator_id: string;
     url: string;
@@ -873,7 +901,7 @@ export const api = {
       budget_monthly: number | null;
     }>('/api/ai/settings', { method: 'PUT', body: JSON.stringify(body) }),
   testAiSettings: () => api.post<{ reply: string; model: string }>('/api/ai/settings/test'),
-  aiTasks: () => request<{ items: AiTask[] }>('/api/ai/tasks'),
+  aiTasks: (params?: { product_id?: string; offset?: number; studio?: 'true' }) => request<{ items: AiTask[] }>(`/api/ai/tasks${qs(params ?? {})}`),
   supportConversations: (shopId: string, pageToken?: string) =>
     request<unknown>(
       `/api/support/conversations?shop_id=${shopId}${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`,

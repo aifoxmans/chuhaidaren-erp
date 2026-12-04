@@ -276,14 +276,18 @@ pub async fn poll_task(state: &AppState, s: &AiSettings, kind: &str, task_id: &s
         .bearer_auth(&s.api_key)
         .send()
         .await
-        .context("gateway poll request failed")?;
+        .context("gateway poll request failed")?.error_for_status().context("gateway poll rejected")?;
     let v: Value = resp.json().await.context("gateway poll parse failed")?;
     let status = v
         .pointer("/status")
         .or_else(|| v.pointer("/data/status"))
         .and_then(|x| x.as_str())
-        .unwrap_or("running")
-        .to_string();
+        .unwrap_or("running").to_ascii_lowercase();
+    let status = match status.as_str() {
+        "success" | "done" | "completed" | "succeeded" => "completed",
+        "failure" | "error" | "cancelled" | "canceled" | "expired" | "failed" => "failed",
+        _ => "running",
+    }.to_string();
     Ok((status, v))
 }
 

@@ -578,9 +578,8 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                         ) : null}
                       </td>
                       <td>
-                        <button className="btn small" onClick={() => navigate(`/products/${p.id}/edit`)}>
-                          编辑
-                        </button>{' '}
+                        <button className="btn small" onClick={() => navigate(`/products/${p.id}/optimize`)}>AI 优化</button>{' '}
+                        <button className="btn small" onClick={() => navigate(`/content?product=${p.id}`)}>带货创作</button>{' '}
                         <span className="sc-menu-wrap">
                           <button className="btn small" aria-label={`更多操作：${p.title}`} aria-expanded={menu === p.id} onClick={(e) => {
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -591,7 +590,6 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                             <div className="sc-menu" style={{ position: 'fixed', right: 'auto', ...menuPosition }}>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
-                              <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/optimize`); }}>AI 优化</button>
                               <button disabled={busy !== ''} onClick={() => { setMenu(null); void cloneItem(p); }}>复制</button>
                               <div className="sc-menu-sep" />
                               <button

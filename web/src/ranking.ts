@@ -43,3 +43,6 @@ export function rankingKey(record: Record<string, unknown>, kind: string): strin
   for (let i = 0; i < identity.length; i++) hash = Math.imul(hash ^ identity.charCodeAt(i), 16777619);
   return `${kind}-local-${(hash >>> 0).toString(16)}`;
 }
+export function recentRankingDate() {
+  return new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+}

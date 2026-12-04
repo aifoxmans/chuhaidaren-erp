@@ -13,13 +13,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-struct CreatorCtx {
-    app: TikTokApp,
-    app_id: Uuid,
-    token: String,
+pub(super) struct CreatorCtx {
+    pub(super) app: TikTokApp,
+    pub(super) app_id: Uuid,
+    pub(super) token: String,
 }
 
-async fn load_creator_ctx(state: &AppState, tenant_id: Uuid, creator_id: Uuid) -> ApiResult<CreatorCtx> {
+pub(super) async fn load_creator_ctx(state: &AppState, tenant_id: Uuid, creator_id: Uuid) -> ApiResult<CreatorCtx> {
     let app_id: Option<Uuid> = sqlx::query_scalar(
         "SELECT platform_app_id FROM creators WHERE id = $1 AND tenant_id = $2",
     )
@@ -33,7 +33,7 @@ async fn load_creator_ctx(state: &AppState, tenant_id: Uuid, creator_id: Uuid) -
     Ok(CreatorCtx { app, app_id, token })
 }
 
-fn log_ctx(state: &AppState, tenant_id: Uuid, app_id: Uuid) -> tiktok::ApiLogCtx {
+pub(super) fn log_ctx(state: &AppState, tenant_id: Uuid, app_id: Uuid) -> tiktok::ApiLogCtx {
     tiktok::ApiLogCtx {
         pool: state.pool.clone(),
         tenant_id: Some(tenant_id),
@@ -163,9 +163,9 @@ async fn run_video_post(
     // Optional content precheck — best-effort, its outcome is recorded on the
     // post row and shown to the user; it never blocks the post silently.
     if precheck {
-        match tiktok::create_video_precheck(&state.http, &ctx.app, &ctx.token, file_id, Some(&log)).await {
+        match tiktok::create_video_precheck(&state.http, &ctx.app, &ctx.token, file_id, product_id, anchor_title, Some(&log)).await {
             Ok(v) => {
-                let task_id = v.get("task_id").and_then(|x| x.as_str())
+                let task_id = v.pointer("/precheck/task_id").or_else(|| v.get("task_id")).and_then(|x| x.as_str())
                     .or_else(|| v.get("id").and_then(|x| x.as_str()))
                     .unwrap_or_default()
                     .to_string();
@@ -186,7 +186,7 @@ async fn run_video_post(
     }
 
     match tiktok::post_shoppable_video(
-        &state.http, &ctx.app, &ctx.token, file_id, title, product_id, anchor_title, Some(&log),
+        &state.http, &ctx.app, &ctx.token, file_id, title, product_id, anchor_title, false, Some(&log),
     )
     .await
     {
@@ -363,6 +363,8 @@ pub async fn create_photo_task(
 pub struct ListPostsQuery {
     pub status: Option<String>,
     pub kind: Option<String>,
+    pub product_id: Option<Uuid>,
+    pub offset: Option<i64>,
 }
 
 pub async fn list_posts(
@@ -370,18 +372,22 @@ pub async fn list_posts(
     user: AuthUser,
     Query(q): Query<ListPostsQuery>,
 ) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, Option<String>, chrono::DateTime<chrono::Utc>)> =
+    let rows: Vec<(Uuid, Option<Uuid>, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, Option<String>, chrono::DateTime<chrono::Utc>)> =
         sqlx::query_as(
             "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, payload, cover_url, created_at
              FROM content_posts
              WHERE tenant_id = $1
                AND ($2::text IS NULL OR status = $2)
                AND ($3::text IS NULL OR kind = $3)
-             ORDER BY created_at DESC LIMIT 100",
+               AND ($4::uuid IS NULL OR payload->>'catalog_id'=$4::uuid::text OR
+                 product_id_external=(SELECT NULLIF(tiktok_product_id,'') FROM products WHERE id=$4 AND tenant_id=$1))
+             ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET $5",
         )
         .bind(user.tenant_id)
         .bind(q.status.as_deref())
         .bind(q.kind.as_deref())
+        .bind(q.product_id)
+        .bind(q.offset.unwrap_or(0).max(0))
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(rows
