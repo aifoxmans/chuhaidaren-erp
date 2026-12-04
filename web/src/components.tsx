@@ -10,21 +10,33 @@ export function Loading() {
 export const IMG_PLACEHOLDER =
   'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'120\' height=\'120\'%3E%3Crect width=\'120\' height=\'120\' fill=\'%23eef0f3\'/%3E%3Cg fill=\'none\' stroke=\'%239ca3af\' stroke-width=\'3\'%3E%3Crect x=\'28\' y=\'32\' width=\'64\' height=\'52\' rx=\'4\'/%3E%3Ccircle cx=\'44\' cy=\'48\' r=\'5\'/%3E%3Cpath d=\'M32 80 L52 60 L66 72 L76 62 L88 76\'/%3E%3C/g%3E%3C/svg%3E';
 
-/** 带破图兜底的 <img>：加载失败自动换占位图，src 变化时重置。 */
-export function SafeImg(props: ImgHTMLAttributes<HTMLImageElement>) {
-  const [bad, setBad] = useState(false);
+/** Prefer supplied CDN alternatives before displaying a placeholder. */
+export function SafeImg({ fallbackSrcs = [], ...props }: ImgHTMLAttributes<HTMLImageElement> & { fallbackSrcs?: string[] }) {
+  const sources = [...new Set([props.src, ...fallbackSrcs].filter((src): src is string => !!src))];
+  return <ImageWithFallback key={JSON.stringify(sources)} {...props} sources={sources} />;
+}
+
+function ImageWithFallback({ sources, ...props }: ImgHTMLAttributes<HTMLImageElement> & { sources: string[] }) {
+  const [index, setIndex] = useState(0);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
-    setBad(false);
-  }, [props.src]);
-  const src = bad || !props.src ? IMG_PLACEHOLDER : props.src;
+    // A connection timeout can take a minute. Bound each candidate when
+    // alternatives exist; lazy images must wait until actually requested.
+    if (sources.length < 2 || index >= sources.length || loaded || props.loading === 'lazy') return;
+    const timer = window.setTimeout(() => { setLoaded(false); setIndex(index + 1); }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [index, loaded, sources.length, props.loading]);
   return (
     <img
+      key={index}
       {...props}
       referrerPolicy={props.referrerPolicy ?? 'no-referrer'}
-      src={src}
+      src={sources[index] || IMG_PLACEHOLDER}
       alt={props.alt ?? ''}
+      onLoad={(e) => { setLoaded(true); props.onLoad?.(e); }}
       onError={(e) => {
-        setBad(true);
+        setLoaded(false);
+        if (index < sources.length) setIndex(index + 1);
         props.onError?.(e);
       }}
     />

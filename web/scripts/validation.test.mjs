@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { csvText, dateRangeError, isHttpUrl, localDate, priceRangeError, skuInputError } from '../src/validation.ts';
 import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle } from '../src/ranking.ts';
+import { imageVariants } from '../src/imageSources.ts';
+
+test('image variants preserve platform CDN order and signatures without mixing unrelated data', () => {
+  const primary = 'https://p16.example/image?signature=abc%2Bdef&expires=123';
+  const backup = 'https://p19.example/image?signature=abc%2Bdef&expires=123';
+  assert.deepEqual(imageVariants({urls: [primary, backup], thumb_urls: [primary, 'https://p19.example/thumb'], uri: 'unrelated', avatar: {url: 'https://other.example/avatar'}}), [primary, backup, 'https://p19.example/thumb']);
+  assert.deepEqual(imageVariants({url: 'javascript:alert(1)'}), []);
+  assert.deepEqual(imageVariants(undefined), []);
+  assert.deepEqual(imageVariants({urls: [{url: primary}]}), [primary]);
+});
 
 test('ranking source links use exact video IDs and usernames rather than ambiguous nicknames', () => {
   assert.equal(rankingSourceUrl({id: '7628626385275325710'}, 'videos'), 'https://www.tiktok.com/player/v1/7628626385275325710?autoplay=0');
