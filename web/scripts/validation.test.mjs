@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { csvText, dateRangeError, isHttpUrl, localDate, priceRangeError, skuInputError } from '../src/validation.ts';
+import { rankingItems, rankingKey, rankingTitle } from '../src/ranking.ts';
+
+test('ranking parsers accept empty lists and official creator names without treating nested metadata as rows', () => {
+  assert.deepEqual(rankingItems({products: []}, 'products'), []);
+  assert.equal(rankingItems({summary: {product_infos: [{id: 'wrong'}]}}, 'videos'), null);
+  const row = {nick_name: 'Creator', product_infos: [{product_id: 'product'}]};
+  assert.deepEqual(rankingItems({data: {videos: [row]}}, 'videos'), [row]);
+  assert.equal(rankingTitle(row), 'Creator');
+  assert.equal(rankingKey(row, 'videos'), rankingKey({...row, view_count: 99}, 'videos'));
+  assert.notEqual(rankingKey(row, 'videos'), rankingKey({...row, nick_name: 'Another creator'}, 'videos'));
+});
 
 test('SKU edits reject empty, negative, fractional or unsafe inventory without changing zero', () => {
   for (const stock of ['', ' ', '-1', '1.5', 'Infinity', '9007199254740992']) assert.ok(skuInputError('10', stock));

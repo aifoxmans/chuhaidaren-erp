@@ -10,6 +10,7 @@ import type {
 } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { useLatestRequest } from '../hooks';
+import { isHttpUrl } from '../validation';
 
 type Tab = 'works' | 'brands' | 'knowledge';
 
@@ -38,12 +39,14 @@ export default function Assets() {
   const [knowledge, setKnowledge] = useState<ProductKnowledge | null>(null);
   const [knowledgeLoading, setKnowledgeLoading] = useState(false);
   const [knowledgeError, setKnowledgeError] = useState('');
+  const [knowledgeRetry, setKnowledgeRetry] = useState(0);
   const beginKnowledge = useLatestRequest();
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
+  useEffect(() => { setError(''); setSuccess(''); }, [tab]);
 
   const loadWorks = useCallback(async () => {
     const r = await api.assetWorks();
@@ -74,7 +77,7 @@ export default function Assets() {
     const isCurrent = beginKnowledge();
     setKnowledge(null);
     setKnowledgeError('');
-    if (!productId) return;
+    if (!productId) { setKnowledgeLoading(false); return; }
     setKnowledgeLoading(true);
     (async () => {
       try {
@@ -86,13 +89,15 @@ export default function Assets() {
         if (isCurrent()) setKnowledgeLoading(false);
       }
     })();
-  }, [productId, beginKnowledge]);
+  }, [productId, knowledgeRetry, beginKnowledge]);
 
   async function saveBrand() {
     if (!brandForm.name.trim()) {
       setError('品牌名称不能为空');
       return;
     }
+    if (brandForm.logo_url && !isHttpUrl(brandForm.logo_url)) { setError('Logo URL 须为有效的 HTTP 或 HTTPS 链接'); return; }
+    if (brandForm.primary_color && !CSS.supports('color', brandForm.primary_color)) { setError('请填写有效的品牌颜色，例如 #009995'); return; }
     setBusy('brand');
     setError('');
     setSuccess('');
@@ -115,12 +120,19 @@ export default function Assets() {
   }
 
   async function deleteBrand(b: BrandProfile) {
+    if (busy) return;
     if (!window.confirm(`删除品牌资料「${b.name}」？`)) return;
+    setBusy('brand');
+    setError('');
+    setSuccess('');
     try {
       await api.brandDelete(b.id);
+      if (editingBrand === b.id) { setEditingBrand(''); setBrandForm(EMPTY_BRAND); }
       await loadBrands();
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除失败');
+    } finally {
+      setBusy('');
     }
   }
 
@@ -266,6 +278,7 @@ export default function Assets() {
                     <div className="opp-actions">
                       <button
                         className="btn"
+                        disabled={!!busy}
                         onClick={() => {
                           setEditingBrand(b.id);
                           setBrandForm({
@@ -284,7 +297,7 @@ export default function Assets() {
                       >
                         编辑
                       </button>
-                      <button className="btn" onClick={() => void deleteBrand(b)}>
+                      <button className="btn" disabled={!!busy} onClick={() => void deleteBrand(b)}>
                         删除
                       </button>
                       <span className="muted">更新于 {formatDateTime(b.updated_at)}</span>
@@ -386,6 +399,7 @@ export default function Assets() {
             {knowledge?.updated_at && <span className="muted">上次保存：{formatDateTime(knowledge.updated_at)}</span>}
           </div>
           <ErrorBox message={knowledgeError} />
+          {knowledgeError && <button className="btn" disabled={knowledgeLoading} onClick={() => setKnowledgeRetry((v) => v + 1)}>重试加载</button>}
           {knowledgeLoading && <Loading />}
           {knowledge && !knowledgeLoading && knowledge.product_id === productId && (
             <>

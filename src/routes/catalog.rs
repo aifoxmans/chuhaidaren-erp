@@ -914,11 +914,16 @@ pub async fn update_product_status(
     if !local_status_transition_allowed(&cur, &req.status) {
         return Err(ApiError::bad(format!("cannot move product from {cur} to {}", req.status)));
     }
-    sqlx::query("UPDATE products SET status = $1, updated_at = now() WHERE id = $2")
+    let updated = sqlx::query("UPDATE products SET status = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3 AND status = $4")
         .bind(&req.status)
         .bind(id)
+        .bind(user.tenant_id)
+        .bind(&cur)
         .execute(&state.pool)
         .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::bad("商品状态已变化，请刷新后重试"));
+    }
     Ok(ok(product_json(&state, user.tenant_id, id).await?))
 }
 

@@ -79,6 +79,7 @@ const STATUS_OPTIONS: [string, string][] = [
 export default function ContentOps() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>('publish');
+  useEffect(() => { setError(''); }, [tab]);
   const [creators, setCreators] = useState<Creator[]>([]);
   const [shops, setShops] = useState<Shop[]>([]);
   const [posts, setPosts] = useState<ContentPost[]>([]);

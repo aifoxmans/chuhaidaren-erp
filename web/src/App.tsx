@@ -229,7 +229,7 @@ function Layout() {
                   onMouseLeave={() => setOpenGroup(null)}
                   onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOpenGroup(null); }}
                 >
-                  <button type="button" className="menu-top" aria-expanded={openGroup === g.label} aria-controls={`menu-${g.label}`} onClick={() => setOpenGroup(openGroup === g.label ? null : g.label)}>
+                  <button type="button" className="menu-top" aria-expanded={openGroup === g.label} aria-controls={`menu-${g.label}`} onClick={() => setOpenGroup(g.label)}>
                     {g.label}
                     <span className="caret">▾</span>
                   </button>

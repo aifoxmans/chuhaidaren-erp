@@ -77,6 +77,7 @@ export default function Optimize() {
 
   async function apply() {
     if (!recordId) return;
+    if (!editTitle.trim() || editTitle.trim().length > 255) { setError('商品标题须为 1–255 个字符'); return; }
     if (!window.confirm('确认将右侧内容回写？站点商品会直接提交到 TikTok，草稿商品更新本地数据。')) return;
     setBusy(true);
     setError('');
@@ -164,7 +165,7 @@ export default function Optimize() {
 
       <div className="card">
         <h3>前后对比（右侧可编辑，确认后才回写）</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+        <div className="compare-grid">
           <div>
             <div className="form-row">
               <label>原标题</label>

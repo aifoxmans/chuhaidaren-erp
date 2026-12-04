@@ -202,11 +202,14 @@ async fn enrich_creator_avatars(
     // name -> candidates (creator_open_id, username, nickname, avatar url)
     let mut candidates: std::collections::HashMap<String, Vec<(String, String, String, String)>> =
         std::collections::HashMap::new();
+    // Avatar lookups are optional. Twenty serial calls must not hold the
+    // entire ranking request until a reverse proxy times out.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     for name in &lookups {
         let mut query = cipher_q(ctx);
         query.push(("page_size".into(), "12".into()));
         let body = serde_json::json!({ "keyword": name });
-        let resp = tiktok::api_call(
+        let Ok(resp) = tokio::time::timeout_at(deadline, tiktok::api_call(
             &state.http,
             &ctx.app,
             &ctx.token,
@@ -215,8 +218,8 @@ async fn enrich_creator_avatars(
             &query,
             Some(body),
             Some(log),
-        )
-        .await;
+        ))
+        .await else { break; };
         let mut list: Vec<(String, String, String, String)> = Vec::new();
         if let Ok(r) = resp {
             if let Some(creators) = r.get("creators").and_then(|c| c.as_array()) {
@@ -252,11 +255,10 @@ async fn enrich_creator_avatars(
         // Join on open_id when the item carries one; otherwise the exact
         // username/nickname candidate is the creator.
         let open_id = it.get("open_id").and_then(|s| s.as_str()).unwrap_or("");
-        let url = list
-            .iter()
-            .find(|(oid, _, _, _)| !open_id.is_empty() && oid == open_id)
-            .or_else(|| list.first())
-            .map(|(_, _, _, url)| url.clone());
+        let matched = if !open_id.is_empty() {
+            list.iter().find(|(oid, _, _, _)| oid == open_id)
+        } else if list.len() == 1 { list.first() } else { None };
+        let url = matched.map(|(_, _, _, url)| url.clone());
         if let Some(url) = url {
             if let Some(obj) = it.as_object_mut() {
                 obj.insert("avatar_url".into(), Value::String(url));

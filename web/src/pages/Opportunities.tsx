@@ -4,6 +4,7 @@ import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, OppKeyword, Shop, SiteProductItem } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
 import { useDialog, useLatestRequest } from '../hooks';
+import { rankingItems, rankingKey, rankingTitle } from '../ranking';
 
 type Tab = 'hot' | 'keywords' | 'rankings' | 'favorites' | 'submissions';
 
@@ -15,22 +16,6 @@ interface OppItem {
   price: string;
   metrics: { label: string; value: string }[];
   raw: Record<string, unknown>;
-}
-
-function findArray(v: unknown, depth: number): Record<string, unknown>[] | null {
-  if (Array.isArray(v)) {
-    const objs = v.filter(
-      (x) => x !== null && typeof x === 'object' && !Array.isArray(x),
-    ) as Record<string, unknown>[];
-    return objs.length > 0 ? objs : null;
-  }
-  if (v !== null && typeof v === 'object' && depth > 0) {
-    for (const val of Object.values(v as Record<string, unknown>)) {
-      const found = findArray(val, depth - 1);
-      if (found) return found;
-    }
-  }
-  return null;
 }
 
 function strOf(v: unknown): string {
@@ -59,11 +44,9 @@ const STAT_LABELS: Record<string, string> = {
   competitor_count: '个竞争对手',
 };
 
-function toOppItem(o: Record<string, unknown>, idx: number): OppItem {
-  const key =
-    firstStr(o, ['product_id', 'id', 'item_id']) || `row-${idx}`;
-  const title =
-    firstStr(o, ['title', 'product_name', 'name', 'product_title']) || '(无标题)';
+function toOppItem(o: Record<string, unknown>): OppItem {
+  const key = rankingKey(o, 'products');
+  const title = rankingTitle(o);
   const image = extractImageUrl(o);
   const parts: string[] = [];
   const metrics: { label: string; value: string }[] = [];
@@ -109,7 +92,7 @@ const SUBMIT_GUIDE = [
   '绑定的本店商品须为在售（ACTIVATE）状态，下架或草稿商品无法通过提报审核。',
   '库存需大于 0，且提报后保持可售，避免因缺货被驳回。',
   '商品图片应为机会商品的同款或同类实拍/白底图，不要盗用他人图片。',
-  '商品类目需与机会商品类目一致；提报提交后在「我的提报」里跟踪状态。',
+  '本页仅登记选品计划；正式提报与审核结果请在 TikTok 卖家中心查看。',
 ];
 
 function OppDetailDrawer({
@@ -118,6 +101,9 @@ function OppDetailDrawer({
   isFav,
   isSubmitted,
   ownProducts,
+  ownLoading,
+  error,
+  actionBusy,
   onClose,
   onToggleFav,
   onEnsureOwnProducts,
@@ -128,6 +114,9 @@ function OppDetailDrawer({
   isFav: boolean;
   isSubmitted: boolean;
   ownProducts: SiteProductItem[];
+  ownLoading: boolean;
+  error: string;
+  actionBusy: boolean;
   onClose: () => void;
   onToggleFav: (item: OppItem) => void;
   onEnsureOwnProducts: () => void;
@@ -151,6 +140,7 @@ function OppDetailDrawer({
           </button>
         </div>
         <div className="sc-drawer-body">
+          <ErrorBox message={error} />
           <div className="cell-flex" style={{ alignItems: 'flex-start' }}>
             {item.image ? (
               <SafeImg
@@ -198,12 +188,12 @@ function OppDetailDrawer({
           )}
 
           <div className="opt-sec">
-            <div className="opt-sec-title">同款商品发品要求</div>
+            <div className="opt-sec-title">发布前检查（具体要求以卖家中心为准）</div>
             <table className="table">
               <tbody>
                 <tr>
                   <td className="muted" style={{ width: 90 }}>品牌</td>
-                  <td>无需提供</td>
+                  <td>按商品类目要求补充</td>
                 </tr>
                 <tr>
                   <td className="muted">商品状态</td>
@@ -238,7 +228,9 @@ function OppDetailDrawer({
 
           {!isSubmitted && (
             <div className="opt-sec">
-              <div className="opt-sec-title">绑定现有商品提报</div>
+              <div className="opt-sec-title">绑定现有商品（本地登记）</div>
+              <p className="field-hint">此操作保存选品计划，不会提交至 TikTok 审核。正式提报请前往卖家中心。</p>
+              {ownLoading && <Loading />}
               <div style={{ display: 'flex', gap: 8 }}>
                 <select className="input"
                   value={pick}
@@ -254,7 +246,7 @@ function OppDetailDrawer({
                 </select>
                 <button
                   className="btn teal"
-                  disabled={!pick}
+                  disabled={!pick || ownLoading || actionBusy}
                   onClick={() => onSubmit(item, pick)}
                 >
                   提交提报
@@ -262,7 +254,7 @@ function OppDetailDrawer({
               </div>
             </div>
           )}
-          {isSubmitted && <div className="alert success">已提报（审核中），可在「我的提报」查看。</div>}
+          {isSubmitted && <div className="alert success">已登记（本地），可在「我的提报」查看；尚未提交平台审核。</div>}
 
           <button className="link-btn" onClick={() => setShowRaw((s) => !s)}>
             {showRaw ? '收起原始数据' : '查看原始数据'}
@@ -280,6 +272,7 @@ function OppDetailDrawer({
           </button>
           <button
             className={`btn${isFav ? '' : ' teal'}`}
+            disabled={actionBusy}
             onClick={() => onToggleFav(item)}
           >
             {isFav ? '取消收藏' : '收藏'}
@@ -292,11 +285,15 @@ function OppDetailDrawer({
 
 function KeywordDrawer({
   kw,
+  error,
+  actionBusy,
   isFav,
   onClose,
   onToggleFav,
 }: {
   kw: OppKeyword;
+  error: string;
+  actionBusy: boolean;
   isFav: boolean;
   onClose: () => void;
   onToggleFav: (kw: OppKeyword) => void;
@@ -313,6 +310,7 @@ function KeywordDrawer({
           </button>
         </div>
         <div className="sc-drawer-body">
+          <ErrorBox message={error} />
           <div style={{ fontSize: 18, fontWeight: 600 }}># {kw.text}</div>
           <div className="sub-text" style={{ marginTop: 4 }}>
             本店 {kw.product_count} 个在售商品的官方 SEO 词包含该词
@@ -367,6 +365,7 @@ function KeywordDrawer({
           </button>
           <button
             className={`btn${isFav ? '' : ' teal'}`}
+            disabled={actionBusy}
             onClick={() => onToggleFav(kw)}
           >
             {isFav ? '取消收藏' : '收藏'}
@@ -391,10 +390,23 @@ export default function Opportunities() {
   const [kwNote, setKwNote] = useState('');
   const [favorites, setFavorites] = useState<OppFavorite[]>([]);
   const [ownProducts, setOwnProducts] = useState<SiteProductItem[]>([]);
+  const [ownLoading, setOwnLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const beginOwnRequest = useLatestRequest();
   const [submitFor, setSubmitFor] = useState('');
   const [submitPick, setSubmitPick] = useState('');
   const [detail, setDetail] = useState<{ item: OppItem; rank: number } | null>(null);
   const [kwDetail, setKwDetail] = useState<OppKeyword | null>(null);
+
+  useEffect(() => {
+    beginOwnRequest();
+    setOwnProducts([]);
+    setOwnLoading(false);
+    setSubmitFor('');
+    setSubmitPick('');
+    setDetail(null);
+    setKwDetail(null);
+  }, [shopId, beginOwnRequest]);
 
   const favKeys = new Set(
     favorites.filter((f) => f.kind === 'product').map((f) => f.item_key),
@@ -409,8 +421,8 @@ export default function Opportunities() {
     try {
       const r = await api.oppFavorites();
       setFavorites(r.items);
-    } catch {
-      /* favorites are auxiliary */
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '刷新收藏失败，请重试');
     }
   }, []);
 
@@ -437,7 +449,7 @@ export default function Opportunities() {
     try {
       const data = await api.analyticsBestselling(shopId, 'products', todayStr(), '7D');
       if (!isCurrent()) return;
-      const arr = findArray(data, 3);
+      const arr = rankingItems(data, 'products');
       setItems((arr ?? []).map(toOppItem));
       setRawNote(
         arr
@@ -479,6 +491,9 @@ export default function Opportunities() {
   }, [tab, shopId, loadBestselling, loadKeywords]);
 
   async function toggleFav(item: OppItem) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setError('');
     try {
       if (favKeys.has(item.key)) {
         await api.oppFavoriteRemove('product', item.key);
@@ -492,10 +507,15 @@ export default function Opportunities() {
       await loadFavorites();
     } catch (err) {
       setError(err instanceof Error ? err.message : '收藏操作失败');
+    } finally {
+      setActionBusy(false);
     }
   }
 
   async function toggleKwFav(kw: OppKeyword) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setError('');
     try {
       if (kwFavKeys.has(kw.text)) {
         await api.oppFavoriteRemove('keyword', kw.text);
@@ -509,11 +529,16 @@ export default function Opportunities() {
       await loadFavorites();
     } catch (err) {
       setError(err instanceof Error ? err.message : '收藏操作失败');
+    } finally {
+      setActionBusy(false);
     }
   }
 
   const ensureOwnProducts = useCallback(async () => {
-    if (ownProducts.length === 0 && shopId) {
+    if (shopId) {
+      const isCurrent = beginOwnRequest();
+      setOwnLoading(true);
+      setError('');
       try {
         const r = await api.productsOfficial({
           tab: 'live',
@@ -521,12 +546,14 @@ export default function Opportunities() {
           page: 1,
           page_size: 100,
         });
-        setOwnProducts(r.items);
-      } catch {
-        /* picker stays empty */
+        if (isCurrent()) setOwnProducts(r.items);
+      } catch (err) {
+        if (isCurrent()) { setOwnProducts([]); setError(err instanceof Error ? err.message : '加载本店商品失败'); }
+      } finally {
+        if (isCurrent()) setOwnLoading(false);
       }
     }
-  }, [ownProducts.length, shopId]);
+  }, [shopId, beginOwnRequest]);
 
   async function openSubmit(item: OppItem) {
     setSubmitFor(item.key);
@@ -535,11 +562,14 @@ export default function Opportunities() {
   }
 
   async function submitWith(item: OppItem, ownId: string) {
+    if (actionBusy || ownLoading) return;
     const own = ownProducts.find((p) => p.id === ownId);
     if (!own) {
       setError('先选择要绑定的本店商品');
       return;
     }
+    setActionBusy(true);
+    setError('');
     try {
       await api.oppFavoriteAdd({
         kind: 'submission',
@@ -556,6 +586,8 @@ export default function Opportunities() {
       await loadFavorites();
     } catch (err) {
       setError(err instanceof Error ? err.message : '提报失败');
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -564,11 +596,16 @@ export default function Opportunities() {
   }
 
   async function removeFav(f: OppFavorite) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setError('');
     try {
       await api.oppFavoriteRemove(f.kind, f.item_key);
       await loadFavorites();
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -673,7 +710,7 @@ export default function Opportunities() {
                           {favKeys.has(item.key) ? '已收藏' : '收藏'}
                         </button>
                         {submittedKeys.has(item.key) ? (
-                          <span className="sub-text dark">已提报（审核中）</span>
+                          <span className="sub-text dark">已登记（本地）</span>
                         ) : (
                           <button
                             className="btn teal"
@@ -687,7 +724,9 @@ export default function Opportunities() {
                   </div>
                   {submitFor === item.key && (
                     <div className="opp-submit">
+                      <span className="field-hint">仅保存本地计划，正式提报请前往卖家中心。</span>
                       <select className="input"
+                        disabled={ownLoading || actionBusy}
                         value={submitPick}
                         onChange={(e) => setSubmitPick(e.target.value)}
                       >
@@ -700,6 +739,7 @@ export default function Opportunities() {
                       </select>
                       <button
                         className="btn teal"
+                        disabled={!submitPick || ownLoading || actionBusy}
                         onClick={() => void doSubmit(item)}
                       >
                         提交提报
@@ -917,6 +957,9 @@ export default function Opportunities() {
           isFav={favKeys.has(detail.item.key)}
           isSubmitted={submittedKeys.has(detail.item.key)}
           ownProducts={ownProducts}
+          ownLoading={ownLoading}
+          error={error}
+          actionBusy={actionBusy}
           onClose={() => setDetail(null)}
           onToggleFav={(it) => void toggleFav(it)}
           onEnsureOwnProducts={() => void ensureOwnProducts()}
@@ -926,6 +969,8 @@ export default function Opportunities() {
       {kwDetail && (
         <KeywordDrawer
           kw={kwDetail}
+          error={error}
+          actionBusy={actionBusy}
           isFav={kwFavKeys.has(kwDetail.text)}
           onClose={() => setKwDetail(null)}
           onToggleFav={(kw) => void toggleKwFav(kw)}

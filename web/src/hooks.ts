@@ -38,6 +38,10 @@ export function useDialog(open: boolean, onClose: () => void) {
     )).filter((el) => el.getClientRects().length > 0);
     (controls()[0] ?? panel).focus();
     const keydown = (event: KeyboardEvent) => {
+      // A submit button can disappear after success, moving focus to body.
+      // Keep Escape/Tab available, but let the topmost dialog handle them.
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (dialogs[dialogs.length - 1] !== panel) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -46,16 +50,18 @@ export function useDialog(open: boolean, onClose: () => void) {
         const list = controls();
         const first = list[0] ?? panel;
         const last = list[list.length - 1] ?? panel;
-        if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
+        if (!panel.contains(document.activeElement)) {
+          event.preventDefault(); (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
           event.preventDefault(); last.focus();
         } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === panel)) {
           event.preventDefault(); first.focus();
         }
       }
     };
-    panel.addEventListener('keydown', keydown);
+    document.addEventListener('keydown', keydown);
     return () => {
-      panel.removeEventListener('keydown', keydown);
+      document.removeEventListener('keydown', keydown);
       document.body.style.overflow = overflow;
       if (previous?.isConnected) previous.focus();
     };

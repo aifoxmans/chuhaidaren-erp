@@ -80,4 +80,25 @@ assert request(f"/api/products/{product}", token=token)[1]["data"]["stock_total"
 for path in ("/api/shops", "/api/creators", "/api/content/posts", "/api/menu-config"):
     assert request(path, token=token)[0] == 200, path
 
-print("PASS: 9 SPA routes, authentication, tenant isolation, publication gate, SKU validation, core list endpoints")
+knowledge_path = f"/api/assets/knowledge/{product}"
+assert request(knowledge_path, "PUT", {"selling_points": "CI knowledge"}, token)[0] == 200
+assert request(knowledge_path, token=token)[1]["data"]["selling_points"] == "CI knowledge"
+assert request(knowledge_path, token=other["token"])[0] == 404
+assert request(knowledge_path, "PUT", {"selling_points": "wrong tenant"}, other["token"])[0] == 404
+assert request("/api/assets/brands", "POST", {"name": " "}, token)[0] == 400
+assert request("/api/assets/brands", "POST", {"name": "CI", "shop_id": str(uuid4())}, token)[0] == 404
+status, body = request("/api/assets/brands", "POST", {"name": "CI brand"}, token)
+assert status == 200
+brand_path = "/api/assets/brands/" + body["data"]["id"]
+assert request(brand_path, "PUT", {"name": "forbidden"}, other["token"])[0] == 404
+assert request(brand_path, "PUT", {"name": "CI updated"}, token)[0] == 200
+assert request(brand_path, "DELETE", token=other["token"])[1]["data"]["removed"] == 0
+assert request(brand_path, "DELETE", token=token)[1]["data"]["removed"] == 1
+favorite = {"kind": "submission", "item_key": "ci-item", "status": "已登记（本地）", "payload": {"own_product_id": product}}
+assert request("/api/opportunities/favorites", "POST", favorite, token)[0] == 200
+assert request("/api/opportunities/favorites", "POST", favorite, token)[0] == 200
+assert len(request("/api/opportunities/favorites", token=token)[1]["data"]["items"]) == 1
+assert not request("/api/opportunities/favorites", token=other["token"])[1]["data"]["items"]
+assert request("/api/opportunities/favorites?kind=submission&item_key=ci-item", "DELETE", token=token)[1]["data"]["removed"] == 1
+
+print("PASS: 9 SPA routes, authentication, tenant isolation, publication gate, SKU validation, assets/knowledge/favorites workflows")
