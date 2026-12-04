@@ -77,6 +77,19 @@ export function References({ product }: { product: ProductDetail | null }) {
   const [loading,setLoading] = useState(false);
   const [error,setError] = useState('');
   const [retry,setRetry] = useState(0);
+  const [scrollable, setScrollable] = useState({ left: false, right: false });
+  useEffect(() => {
+    const list = rail.current;
+    if (!list) return;
+    function measure() {
+      if (list) setScrollable({ left: list.scrollLeft > 2, right: list.scrollLeft + list.clientWidth < list.scrollWidth - 2 });
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    list.addEventListener('scroll', measure, { passive: true });
+    return () => { observer.disconnect(); list.removeEventListener('scroll', measure); };
+  }, [refs.length]);
   useEffect(() => {
     let active = true;
     setSelected(''); setError('');
@@ -112,13 +125,26 @@ export function References({ product }: { product: ProductDetail | null }) {
     return () => { active=false; };
   }, [product,retry]);
   const current = refs.find(r=>r.url===selected);
-  return <section className="studio-card">
-    <div className="studio-section-head"><div><h2>推荐参考视频</h2><small>当前商品视频与店铺近 7 天带货视频榜</small></div>
-      {refs.length>1 && <div className="studio-arrows">{([-1,1] as const).map(dir=><button key={dir} aria-label={dir===1?'向右浏览参考视频':'向左浏览参考视频'}
-        onClick={()=>rail.current?.scrollBy({left:dir*300,behavior:'smooth'})}>{dir===1?'→':'←'}</button>)}</div>}</div>
-    {refs.length>0 && <div ref={rail} className="studio-references">{refs.map((r,i)=><button key={r.url} className="studio-reference" aria-pressed={selected===r.url} onClick={()=>setSelected(r.url)}>
-      <span className="studio-poster">{r.image && <SafeImg src={imgSrc(r.image)} fallbackSrcs={r.alternatives?.map(imgSrc)} alt="" />}{r.productImage && <em>关联商品图</em>}<span aria-hidden="true">▶</span></span>
-      <span><small>{r.author || (r.embedded?'带货视频榜':'商品素材')} · {i+1}</small><strong>{r.title}</strong></span></button>)}</div>}
+  return <section className="studio-card studio-shelf" aria-labelledby="studio-shelf-title">
+    <header className="studio-section-head">
+      <div><h2 id="studio-shelf-title">推荐参考视频</h2><small>当前商品视频与店铺近 7 天带货视频榜</small></div>
+      {refs.length > 1 && <div className="studio-arrows">{([-1,1] as const).map(dir =>
+        <button key={dir} aria-label={dir === 1 ? '向右浏览参考视频' : '向左浏览参考视频'} disabled={dir === 1 ? !scrollable.right : !scrollable.left}
+          onClick={() => rail.current?.scrollBy({left:dir * rail.current.clientWidth * .8, behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'})}>
+          {dir === 1 ? '→' : '←'}
+        </button>)}</div>}
+    </header>
+    {refs.length > 0 && <div ref={rail} className="studio-references">{refs.map(r =>
+      <button key={r.url} className="studio-reference" title={r.title} aria-pressed={selected === r.url} onClick={() => setSelected(r.url)}>
+        <span className="studio-poster">
+          {r.image && <SafeImg src={imgSrc(r.image)} fallbackSrcs={r.alternatives?.map(imgSrc)} alt=""/>}
+          {r.productImage && <small className="studio-art-source">关联商品图</small>}
+          <i className="studio-play" aria-hidden="true"/>
+          <span className="studio-overlay"><strong>{r.title}</strong>
+            <small>{r.author || (r.embedded ? '带货视频榜' : '商品素材')}</small>
+          </span>
+        </span>
+      </button>)}</div>}
     {loading && <p className="muted" role="status">正在读取店铺视频榜…</p>}
     {!refs.length && !loading && !error && <p className="studio-notice">{product?'当前店铺暂无可预览的参考视频。':'选择店铺商品后可浏览参考视频。'}</p>}
     {error && <p className="studio-notice">视频榜暂不可用 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
@@ -165,7 +191,7 @@ export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh,scope }
       </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
         <span><strong>{e.title || '无标题'}</strong><small>{formatTime(e.at)}</small><StatusBadge status={e.status}/></span></button>)}</div>
-        : <div className="studio-phone-empty"><strong>还没有创作记录</strong><p>生成的视频和已提交运营的作品会出现在这里。</p></div>}
+        : <div className="studio-phone-empty"><i className="studio-empty-film" aria-hidden="true"/><strong>还没有创作记录</strong><p>生成的视频和已提交运营的作品会出现在这里。</p></div>}
       {!entry && scope.more && <button className="btn small" onClick={scope.loadMore}>加载更早记录</button>}
       </div><div className="studio-home-line"/></div>
   </aside>;
