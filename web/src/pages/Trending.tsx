@@ -49,7 +49,7 @@ const STAT_LABELS: Record<string, string> = {
 function toItem(o: Record<string, unknown>, kind: Kind): TrendItem {
   const key = rankingKey(o, kind);
   const title = rankingTitle(o);
-  const image = extractImageUrl(o);
+  const image = (kind === 'products' ? imageVariants(o.product_image, true)[0] : '') || extractImageUrl(o);
   const stats: { label: string; value: string }[] = [];
   for (const [k, label] of Object.entries(STAT_LABELS)) {
     const v = o[k];
@@ -413,7 +413,7 @@ export default function Trending() {
             <div className="mob-grid">
               {visible.slice(0, limit).map((item, i) => (
                 <div className={`mob-card${!item.image ? ' ranking-avatar-card' : ''}`} key={item.key}>
-                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} fallbackSrcs={imageVariants(item.raw.product_image).map(imgSrc)} alt={item.image ? item.title : `${item.title} 的达人头像`} onLoad={(e) => {
+                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} fallbackSrcs={imageVariants(item.raw.product_image, true).map(imgSrc)} alt={item.image ? item.title : `${item.title} 的达人头像`} onLoad={(e) => {
                     const src = e.currentTarget.currentSrc;
                     if (src.startsWith('http') && src !== imgSrc(displayImage(item))) setResolvedImages(previous => ({ ...previous, [item.key]: src }));
                   }} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{mediaPermission || media[item.key]?.message || !mediaLoading ? '暂无可用头像' : '头像加载中…'}</small></div>}
