@@ -484,14 +484,14 @@ pub async fn apply(
     Path(rid): Path<Uuid>,
     Json(body): Json<ApplyBody>,
 ) -> ApiResult<Json<Value>> {
-    let rec: Option<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT product_id, scope, status FROM optimization_records WHERE id = $1 AND tenant_id = $2",
+    let rec: Option<(Uuid, String, String, Value)> = sqlx::query_as(
+        "SELECT product_id, scope, status, before_json FROM optimization_records WHERE id = $1 AND tenant_id = $2",
     )
     .bind(rid)
     .bind(user.tenant_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (product_id, scope, status_val) = rec.ok_or_else(|| ApiError::not_found("record not found"))?;
+    let (product_id, scope, status_val, before) = rec.ok_or_else(|| ApiError::not_found("record not found"))?;
     if status_val != "draft" && status_val != "confirmed" {
         return Err(ApiError::bad(format!("record is {status_val}, cannot apply")));
     }
@@ -500,12 +500,16 @@ pub async fn apply(
         return Err(ApiError::bad("title must contain 1–255 characters"));
     }
     let p = load_product(&state, user.tenant_id, product_id).await?;
+    if before.get("title").and_then(Value::as_str) != Some(p.title.as_str())
+        || before.get("description").and_then(Value::as_str) != Some(p.description.as_str()) {
+        return Err(ApiError::bad("商品内容已在生成后更新，请重新生成优化稿，避免覆盖较新的编辑"));
+    }
     if scope == "site" || is_site(&p) {
         partial_edit(&state, &user, &p, &title, &body.description).await?;
     }
     apply_local(&state, user.tenant_id, &p, &title, &body.description).await?;
     sqlx::query(
-        "UPDATE optimization_records SET after_json = $3, status = 'applied', updated_at = now() WHERE id = $1 AND tenant_id = $2",
+        "UPDATE optimization_records SET after_json = after_json || $3::jsonb, status = 'applied', updated_at = now() WHERE id = $1 AND tenant_id = $2",
     )
     .bind(rid)
     .bind(user.tenant_id)
@@ -522,20 +526,24 @@ pub async fn rollback(
     user: AuthUser,
     Path(rid): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let rec: Option<(Uuid, String, Value, String)> = sqlx::query_as(
-        "SELECT product_id, scope, before_json, status FROM optimization_records WHERE id = $1 AND tenant_id = $2",
+    let rec: Option<(Uuid, String, Value, String, Value)> = sqlx::query_as(
+        "SELECT product_id, scope, before_json, status, after_json FROM optimization_records WHERE id = $1 AND tenant_id = $2",
     )
     .bind(rid)
     .bind(user.tenant_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (product_id, scope, before, status) = rec.ok_or_else(|| ApiError::not_found("record not found"))?;
+    let (product_id, scope, before, status, after) = rec.ok_or_else(|| ApiError::not_found("record not found"))?;
     if status != "applied" {
         return Err(ApiError::bad(format!("record is {status}, only applied records can roll back")));
     }
     let title = before.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let description = before.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let p = load_product(&state, user.tenant_id, product_id).await?;
+    if after.get("title").and_then(Value::as_str) != Some(p.title.as_str())
+        || after.get("description").and_then(Value::as_str) != Some(p.description.as_str()) {
+        return Err(ApiError::bad("商品已有后续修改，不能直接回滚该历史版本"));
+    }
     if scope == "site" || is_site(&p) {
         partial_edit(&state, &user, &p, &title, &description).await?;
     }

@@ -31,7 +31,9 @@ fn match_creator<'a>(creators: &'a [Value], open_id: &str, name: &str) -> Option
     // The marketplace may omit open IDs. An exact unique username is still
     // authoritative; never fall back to a nickname when an ID was supplied.
     let names: Vec<&Value> = creators.iter().filter(|c| c.get("username").and_then(Value::as_str)
-        .map(|n| n.eq_ignore_ascii_case(name.trim_start_matches('@'))).unwrap_or(false)).collect();
+        .map(|n| n.eq_ignore_ascii_case(name.trim_start_matches('@'))).unwrap_or(false)
+        && (open_id.is_empty() || !["creator_open_id", "creator_user_id", "open_id"].iter()
+            .any(|key| c.get(key).and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)))).collect();
     if names.len() == 1 { return names.first().copied(); }
     if !open_id.is_empty() { return None; }
     let nicknames: Vec<&Value> = creators.iter().filter(|c| c.get("nickname").and_then(Value::as_str)
@@ -114,6 +116,7 @@ mod tests {
         assert_eq!(match_creator(&creators,"a","Same").unwrap()["username"], "alpha");
         assert!(match_creator(&creators,"","Same").is_none());
         assert!(match_creator(&creators,"missing","Same").is_none());
-        assert_eq!(match_creator(&creators,"missing","@ALPHA").unwrap()["username"], "alpha");
+        assert!(match_creator(&creators,"missing","@ALPHA").is_none());
+        assert_eq!(match_creator(&[json!({"username":"alpha"})],"missing","@ALPHA").unwrap()["username"], "alpha");
     }
 }

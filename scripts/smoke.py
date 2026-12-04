@@ -146,8 +146,14 @@ assert records[0]['after']['title'] == edited['title'] and records[0]['after']['
 assert request(f'/api/optimize/records/{record}/apply', 'POST', edited, token)[0] == 200
 assert request(f'/api/products/{product}', token=token)[1]['data']['desc_html'] == edited['description']
 assert request(draft_path, 'POST', edited, token)[0] == 400
+sql(f"UPDATE products SET title = 'Newer product edit' WHERE id = '{product}';")
+assert request(f'/api/optimize/records/{record}/rollback', 'POST', {}, token)[0] == 400
+sql(f"UPDATE products SET title = 'Reviewed title' WHERE id = '{product}';")
 assert request(f'/api/optimize/records/{record}/rollback', 'POST', {}, token)[0] == 200
 assert request(f'/api/products/{product}', token=token)[1]['data']['desc_html'] == ''
+sql(f"UPDATE optimization_records SET status = 'draft' WHERE id = '{record}';")
+sql(f"UPDATE products SET title = 'Newer product edit' WHERE id = '{product}';")
+assert request(f'/api/optimize/records/{record}/apply', 'POST', edited, token)[0] == 400
 assert request('/api/analytics/creator-media?shop_id=' + str(uuid4()) + '&name=alpha', token=token)[0] == 404
 
 print("PASS: SPA routes, tenant isolation, catalog, effective descriptions, quality, optimization draft/save/apply/rollback, media authorization, assets workflows")
