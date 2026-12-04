@@ -28,8 +28,11 @@ async page => {
   await page.goto(origin + '/products/' + product.id + '/optimize');
   const rail = page.getByRole('complementary', { name: '手机预览' });
   await rail.getByText(product.title, { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await rail.getByRole('button', { name: '展开预览' }).click();
   releaseContext();
   await page.getByRole('button', { name: '生成 AI 优化稿' }).click();
+  await rail.getByRole('button', { name: '收起预览' }).waitFor();
   await rail.getByText(copy.title, { exact: true }).waitFor();
   await page.getByLabel('优化标题', { exact: true }).fill('Unsaved copy');
   await rail.getByText('Unsaved copy', { exact: true }).waitFor();

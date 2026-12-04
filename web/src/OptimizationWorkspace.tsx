@@ -99,7 +99,9 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     finally { setPending(''); }
   }
   const phone = useOptimizationPhonePreview(id, draft?.title ?? ctx?.product.title, draft?.description ?? ctx?.product.description);
-  if (loading && !ctx) return <ProductPreviewLayout preview={phone} version="当前商品"><Loading /></ProductPreviewLayout>;
+  if (loading && !ctx) return <div className="optimization-workspace">
+    <ProductPreviewLayout key={id} preview={phone} version="当前商品"><Loading /></ProductPreviewLayout>
+  </div>;
   if (!ctx) return <><ErrorBox message={error || '未找到商品'} /><button className="btn" onClick={() => void load()}>重新加载</button></>;
   const site = ctx.product.scope === 'site';
   const seo = ctx.official.seo_words as { products?: { seo_words?: { text: string }[] }[] } | undefined;
@@ -112,7 +114,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     <h1 className="optimization-product-title">{ctx.product.title}</h1>
     <p className="muted">生成草稿 → 核对与编辑 → {site ? '确认回写 TikTok' : '更新本地商品'}。AI 改写文案时保留已有详情图片，每次回写保留原版本。</p>
     <ErrorBox message={error} />{message && <div className="alert success" role="status">{message}</div>}
-    <ProductPreviewLayout version={draft ? '优化稿' : '当前商品'} preview={phone}>
+    <ProductPreviewLayout key={id} version={draft ? '优化稿' : '当前商品'} preview={phone}>
     <section className="card optimization-brief">
       <div className="workspace-section-heading"><h2>优化要求</h2><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link></div>
       <label htmlFor={'extra-' + id}>补充要求</label>
