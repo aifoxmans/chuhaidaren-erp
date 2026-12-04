@@ -77,6 +77,22 @@ assert request(f"/api/products/{product}", token=token)[1]["data"]["status"] == 
 assert request(f"/api/products/{product}/edit", "POST", {"skus": [{"sku_id": sku, "stock": -1}]}, token)[0] == 400
 assert request(f"/api/products/{product}/edit", "POST", {"skus": [{"sku_id": sku, "stock": 0, "price": 0}]}, token)[0] == 200
 assert request(f"/api/products/{product}", token=token)[1]["data"]["stock_total"] == 0
+assert request(f"/api/products/{product}/edit", "POST", {"title": " "}, token)[0] == 400
+assert request(f"/api/products/{product}/edit", "POST", {"package": {"weight_value": "-1"}}, token)[0] == 400
+assert request(f"/api/products/{product}/edit", "POST", {"attributes": [{"id": "color", "name": "Color", "values": [{"name": "blue"}]}]}, token)[0] == 200
+assert request(f"/api/products/{product}/edit", "POST", {"package": {"weight_value": "12", "weight_unit": "GRAM"}}, token)[0] == 200
+assert request(f"/api/products/{product}/edit", "POST", {"compliance": {"is_dangerous_good": False}}, token)[0] == 200
+raw = request(f"/api/products/{product}", token=token)[1]["data"]["raw_payload"]
+assert raw['product_attributes'][0]['values'][0]['name'] == 'blue'
+assert raw['package_weight']['unit'] == 'GRAM'
+assert raw['compliance']['is_dangerous_good'] is False
+published = str(uuid4())
+sql(f"INSERT INTO products (id, tenant_id, title, status, source, tiktok_product_id) "
+    f"VALUES ('{published}', '{tenant}', 'CI published plugin product', 'site_product', 'plugin', 'ci-platform-id');")
+site_items = request('/api/products?tab=all', token=token)[1]['data']['items']
+assert any(item['id'] == published for item in site_items), 'Published plugin products must appear in site lists'
+assert request(f"/api/products/{published}/edit", "POST", {"title": "must reach platform"}, token)[0] == 400
+assert request(f"/api/products/{published}", token=token)[1]['data']['title'] == 'CI published plugin product'
 for path in ("/api/shops", "/api/creators", "/api/content/posts", "/api/menu-config"):
     assert request(path, token=token)[0] == 200, path
 

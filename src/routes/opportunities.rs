@@ -121,7 +121,7 @@ pub async fn optimizer_products(
              WHERE o.tenant_id = $1
              GROUP BY oi.tiktok_product_id
          ) s ON s.tt_id = p.tiktok_product_id
-         WHERE p.tenant_id = $1 AND p.source = 'tiktok_sync'
+         WHERE p.tenant_id = $1 AND (p.source = 'tiktok_sync' OR p.status = 'site_product')
            AND ($2::uuid IS NULL OR p.shop_id = $2)
            AND ($3 = '' OR p.title ILIKE '%' || $3 || '%' OR p.tiktok_product_id = $3)
          ORDER BY p.updated_at DESC
@@ -198,7 +198,7 @@ pub async fn optimizer_products(
     } else {
         let total: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM products
-             WHERE tenant_id = $1 AND source = 'tiktok_sync'
+             WHERE tenant_id = $1 AND (source = 'tiktok_sync' OR status = 'site_product')
                AND ($2::uuid IS NULL OR shop_id = $2)
                AND ($3 = '' OR title ILIKE '%' || $3 || '%'
                     OR tiktok_product_id = $3)",
@@ -362,7 +362,7 @@ pub async fn keywords(
 ) -> ApiResult<Json<Value>> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT tiktok_product_id FROM products
-         WHERE tenant_id = $1 AND shop_id = $2 AND source = 'tiktok_sync'
+         WHERE tenant_id = $1 AND shop_id = $2 AND (source = 'tiktok_sync' OR status = 'site_product')
            AND tiktok_product_id IS NOT NULL
            AND COALESCE(raw_payload->>'status', '') = 'ACTIVATE'
          ORDER BY updated_at DESC LIMIT 20",

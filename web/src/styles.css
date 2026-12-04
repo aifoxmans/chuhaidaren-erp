@@ -705,7 +705,7 @@ button:disabled { cursor: not-allowed; }
   .cal-cell { min-height: 60px; padding: 3px; }
   .opt-stats > .opt-stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .opt-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .opt-stat-note { grid-column: 1 / -1; }
+  .opt-stat-note-wrap { grid-column: 1 / -1; }
   .compare-grid, .form-grid { grid-template-columns: minmax(0, 1fr); }
   .opp-card { padding: 12px; }
   .opp-card .opp-img { width: 72px; height: 72px; }

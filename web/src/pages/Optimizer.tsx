@@ -499,7 +499,7 @@ export default function Optimizer() {
             <div className="opt-stat-num">{stats ? stats.draft_records : '—'}</div>
             <div className="muted">待确认草稿</div>
           </div>
-          <div>
+          <div className="opt-stat-note-wrap">
             <div className="muted opt-stat-note">
               官方页的 GMV 增长率 / 搜索曝光 / 转化率提升来自平台归因数据，ERP
               暂无对应接口；单品的官方诊断、SEO 词与优化建议在优化抽屉与完整模式内实时获取。

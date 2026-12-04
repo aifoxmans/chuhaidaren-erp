@@ -346,7 +346,7 @@ export default function ProductEdit() {
   const raw = asRecord(product.raw_payload);
   const ttStatus = strOf(raw?.status);
   const ttId = strOf(raw?.id);
-  const isSite = product.source === 'tiktok_sync';
+  const isSite = product.status === 'site_product' || product.source === 'tiktok_sync';
   const sym = currencySymbol(product.currency);
 
   function skuEditOf(sku: ProductSku) {
@@ -403,7 +403,12 @@ export default function ProductEdit() {
           values: a.values.filter((v) => v.name.trim() !== ''),
         }));
     }
-    if (JSON.stringify(pkg) !== pkgInit) body.package = { ...pkg };
+    if (JSON.stringify(pkg) !== pkgInit) {
+      if ([pkg.weight_value, pkg.length, pkg.width, pkg.height].some((v) => v.trim() !== '' && (!Number.isFinite(Number(v)) || Number(v) <= 0))) {
+        setError('包裹重量和尺寸必须大于 0'); return;
+      }
+      body.package = { ...pkg };
+    }
     if (JSON.stringify(comp) !== compInit) body.compliance = { ...comp };
     const hasChange =
       body.title !== undefined ||
@@ -469,7 +474,7 @@ export default function ProductEdit() {
         )}
         <div style={{ flex: 1 }} />
         <button className="btn" disabled={busy !== ''} onClick={() => void save(true)}>
-          {busy === 'local' ? '保存中…' : '另存为草稿'}
+          {busy === 'local' ? '保存中…' : '仅保存本地'}
         </button>
         <button className="btn teal" disabled={busy !== ''} onClick={() => void save(false)}>
           {busy === 'save' ? '更新中…' : '更新'}
@@ -478,7 +483,7 @@ export default function ProductEdit() {
       <div className="sub-text" style={{ marginBottom: 10 }}>
         店铺：{product.shop_name}
         {ttId ? ` · TikTok 商品 ID：${ttId}` : ''}
-        {isSite ? ' · 「更新」回写 TikTok（标题/描述/价格走 partial_edit，库存走库存更新接口）；「另存为草稿」只存本地' : ' · 本地商品，保存仅作用于 ERP'}
+        {isSite ? ' · 「更新」同步到 TikTok；「仅保存本地」更新当前 ERP 记录，不创建新草稿。' : ' · 本地商品，保存仅作用于 ERP'}
       </div>
       <ErrorBox message={error} />
       {notice && <div className="alert success">{notice}</div>}
