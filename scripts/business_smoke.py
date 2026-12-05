@@ -32,6 +32,14 @@ def run(first, other, request, sql):
                 if name.endswith('refresh_token'):
                     assert payload['refresh_token'] == 'refresh-fixture'
                 else:
+                    if payload['auth_code'] == 'fixture-network':
+                        self.close_connection=True
+                        return
+                    if payload['auth_code'] == 'fixture-rejected':
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b'{"code":40131,"message":"invalid code","request_id":"abc123"}')
+                        return
                     assert payload['auth_code'] == 'fixture-code' and payload['redirect_uri'] == callback
                 data = dict(open_id='account-one', access_token='account-token', refresh_token='refresh-fixture', expires_in=86400, refresh_token_expires_in=31536000, scope=scope)
             else:
@@ -70,17 +78,38 @@ def run(first, other, request, sql):
         subprocess.run(['target/debug/chuhaidaren-erp','--seed-business-app'],input=json.dumps(app),text=True,check=True)
         assert request('/api/business/accounts',token=token)[1]['data'] == {'configured':True,'accounts':[]}
         browser = http.client.HTTPConnection('127.0.0.1',8080,timeout=7)
-        browser.request('POST','/api/business/authorize',headers={'Authorization':'Bearer '+token})
-        res=browser.getresponse()
-        cookie=res.getheader('Set-Cookie').split(';',1)[0]
-        state=parse_qs(urlsplit(json.load(res)['data']['url']).query)['state'][0]
-        url='/auth/tiktok-business/callback/?'+urlencode({'state':state,'code':'fixture-code'})
-        def visit(cookie_header):
+        def start_flow():
+            browser.request('POST','/api/business/authorize',headers={'Authorization':'Bearer '+token})
+            response=browser.getresponse()
+            cookie=response.getheader('Set-Cookie').split(';',1)[0]
+            state=parse_qs(urlsplit(json.load(response)['data']['url']).query)['state'][0]
+            return state,cookie
+        def visit(state,cookie_header,code='fixture-code'):
+            url='/auth/tiktok-business/callback/?'+urlencode({'state':state,'code':code})
             browser.request('GET',url,headers={'Cookie':cookie_header})
             response=browser.getresponse()
             response.read()
-            return response.getheader('Location')
-        assert 'failed' in visit('') and 'authorized' in visit(cookie) and 'failed' in visit(cookie)
+            return parse_qs(urlsplit(response.getheader('Location')).query)
+        state,cookie=start_flow()
+        second_state,second_cookie=start_flow()
+        assert cookie.split('=')[0]!=second_cookie.split('=')[0]
+        assert visit('bad',cookie)['reason']==['missing_state']
+        assert visit(state,'')['reason']==['missing_browser']
+        assert visit(state,second_cookie)['reason']==['missing_browser']
+        wrong_binding=cookie.split('=')[0]+'='+second_cookie.split('=')[1]
+        assert visit(state,wrong_binding)['reason']==['invalid_session']
+        jar=cookie+'; '+second_cookie
+        assert visit(state,jar)=={'business':['authorized']}
+        assert visit(state,jar)['reason']==['invalid_session']
+        expired,expired_cookie=start_flow()
+        sql(f"UPDATE business_oauth_states SET expires_at=now()-interval '1 second' WHERE nonce='{expired}'")
+        assert visit(expired,expired_cookie)['reason']==['invalid_session']
+        assert visit(second_state,jar,'fixture-rejected')=={
+            'business':['failed'],'reason':['provider_rejected'],'provider_code':['40131']}
+        state,cookie=start_flow()
+        assert visit(state,cookie,'fixture-network')['reason']==['provider_network']
+        state,cookie=start_flow()
+        assert visit(state,'__Host-erp_business='+cookie.split('=')[1])=={'business':['authorized']}
         browser.close()
         authorized=request('/api/business/accounts',token=token)[1]['data']['accounts']
         assert len(authorized)==1 and authorized[0]['profile']['username']=='demo' and 'account-token' not in str(authorized)

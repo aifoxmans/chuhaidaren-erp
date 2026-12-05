@@ -18,8 +18,44 @@ use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
+pub fn http_client(proxy: Option<&str>) -> anyhow::Result<reqwest::Client> {
+    let mut client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8));
+    if let Some(value) = proxy.map(str::trim).filter(|v| !v.is_empty()) {
+        let invalid =
+            || anyhow::anyhow!("Invalid TIKTOK_BUSINESS_PROXY_URL (expected HTTP or HTTPS)");
+        let url = Url::parse(value).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+            return Err(invalid());
+        }
+        client = client.proxy(reqwest::Proxy::https(url).map_err(|_| invalid())?);
+    } else if proxy.is_some() {
+        client = client.no_proxy();
+    }
+    Ok(client.build()?)
+}
+
 const BASE: &str = "https://business-api.tiktok.com/open_api/v1.3/";
+
+/// The token endpoint is POST-only. A GET verifies the TLS route without an account or credentials.
+pub async fn check_egress(client: &reqwest::Client) -> anyhow::Result<()> {
+    let response = client
+        .get(format!("{BASE}tt_user/oauth2/token/"))
+        .timeout(Duration::from_secs(18))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Business API TLS connection failed"))?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED,
+        "Unexpected HTTP status {} from the Business token endpoint",
+        response.status().as_u16()
+    );
+    println!("Business API TLS connection verified (HTTP 405 for GET).");
+    Ok(())
+}
 const COOKIE: &str = "__Host-erp_business";
+const FLOW_SECONDS: i32 = 30 * 60;
 pub type Output = ApiResult<Json<Value>>;
 
 #[derive(Deserialize)]
@@ -130,15 +166,18 @@ pub async fn start(State(s): State<AppState>, user: AuthUser) -> ApiResult<Respo
         .execute(&s.pool)
         .await?;
     sqlx::query(
-        "INSERT INTO business_oauth_states(nonce,browser_id,tenant_id,app_id) VALUES($1,$2,$3,$4)",
+        "INSERT INTO business_oauth_states(nonce,browser_id,tenant_id,app_id,expires_at)
+         VALUES($1,$2,$3,$4,now()+make_interval(secs => $5))",
     )
     .bind(nonce)
     .bind(browser)
     .bind(user.tenant_id)
     .bind(app)
+    .bind(f64::from(FLOW_SECONDS))
     .execute(&s.pool)
     .await?;
-    let cookie = format!("{COOKIE}={browser}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=600");
+    // Parallel authorization tabs must not replace each other's browser binding.
+    let cookie = format!("{COOKIE}_{nonce}={browser}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={FLOW_SECONDS}");
     Ok((
         [
             (header::SET_COOKIE, cookie),
@@ -156,6 +195,60 @@ pub async fn call(
     params: &[(&str, String)],
     body: Option<Value>,
 ) -> ApiResult<Value> {
+    business_request(s, path, token, params, body)
+        .await
+        .map_err(Into::into)
+}
+
+#[derive(Debug)]
+enum ProviderError {
+    Network,
+    Response,
+    Rejected {
+        http: reqwest::StatusCode,
+        code: Option<i64>,
+        request_id: String,
+    },
+}
+impl From<ProviderError> for ApiError {
+    fn from(error: ProviderError) -> Self {
+        match error {
+            ProviderError::Network => ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "ERP 暂时无法连接 TikTok Business，请联系管理员检查服务器出站连接",
+            ),
+            ProviderError::Response => ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                "TikTok 返回了无法识别的响应",
+            ),
+            ProviderError::Rejected {
+                http,
+                code,
+                request_id,
+            } => ApiError::new(
+                if http.is_server_error() {
+                    axum::http::StatusCode::BAD_GATEWAY
+                } else {
+                    axum::http::StatusCode::BAD_REQUEST
+                },
+                format!(
+                    "TikTok 请求未通过（HTTP {}，代码 {}，请求编号 {}）",
+                    http.as_u16(),
+                    code.unwrap_or(-1),
+                    request_id
+                ),
+            ),
+        }
+    }
+}
+
+async fn business_request(
+    s: &AppState,
+    path: &str,
+    token: Option<&str>,
+    params: &[(&str, String)],
+    body: Option<Value>,
+) -> Result<Value, ProviderError> {
     let base = BASE;
     #[cfg(debug_assertions)]
     let base = if std::env::var("ERP_BUSINESS_SMOKE").as_deref() == Ok("1") {
@@ -165,9 +258,9 @@ pub async fn call(
     };
     let url = format!("{base}{path}/");
     let mut req = if let Some(body) = body {
-        s.http.post(url).json(&body)
+        s.business_http.post(url).json(&body)
     } else {
-        s.http.get(url).query(params)
+        s.business_http.get(url).query(params)
     };
     if let Some(t) = token {
         req = req.header("Access-Token", t);
@@ -176,19 +269,9 @@ pub async fn call(
         .timeout(Duration::from_secs(18))
         .send()
         .await
-        .map_err(|_| {
-            ApiError::new(
-                axum::http::StatusCode::BAD_GATEWAY,
-                "TikTok 连接中断，请检查请求结果",
-            )
-        })?;
+        .map_err(|_| ProviderError::Network)?;
     let status = res.status();
-    let v: Value = res.json().await.map_err(|_| {
-        ApiError::new(
-            axum::http::StatusCode::BAD_GATEWAY,
-            "TikTok 返回了无法识别的响应",
-        )
-    })?;
+    let v: Value = res.json().await.map_err(|_| ProviderError::Response)?;
     let code = v.get("code").and_then(Value::as_i64);
     if !status.is_success()
         || code.is_some_and(|c| c != 0)
@@ -199,19 +282,11 @@ pub async fn call(
             .and_then(Value::as_str)
             .filter(|v| v.len() <= 96 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .unwrap_or("—");
-        return Err(ApiError::new(
-            if status.is_server_error() {
-                axum::http::StatusCode::BAD_GATEWAY
-            } else {
-                axum::http::StatusCode::BAD_REQUEST
-            },
-            format!(
-                "TikTok 请求未通过（HTTP {}，代码 {}，请求编号 {}）",
-                status.as_u16(),
-                code.unwrap_or(-1),
-                id
-            ),
-        ));
+        return Err(ProviderError::Rejected {
+            http: status,
+            code,
+            request_id: id.to_owned(),
+        });
     }
     if let Some(data) = v.get("data") {
         return Ok(data.clone());
@@ -219,10 +294,7 @@ pub async fn call(
     if path.starts_with("tt_user/oauth2/") && v.get("access_token").is_some() {
         return Ok(v);
     }
-    Err(ApiError::new(
-        axum::http::StatusCode::BAD_GATEWAY,
-        "TikTok 响应缺少 data",
-    ))
+    Err(ProviderError::Response)
 }
 
 fn plain(s: &AppState, value: &str) -> ApiResult<String> {
@@ -283,48 +355,111 @@ async fn tokens(s: &AppState, app: &str, v: Value) -> ApiResult<Tokens> {
 
 #[derive(Deserialize)]
 pub struct Callback {
-    state: Option<Uuid>,
+    state: Option<String>,
     code: Option<String>,
     auth_code: Option<String>,
     error: Option<String>,
 }
-async fn exchange(s: &AppState, headers: HeaderMap, q: Callback) -> ApiResult<&'static str> {
-    let browser = headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.split(';').find_map(|c| {
-                c.trim()
-                    .strip_prefix(&format!("{COOKIE}="))
-                    .and_then(|s| Uuid::parse_str(s).ok())
+// Only these static categories (and filtered provider codes) go into redirects or logs.
+#[derive(Debug)]
+enum CallbackError {
+    State,
+    Browser,
+    Session,
+    MissingCode,
+    App,
+    Storage,
+    Token,
+    Provider(ProviderError),
+}
+impl CallbackError {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::State => "missing_state",
+            Self::Browser => "missing_browser",
+            Self::Session => "invalid_session",
+            Self::MissingCode => "missing_code",
+            Self::App => "app_config",
+            Self::Storage => "storage",
+            Self::Token => "invalid_token",
+            Self::Provider(ProviderError::Network) => "provider_network",
+            Self::Provider(ProviderError::Response) => "provider_response",
+            Self::Provider(ProviderError::Rejected { .. }) => "provider_rejected",
+        }
+    }
+}
+impl From<sqlx::Error> for CallbackError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Storage
+    }
+}
+fn browser_binding(headers: &HeaderMap, nonce: Uuid) -> Option<Uuid> {
+    let name = format!("{COOKIE}_{nonce}");
+    let find = |name: &str| {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|s| s.split(';'))
+            .filter_map(|p| p.trim().split_once('='))
+            .find_map(|(k, v)| {
+                if k == name {
+                    Uuid::parse_str(v).ok()
+                } else {
+                    None
+                }
             })
-        });
+    };
+    // An in-flight authorization may have started on the previous release.
+    find(&name).or_else(|| find(COOKIE))
+}
+async fn exchange(
+    s: &AppState,
+    headers: HeaderMap,
+    q: Callback,
+) -> Result<&'static str, CallbackError> {
+    let nonce = q
+        .state
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or(CallbackError::State)?;
+    let browser = browser_binding(&headers, nonce).ok_or(CallbackError::Browser)?;
     let tenant_app:Option<(Uuid,String)>=sqlx::query_as("DELETE FROM business_oauth_states WHERE nonce=$1 AND browser_id=$2 AND expires_at>now() RETURNING tenant_id,app_id")
-        .bind(q.state).bind(browser).fetch_optional(&s.pool).await?;
-    let (tenant, app) = tenant_app.ok_or_else(|| ApiError::bad("授权会话已失效"))?;
-    if q.error.is_some() {
+        .bind(nonce).bind(browser).fetch_optional(&s.pool).await?;
+    let (tenant, app) = tenant_app.ok_or(CallbackError::Session)?;
+    if q.error.as_deref().is_some_and(|error| !error.is_empty()) {
         return Ok("denied");
     }
     let code = q
         .auth_code
-        .or(q.code)
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| ApiError::bad("平台未返回授权码"))?;
+        .or_else(|| q.code.filter(|v| !v.is_empty()))
+        .ok_or(CallbackError::MissingCode)?;
     let secret: String = sqlx::query_scalar("SELECT secret_enc FROM business_app WHERE app_id=$1")
         .bind(&app)
         .fetch_optional(&s.pool)
         .await?
-        .ok_or_else(|| ApiError::bad("授权应用已变更"))?;
-    let v = call(
+        .ok_or(CallbackError::App)?;
+    let v = business_request(
         s,
         "tt_user/oauth2/token",
         None,
         &[],
-        Some(json!({"client_id":app,"client_secret":plain(s,&secret)?,
-        "grant_type":"authorization_code","auth_code":code,"redirect_uri":callback_url(s)})),
+        Some(
+            json!({"client_id":app,"client_secret":plain(s,&secret).map_err(|_|CallbackError::App)?,
+        "grant_type":"authorization_code","auth_code":code,"redirect_uri":callback_url(s)}),
+        ),
     )
-    .await?;
-    let t = tokens(s, &app, v).await?;
+    .await
+    .map_err(CallbackError::Provider)?;
+    let t = tokens(s, &app, v)
+        .await
+        .map_err(|error| match error.status {
+            axum::http::StatusCode::SERVICE_UNAVAILABLE => {
+                CallbackError::Provider(ProviderError::Network)
+            }
+            _ => CallbackError::Token,
+        })?;
     let id:Uuid=sqlx::query_scalar("INSERT INTO business_accounts(tenant_id,app_id,open_id,access_enc,refresh_enc,expires_at,refresh_until,scopes)
         VALUES($1,$2,$3,$4,$5,now()+$6*interval '1 second',now()+$7*interval '1 second',$8)
         ON CONFLICT(tenant_id,app_id,open_id) DO UPDATE SET access_enc=excluded.access_enc,refresh_enc=excluded.refresh_enc,
@@ -339,13 +474,17 @@ pub async fn callback(
     Query(q): Query<Callback>,
 ) -> Response {
     let status = match exchange(&s, headers, q).await {
-        Ok(v) => v,
+        Ok(v) => v.to_owned(),
         Err(e) => {
-            // Callback URLs carry one-time codes. Log only the controlled upstream error code / request ID.
-            if e.msg.starts_with("TikTok 请求未通过") {
-                tracing::warn!("{}", e.msg);
+            tracing::warn!(reason=e.reason(),diagnostic=?e,"TikTok Business callback failed");
+            let mut result = format!("failed&reason={}", e.reason());
+            if let CallbackError::Provider(ProviderError::Rejected {
+                code: Some(code), ..
+            }) = e
+            {
+                result.push_str(&format!("&provider_code={code}"));
             }
-            "failed"
+            result
         }
     };
     (
@@ -488,6 +627,37 @@ pub async fn profile(State(s): State<AppState>, user: AuthUser, Path(id): Path<U
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn configured_egress_tunnels_the_official_https_endpoint() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let client = http_client(Some(&proxy)).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).await.unwrap();
+            assert_eq!(
+                request.trim(),
+                "CONNECT business-api.tiktok.com:443 HTTP/1.1"
+            );
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        assert!(client
+            .get(format!("{BASE}tt_user/oauth2/token/"))
+            .send()
+            .await
+            .is_err());
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
     #[test]
     fn authorize_url_whitelists_tiktok_and_registered_redirect() {
         let cb = "https://erp.example/auth/tiktok-business/callback/";
