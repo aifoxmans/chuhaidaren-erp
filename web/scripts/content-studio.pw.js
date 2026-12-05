@@ -1,7 +1,7 @@
 // Run with Vite on port 5173: playwright-cli run-code --filename=scripts/content-studio.pw.js
 async page => {
   const origin = 'http://127.0.0.1:5173';
-  const product = { id:'product', title:'Studio fixture', shop_id:'shop',shop_name:'Fixture shop',tiktok_product_id:'12345',images:[],skus:[] };
+  const product = { id:'product', title:'Studio fixture', main_image_url:origin+'/fixture-product.svg', shop_id:'shop',shop_name:'Fixture shop',tiktok_product_id:'12345',images:[],skus:[] };
   const creator = { id:'creator',nickname:'Fixture creator' };
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
@@ -17,6 +17,8 @@ async page => {
   });
   await page.addInitScript(origin=>{if(location.origin===origin)localStorage.setItem('kxx_token','test');},origin);
   let playerLoads=0;
+  await page.route(product.main_image_url, route=>route.fulfill({contentType:'image/svg+xml',
+    body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="teal"/></svg>'}));
   await page.route('https://www.tiktok.com/player/**', route=>{
     const message=++playerLoads===1 ? {type:'onPlayerError',value:{errorCode:1001}} : {type:'onPlayerReady'};
     return route.fulfill({contentType:'text/html',body:'<script>parent.postMessage('+JSON.stringify({...message,'x-tiktok-player':true})+','+JSON.stringify(origin)+')</script>'});
@@ -26,6 +28,7 @@ async page => {
     let data;
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
     else if(path==='/api/creators')data=[creator];
+    else if(path==='/api/products')data={total:2,items:[product,{...product,id:'no-cover',title:'Without cover',main_image_url:null}]};
     else if(path==='/api/products/product')data=product;
     else if(path==='/api/content/posts' && req.method()==='GET')data=posts;
     else if(path==='/api/ai/tasks')data={items:tasks};
@@ -49,7 +52,17 @@ async page => {
     await route.fulfill({json:{code:0,data}});
   });
   await page.setViewportSize({width:1440,height:950});
-  await page.goto(origin+'/content?product=product');
+  await page.goto(origin+'/content');
+  const candidate=page.getByRole('button',{name:/Studio fixture/});
+  const cover=candidate.locator('img');
+  await cover.waitFor();
+  await cover.evaluate(img=>img.decode());
+  if(await cover.evaluate(img=>img.naturalWidth)!==64)throw Error('Product picker did not load the catalog thumbnail');
+  const placeholder=page.getByRole('button',{name:/Without cover/}).locator('img');
+  await placeholder.evaluate(img=>img.decode());
+  if(!(await placeholder.getAttribute('src')).startsWith('data:image/'))throw Error('Missing product cover should show a placeholder');
+  await candidate.click();
+  await page.waitForURL(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作'});
   const reference=page.getByRole('button',{name:/Fixture reference/});
   const assertPortrait=async locator=>{
