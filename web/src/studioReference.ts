@@ -41,7 +41,7 @@ export async function findShopOriginal(videoId:string,signal:AbortSignal):Promis
   const matches=rows.filter(post=>post.tiktok_video_id===videoId);
   const direct=matches.map(post=>post.payload?.source_url).find(url=>url && isHttpUrl(url) && !isTikTokPage(url));
   if (direct) return direct;
-  const local=matches.find(post=>post.payload?.studio);
+  const local=matches.find(post=>post.payload?.studio || post.payload?.stored_media);
   if (!local) {
     const {url}=await request<{url:string|null}>(`/api/business/originals/${encodeURIComponent(videoId)}`,{signal});
     if (url && isHttpUrl(url) && !isTikTokPage(url)) return url;

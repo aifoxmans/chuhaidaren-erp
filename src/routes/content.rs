@@ -312,7 +312,7 @@ pub async fn create_post_from_link(
         &req.product_id,
         &req.anchor_title,
         req.precheck.unwrap_or(false),
-        Some(json!({ "source_url": url })),
+        None,
     )
     .await
 }

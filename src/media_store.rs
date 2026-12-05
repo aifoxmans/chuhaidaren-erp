@@ -136,6 +136,17 @@ pub async fn get(State(s): State<AppState>, u: AuthUser) -> Output {
     u.require_platform_admin()?;
     Ok(ok(settings(&s).await?.public()))
 }
+pub async fn migration_status(State(s): State<AppState>, u: AuthUser) -> Output {
+    u.require_platform_admin()?;
+    let (videos, references): (i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM content_video_media WHERE media IS NOT NULL),
+        (SELECT count(*) FROM studio_video_assets WHERE media IS NOT NULL)",
+    )
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(ok(json!({"videos":videos,"references":references})))
+}
 pub async fn save(State(s): State<AppState>, u: AuthUser, Json(p): Json<Settings>) -> Output {
     u.require_platform_admin()?;
     let cfg = candidate(&s, p).await?;

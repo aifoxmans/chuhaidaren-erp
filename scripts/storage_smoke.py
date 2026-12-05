@@ -42,6 +42,9 @@ def storage(request, sql, user, tenant_token):
                 assert len(bodies[sid])==obj['size']
                 obj['status']='committed'
                 objects[obj['key']]=obj
+                if not obj.get('retried'):
+                    obj['retried']=True
+                    return self.reply(503,{})  # Commit succeeded, but the first acknowledgement was lost.
                 return self.reply(200,dict(status='committed',logical_key=obj['bucket']+'/'+obj['key'],declared_bytes=obj['size']))
             if self.path=='/v1/objects/presign':
                 obj=objects.get(body['key'])
@@ -77,7 +80,7 @@ def storage(request, sql, user, tenant_token):
         sql(f"UPDATE users SET is_platform_admin=false WHERE id='{user['id']}'")
         path='/api/platform-storage'
         config=dict(api_base=base,bucket='assets',prefix='erp-ci/',token=key)
-        for suffix,method,body in [('', 'GET', None),('', 'PUT',config),('/test','POST',config)]:
+        for suffix,method,body in [('', 'GET', None),('', 'PUT',config),('/test','POST',config),('/migration','GET',None)]:
             assert request(path+suffix,method,body,tenant_token)[0]==403
         assert request(path+'/test','POST',config,admin)[0]==200 and not bodies
         assert not request(path,token=admin)[1]['data']['configured']
@@ -93,6 +96,13 @@ def storage(request, sql, user, tenant_token):
         row=sql("SELECT post_id,m.object_key FROM content_video_media v JOIN media_objects m ON m.id=v.object_id LIMIT 1").split('|')
         blob=bodies[objects[row[1]]['id']]
         sql(f"UPDATE content_video_media SET object_id=NULL,media=decode('{blob.hex()}','hex') WHERE post_id='{row[0]}'")
+        assert request(path+'/migration',token=admin)[1]['data']['videos']==1
+        sid=objects[row[1]]['id']
+        bodies[sid]=bytes([blob[0]^1])+blob[1:]
+        assert subprocess.run(['target/debug/chuhaidaren-erp','--migrate-s3-media']).returncode!=0
+        assert sql(f"SELECT (media IS NOT NULL AND object_id IS NULL) FROM content_video_media WHERE post_id='{row[0]}'")=='t'
+        bodies[sid]=blob
+        sql(f"UPDATE content_video_media SET retry_after=NULL WHERE post_id='{row[0]}'")
         subprocess.run(['target/debug/chuhaidaren-erp','--migrate-s3-media'],check=True)
         assert sql(f"SELECT (media IS NULL AND object_id IS NOT NULL) FROM content_video_media WHERE post_id='{row[0]}'")=='t'
     finally:

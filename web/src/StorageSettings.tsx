@@ -13,6 +13,16 @@ export function StorageSettings(){
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [revision,reload]=useState(0);
+  const [pending,setPending]=useState<number>();
+  const [progressError,setProgressError]=useState('');
+  const [check,refresh]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    request<{videos:number;references:number}>(path+'/migration',{signal:controller.signal,cache:'no-store'}).then(v=>{
+      if(!controller.signal.aborted){setPending(v.videos+v.references);setProgressError('');}
+    }).catch(e=>{if(!controller.signal.aborted)setProgressError(errorText(e));});
+    return ()=>controller.abort();
+  },[check]);
   useEffect(()=>{
     const aborted=new AbortController();
     request<Config>(path,{signal:aborted.signal,cache:'no-store'}).then(data=>{
@@ -31,7 +41,7 @@ export function StorageSettings(){
         setNotice('测试文件已上传、回读校验并清理。');
       }else{
         const config=await request<Config>(path,options);
-        setToken('');setSaved(config);setDraft(config);setNotice('设置已保存。新上传立即生效，历史素材将自动迁移。');
+        setToken('');setSaved(config);setDraft(config);refresh(n=>n+1);setNotice('设置已保存。新上传立即生效，历史素材将自动迁移。');
       }
     }catch(e){setError(errorText(e));}finally{setBusy('');}
   }
@@ -51,5 +61,7 @@ export function StorageSettings(){
     </fieldset></form>}
     <ErrorBox message={error}/>{!draft && error && <button className="btn small" onClick={()=>{clear();reload(r=>r+1);}}>重新加载</button>}
     {notice && <p role="status">{notice}</p>}
+    {draft && <div className="biz-inline"><small className="muted">{progressError || (pending===undefined?'正在统计历史素材…':pending===0?'历史素材已无待迁移文件':'历史素材待迁移 '+pending+' 个')}</small>
+      <button className="btn small" onClick={()=>refresh(n=>n+1)}>刷新迁移进度</button></div>}
   </section>;
 }

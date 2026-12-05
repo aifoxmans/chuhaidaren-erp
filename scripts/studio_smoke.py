@@ -136,6 +136,17 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert with_file(asset_job,photo+b'changed')['code'] == 400
         task = request('/api/ai/tasks?product_id='+product+'&studio=true',token=token)[1]['data']['items'][0]
         assert task['model'] == 'muse-video' and task['studio_input']['assets'][0]['url'] == media_url
+        # The operations page can also upload directly or import a link before publishing.
+        raw=subprocess.check_output(['curl','-fsS','-H','Authorization: Bearer '+token,'--form-string','creator_id='+creator,
+            '-F','file=@-;filename=operations.mp4;type=video/mp4',base+'/api/content/upload'],input=video)
+        file_id=json.loads(raw)['data']['file_id']
+        post_meta={'creator_id':creator,'title':'Operations clip','product_id':'fixture','anchor_title':'Anchor'}
+        for endpoint,metadata in [('/api/content/posts',{**post_meta,'file_id':file_id}),
+                ('/api/content/posts/from-link',{**post_meta,'url':gateway+'/v1/videos/ai-123/content'})]:
+            status,result=request(endpoint,'POST',metadata,token)
+            assert status==200,result
+            media='/api/content/studio/'+result['data']['id']+'/media'
+            assert request(media,token=token)[1].encode()==video and request(media,token=other_token)[0]==404
     finally:
         server.shutdown()
         server.server_close()
