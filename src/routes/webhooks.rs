@@ -71,7 +71,7 @@ pub async fn tiktok_webhook(
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    let mut matched_app: Option<Uuid> = None;
+    let mut matched_apps = Vec::new();
     for (id, app_key, legacy, encrypted) in &apps {
         let Ok(app_secret)=super::platform_apps::secret(&state,encrypted,legacy.clone()) else {continue};
         if app_secret.is_empty() {
@@ -81,12 +81,10 @@ pub async fn tiktok_webhook(
         // signing: plain HMAC-SHA256(key=app_secret, msg=app_key + raw body).
         let expected = tiktok::hmac_hex(&app_secret, &format!("{app_key}{raw}"));
         if !provided.is_empty() && provided == expected {
-            matched_app = Some(*id);
-            break;
+            matched_apps.push(*id);
         }
     }
-    let signature_valid = matched_app.is_some();
-    let platform_app_id = matched_app;
+    let signature_valid = !matched_apps.is_empty();
 
     let event_type = payload
         .get("type")
@@ -95,19 +93,14 @@ pub async fn tiktok_webhook(
     let ext_shop = shop_external_id(&payload);
 
     // Resolve the shop (webhooks are global, not tenant-scoped).
-    let shop_row: Option<(Uuid, Uuid)> = if ext_shop.is_empty() {
-        None
-    } else {
-        sqlx::query_as("SELECT id, tenant_id FROM eligible_app_shops WHERE shop_id_external=$1 AND platform_app_id=$2 AND (SELECT count(*) FROM eligible_app_shops WHERE shop_id_external=$1 AND platform_app_id=$2)=1")
-            .bind(&ext_shop).bind(matched_app)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten()
-    };
-    let (shop_id, tenant_id) = match shop_row {
-        Some((s, t)) => (Some(s), Some(t)),
-        None => (None, None),
+    let matches: Vec<(Uuid, Uuid, Uuid)> = if signature_valid && !ext_shop.is_empty() {
+        sqlx::query_as("SELECT id,tenant_id,platform_app_id FROM eligible_app_shops
+            WHERE shop_id_external=$1 AND platform_app_id=ANY($2) LIMIT 2")
+            .bind(&ext_shop).bind(&matched_apps).fetch_all(&state.pool).await.unwrap_or_default()
+    } else { Vec::new() };
+    let (shop_id,tenant_id,platform_app_id) = match matches.as_slice() {
+        [(shop,tenant,app)] => (Some(*shop),Some(*tenant),Some(*app)),
+        _ => (None,None,match matched_apps.as_slice(){[app]=>Some(*app), _=>None}),
     };
 
     let event_id: Option<Uuid> = sqlx::query_scalar(

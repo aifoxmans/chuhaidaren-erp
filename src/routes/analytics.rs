@@ -27,7 +27,7 @@ pub async fn load_shop_ctx(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> 
     .await?;
     let app_id = app_id.ok_or_else(|| ApiError::not_found("shop not found"))?;
     let app = load_app(state, app_id).await?;
-    let (token, cipher) = shop_token(state, shop_id).await?;
+    let (token, cipher) = shop_token(state, shop_id, app_id).await?;
     Ok(ShopCtx { app, app_id, token, cipher })
 }
 

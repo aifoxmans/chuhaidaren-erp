@@ -67,7 +67,7 @@ async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp,
     let (app_id, tenant_id) = row.ok_or_else(|| anyhow!("shop not found"))?;
     let app_id = app_id.ok_or_else(|| anyhow!("shop has no platform app"))?;
     let app = shops::load_app(state, app_id).await.map_err(|e| anyhow!(e.msg))?;
-    let (access_token, cipher) = shops::shop_token(state, shop_id).await.map_err(|e| anyhow!(e.msg))?;
+    let (access_token, cipher) = shops::shop_token(state, shop_id, app_id).await.map_err(|e| anyhow!(e.msg))?;
     Ok((app, access_token, cipher, tenant_id, app_id))
 }
 

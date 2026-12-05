@@ -417,6 +417,7 @@ mod tests {
     #[test]
     fn public_video_requires_public_visibility_and_respects_comments() {
         let a = Account {
+            client: reqwest::Client::new(),
             open: "one".into(),
             token: String::new(),
             scopes: vec![],

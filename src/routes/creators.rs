@@ -216,7 +216,7 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
         }
         let creator_id: Uuid = sqlx::query_scalar(
             "INSERT INTO creators (tenant_id, platform_app_id, creator_open_id, username, nickname, avatar_url, selection_region, status, authorized_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,'authorized', now())
+             SELECT $1,$2,$3,$4,$5,$6,$7,'authorized',now() FROM platform_apps a WHERE a.id=$2 AND a.status='active' AND app_allows(a.allowed_tenants,a.allowed_shops,$1,'')
              ON CONFLICT (tenant_id, platform_app_id, creator_open_id) DO UPDATE SET
                username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE creators.username END,
                nickname = CASE WHEN EXCLUDED.nickname <> '' THEN EXCLUDED.nickname ELSE creators.nickname END,

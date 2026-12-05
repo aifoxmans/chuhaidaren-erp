@@ -33,18 +33,19 @@ pub async fn load_app(state: &AppState, app_id: Uuid) -> ApiResult<TikTokApp> {
 async fn read_shop_token(
     state: &AppState,
     shop_id: Uuid,
+    app_id: Uuid,
 ) -> ApiResult<Option<(String, String, chrono::DateTime<chrono::Utc>, Uuid)>> {
     Ok(sqlx::query_as(
         "SELECT t.access_token, s.shop_cipher, t.access_token_expires_at, s.tenant_id \
-         FROM shop_tokens t JOIN eligible_app_shops s ON s.id = t.shop_id WHERE t.shop_id = $1",
+         FROM shop_tokens t JOIN eligible_app_shops s ON s.id = t.shop_id WHERE t.shop_id = $1 AND s.platform_app_id=$2",
     )
-    .bind(shop_id)
+    .bind(shop_id).bind(app_id)
     .fetch_optional(&state.pool)
     .await?)
 }
 
-pub async fn shop_token(state: &AppState, shop_id: Uuid) -> ApiResult<(String, String)> {
-    let row = read_shop_token(state, shop_id).await?;
+pub async fn shop_token(state: &AppState, shop_id: Uuid, app_id: Uuid) -> ApiResult<(String, String)> {
+    let row = read_shop_token(state, shop_id, app_id).await?;
     let (access_token, cipher, expires_at, tenant_id) =
         row.ok_or_else(|| ApiError::bad("shop has no token; authorize it first"))?;
     // Self-heal: if the stored access token is expired (or about to expire),
@@ -56,7 +57,7 @@ pub async fn shop_token(state: &AppState, shop_id: Uuid) -> ApiResult<(String, S
         match crate::worker::refresh_shop(state, tenant_id, shop_id).await {
             Ok(()) => {
                 if let Some((fresh_token, fresh_cipher, _, _)) =
-                    read_shop_token(state, shop_id).await?
+                    read_shop_token(state, shop_id, app_id).await?
                 {
                     return Ok((fresh_token, fresh_cipher));
                 }
