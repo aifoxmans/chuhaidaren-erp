@@ -53,7 +53,7 @@ pub async fn active_client(s: &AppState) -> ApiResult<Client> {
     client_for(s, stored(s).await?.as_deref())
 }
 
-fn proxy_url(input: &str) -> ApiResult<Url> {
+pub(super) fn proxy_url(input: &str) -> ApiResult<Url> {
     let invalid =
         || ApiError::bad("请输入完整的 HTTP 或 HTTPS 代理地址，仅支持主机、端口和可选的认证信息");
     if input.len() > 2048

@@ -11,6 +11,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone, Debug)]
 pub struct TikTokApp {
+    pub http_override: Option<reqwest::Client>,
     pub app_key: String,
     pub app_secret: String,
     pub service_id: String,
@@ -170,6 +171,7 @@ pub async fn exchange_auth_code(
     auth_code: &str,
     log: Option<&ApiLogCtx>,
 ) -> Result<TokenSet> {
+    let http = app.http_override.as_ref().unwrap_or(http);
     let started = std::time::Instant::now();
     let url = format!("{}/api/v2/token/get", app.auth_base_url.trim_end_matches('/'));
     let resp: Result<Value> = async {
@@ -199,7 +201,7 @@ pub async fn exchange_auth_code(
                     "/api/v2/token/get",
                     "GET",
                     None,
-                    Some(&resp),
+                    None,
                     resp.get("code").and_then(|c| c.as_i64()),
                     None,
                     parsed.is_ok(),
@@ -226,6 +228,7 @@ pub async fn refresh_token(
     refresh_token: &str,
     log: Option<&ApiLogCtx>,
 ) -> Result<TokenSet> {
+    let http = app.http_override.as_ref().unwrap_or(http);
     let started = std::time::Instant::now();
     let url = format!("{}/api/v2/token/refresh", app.auth_base_url.trim_end_matches('/'));
     let resp: Result<Value> = async {
@@ -254,7 +257,7 @@ pub async fn refresh_token(
                     "/api/v2/token/refresh",
                     "GET",
                     None,
-                    Some(&resp),
+                    None,
                     resp.get("code").and_then(|c| c.as_i64()),
                     None,
                     parsed.is_ok(),
@@ -287,6 +290,7 @@ pub async fn api_call(
     body: Option<Value>,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
+    let http = app.http_override.as_ref().unwrap_or(http);
     let started = std::time::Instant::now();
     let timestamp = chrono::Utc::now().timestamp().to_string();
     let mut query: Vec<(String, String)> = vec![
@@ -636,6 +640,7 @@ pub async fn api_call_multipart(
     bytes: Vec<u8>,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
+    let http = app.http_override.as_ref().unwrap_or(http);
     let started = std::time::Instant::now();
     let timestamp = chrono::Utc::now().timestamp().to_string();
     let mut query: Vec<(String, String)> = vec![

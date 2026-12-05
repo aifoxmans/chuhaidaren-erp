@@ -77,4 +77,8 @@ Actions 页手动运行 workflow，在 `deploy_existing_sha` 填完整 commit SH
 
 平台管理员可在「平台配置 → TikTok Business 开发者应用 → Business API 出站代理」选择部署默认、指定代理或直连。测试连接通过所选线路请求 TikTok 固定端点，保存后对各租户后续授权、续期和内容请求生效。指定代理的认证信息加密存储，页面仅回显主机与端口。
 
+「平台配置 → 平台应用」支持新增、编辑及停用多套 TikTok Shop 和 Business 应用。部署凭据仅用于首次初始化。编辑时密钥留空会沿用已保存的值。应用可单独指定出站代理，Business 应用默认继承上方全局 Business 线路。
+
+TikTok Shop 可限制租户及店铺。为尚未接入的自定义店铺预填所属租户和外部店铺 ID，授权回调会按 TikTok 返回的店铺逐一匹配。设置店铺白名单的应用仅用于卖家授权。Business 应用按租户限制，运营账号在连接时选择应用。白名单为空时对全部租户开放，停用应用会停止后续授权和业务调用。
+
 排查授权回调时运行 `docker exec chuhaidaren-erp /app/chuhaidaren-erp --check-business-egress`。该命令使用 ERP 的实际 HTTP 客户端向令牌接口发送无凭据的 GET。预期 HTTP 405 表示已通过 TLS 访问仅支持 POST 的官方接口。

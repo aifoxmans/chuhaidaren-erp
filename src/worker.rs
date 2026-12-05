@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 pub async fn refresh_creator(state: &AppState, tenant_id: Uuid, creator_id: Uuid) -> Result<()> {
     let row: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT c.platform_app_id, t.refresh_token FROM creators c JOIN creator_tokens t ON t.creator_id = c.id
+        "SELECT c.platform_app_id, t.refresh_token FROM eligible_app_creators c JOIN creator_tokens t ON t.creator_id = c.id
          WHERE c.id = $1 AND c.tenant_id = $2",
     )
     .bind(creator_id)
@@ -28,7 +28,7 @@ pub async fn refresh_creator(state: &AppState, tenant_id: Uuid, creator_id: Uuid
 
 pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> Result<()> {
     let row: Option<(Option<Uuid>, String)> = sqlx::query_as(
-        "SELECT s.platform_app_id, t.refresh_token FROM shops s JOIN shop_tokens t ON t.shop_id = s.id
+        "SELECT s.platform_app_id, t.refresh_token FROM eligible_app_shops s JOIN shop_tokens t ON t.shop_id = s.id
          WHERE s.id = $1 AND s.tenant_id = $2",
     )
     .bind(shop_id)
@@ -46,11 +46,16 @@ pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> R
         trigger: "token_refresh",
     };
     let tokens = tiktok::refresh_token(&state.http, &app, &refresh, Some(&log)).await?;
-    shops::save_tokens(state, shop_id, &tokens).await?;
+    let mut tx=state.pool.begin().await?;
+    let current:Option<Uuid>=sqlx::query_scalar("SELECT s.id FROM shops s JOIN shop_tokens t ON t.shop_id=s.id WHERE s.id=$1 AND s.platform_app_id=$2 AND t.refresh_token=$3 FOR UPDATE OF s,t")
+        .bind(shop_id).bind(platform_app_id).bind(&refresh).fetch_optional(&mut *tx).await?;
+    if current.is_none(){return Ok(());}
+    shops::save_tokens(&mut tx, shop_id, &tokens).await?;
     sqlx::query("UPDATE shops SET status = 'authorized', updated_at = now() WHERE id = $1")
         .bind(shop_id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -743,7 +748,7 @@ pub fn spawn(state: AppState) {
                 ("products", "last_product_sync_at", s3.config.sync_products_interval_min),
             ] {
                 let sql = format!(
-                    "SELECT s.id, s.tenant_id FROM shops s
+                    "SELECT s.id, s.tenant_id FROM eligible_app_shops s
                      WHERE s.status = 'authorized'
                        AND (s.{col} IS NULL OR s.{col} < now() - make_interval(mins => $1))
                        AND NOT EXISTS (SELECT 1 FROM sync_jobs j WHERE j.shop_id = s.id AND j.kind = $2 AND j.status IN ('pending','running'))"
@@ -782,7 +787,7 @@ pub fn spawn(state: AppState) {
             // rotation when its refresh token itself has expired; that case
             // genuinely needs re-authorization.
             let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                "SELECT s.id, s.tenant_id FROM shops s JOIN shop_tokens t ON t.shop_id = s.id
+                "SELECT s.id, s.tenant_id FROM eligible_app_shops s JOIN shop_tokens t ON t.shop_id = s.id
                  WHERE t.access_token_expires_at < now() + interval '24 hours'
                    AND t.refresh_token_expires_at > now()
                    AND s.status IN ('authorized', 'token_expired')",
@@ -792,7 +797,7 @@ pub fn spawn(state: AppState) {
             .unwrap_or_default();
             // creator tokens expiring within 24h
             let crows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                "SELECT c.id, c.tenant_id FROM creators c JOIN creator_tokens t ON t.creator_id = c.id
+                "SELECT c.id, c.tenant_id FROM eligible_app_creators c JOIN creator_tokens t ON t.creator_id = c.id
                  WHERE t.access_token_expires_at < now() + interval '24 hours'
                    AND t.refresh_token_expires_at > now()
                    AND c.status IN ('authorized', 'token_expired')",

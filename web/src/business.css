@@ -7,6 +7,16 @@
 .biz-proxy input[type=radio]{margin:0;accent-color:#176f60}
 .biz-proxy-url{display:grid;gap:5px;max-width:32rem;margin-bottom:14px}
 .biz-proxy-url small{font-weight:400;color:var(--muted,#64748b)}
+.app-editor fieldset{min-width:0;border:0;padding:0;margin:0}
+.app-editor legend{font-size:16px;font-weight:650;margin:0 0 12px}
+.app-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;margin-bottom:18px}
+.app-fields label{display:grid;gap:5px;font-size:13px;font-weight:550}
+.app-editor .input{min-width:0;width:100%}
+.app-check{display:inline-flex;align-items:center;gap:6px;margin:7px 16px 7px 0}
+.app-tenants{padding:6px 10px;background:#f4f8f7;max-height:10rem;overflow:auto}
+.app-rule{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin:8px 0}
+.app-editor .biz-inline{margin-top:16px}
+@media(max-width:600px){.app-rule{grid-template-columns:1fr}.app-rule button{justify-self:start}}
 .biz-panel h3,.biz-panel h4{margin:0;line-height:1.4}
 .biz-heading,.biz-inline,.biz-account,.biz-comment,.biz-video,.biz-pager,.biz-checks,.biz-tools,.biz-scopes{display:flex;align-items:center;gap:10px}
 .biz-heading{justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}

@@ -15,7 +15,7 @@ use uuid::Uuid;
 pub async fn creator_token(state: &AppState, creator_id: Uuid) -> ApiResult<String> {
     let row: Option<(String, Option<chrono::DateTime<chrono::Utc>>, Uuid)> = sqlx::query_as(
         "SELECT t.access_token, t.access_token_expires_at, c.tenant_id
-         FROM creator_tokens t JOIN creators c ON c.id = t.creator_id
+         FROM creator_tokens t JOIN eligible_app_creators c ON c.id = t.creator_id
          WHERE t.creator_id = $1",
     )
     .bind(creator_id)
@@ -36,7 +36,7 @@ pub async fn creator_token(state: &AppState, creator_id: Uuid) -> ApiResult<Stri
         match crate::worker::refresh_creator(state, tenant_id, creator_id).await {
             Ok(()) => {
                 if let Some(fresh) = sqlx::query_scalar::<_, String>(
-                    "SELECT access_token FROM creator_tokens WHERE creator_id = $1",
+                    "SELECT access_token FROM creator_tokens JOIN eligible_app_creators c ON c.id=creator_id WHERE creator_id = $1",
                 )
                 .bind(creator_id)
                 .fetch_optional(&state.pool)
@@ -95,6 +95,7 @@ pub async fn creator_authorize_url(
     user: AuthUser,
     Json(req): Json<CreatorAuthorizeReq>,
 ) -> ApiResult<Json<Value>> {
+    super::platform_apps::authorize(&state,req.platform_app_id,user.tenant_id,true).await?;
     let app = load_app(&state, req.platform_app_id).await?;
     let state_token = format!(
         "{}{}",
@@ -149,6 +150,7 @@ pub async fn process_creator_callback(state: &AppState, cb_id: Uuid) -> Result<(
     .await;
 
     let outcome: Result<(), String> = async {
+        super::platform_apps::authorize(state,app_id,tenant_id,true).await.map_err(|e|e.msg)?;
         let app = load_app(state, app_id).await.map_err(|e| e.msg.clone())?;
         let log = tiktok::ApiLogCtx {
             pool: state.pool.clone(),

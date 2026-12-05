@@ -68,8 +68,15 @@ pub type Output = ApiResult<Json<Value>>;
 #[derive(Deserialize)]
 pub struct AppConfig {
     app_id: String,
+    #[serde(default)]
     secret: String,
     authorize_url: String,
+    #[serde(default)]
+    name: String,
+    enabled: Option<bool>,
+    #[serde(default)]
+    allowed_tenants: Vec<Uuid>,
+    proxy: Option<super::platform_apps::ProxyInput>,
 }
 
 fn callback_url(state: &AppState) -> String {
@@ -116,7 +123,7 @@ pub async fn configure(
     Json(p): Json<AppConfig>,
 ) -> Output {
     user.require_platform_admin()?;
-    save_config(&s, p, false).await?;
+    save_config(&s, p, false, false).await?;
     Ok(ok(json!({"configured":true})))
 }
 
@@ -126,43 +133,109 @@ pub async fn seed_from_stdin(s: &AppState) -> anyhow::Result<()> {
     std::io::stdin().take(16384).read_to_string(&mut input)?;
     let config = serde_json::from_str(&input)
         .map_err(|_| anyhow::anyhow!("Invalid Business app configuration"))?;
-    save_config(s, config, true)
+    save_config(s, config, true, false)
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.msg))
 }
 
-async fn save_config(s: &AppState, p: AppConfig, seed: bool) -> ApiResult<()> {
+pub async fn create(State(s): State<AppState>, user: AuthUser, Json(p): Json<AppConfig>) -> Output {
+    user.require_platform_admin()?;
+    save_config(&s, p, false, true).await?;
+    Ok(ok(json!({"configured":true})))
+}
+
+async fn save_config(s: &AppState, p: AppConfig, seed: bool, create_only: bool) -> ApiResult<()> {
     if p.app_id.is_empty()
         || p.app_id.len() > 64
         || !p.app_id.bytes().all(|v| v.is_ascii_digit())
-        || p.secret.trim().is_empty()
+        || p.name.len() > 180
         || p.secret.len() > 512
     {
         return Err(ApiError::bad("请填写有效的应用 ID 和密钥"));
     }
     let url = authorization_url(&p.authorize_url, &callback_url(&s))?;
-    sqlx::query("INSERT INTO business_app(app_id,secret_enc,authorize_url) VALUES($1,$2,$3)
-        ON CONFLICT(singleton) DO UPDATE SET app_id=excluded.app_id,secret_enc=excluded.secret_enc,authorize_url=excluded.authorize_url WHERE NOT $4")
-        .bind(p.app_id).bind(encrypt_key(&s.config.jwt_secret,p.secret.trim())).bind(url.as_str()).bind(seed).execute(&s.pool).await?;
+    super::platform_apps::validate_tenants(s, &p.allowed_tenants).await?;
+    let mut tx = s.pool.begin().await?;
+    let old =
+        sqlx::query("SELECT secret_enc,proxy_enc FROM business_app WHERE app_id=$1 FOR UPDATE")
+            .bind(&p.app_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if seed
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM business_app)")
+            .fetch_one(&mut *tx)
+            .await?
+    {
+        return Ok(());
+    }
+    let secret = if p.secret.trim().is_empty() {
+        old.as_ref()
+            .map(|r| r.get("secret_enc"))
+            .ok_or_else(|| ApiError::bad("新应用需要密钥"))?
+    } else {
+        encrypt_key(&s.config.jwt_secret, p.secret.trim())
+    };
+    let proxy = super::platform_apps::proxy_value(
+        s,
+        p.proxy.as_ref(),
+        old.as_ref().and_then(|r| r.get("proxy_enc")),
+    )?;
+    let saved=sqlx::query("INSERT INTO business_app(app_id,secret_enc,authorize_url,name,enabled,allowed_tenants,proxy_enc) VALUES($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT(app_id) DO UPDATE SET secret_enc=excluded.secret_enc,authorize_url=excluded.authorize_url,name=excluded.name,
+        enabled=excluded.enabled,allowed_tenants=excluded.allowed_tenants,proxy_enc=excluded.proxy_enc WHERE NOT $8")
+        .bind(p.app_id).bind(secret).bind(url.as_str()).bind(p.name.trim()).bind(p.enabled.unwrap_or(true))
+        .bind(p.allowed_tenants).bind(proxy).bind(seed || create_only).execute(&mut *tx).await?;
+    if create_only && saved.rows_affected() == 0 {
+        return Err(ApiError::bad("应用 ID 已存在，请编辑已有应用"));
+    }
+    tx.commit().await?;
     Ok(())
 }
 
-pub async fn accounts(State(s): State<AppState>, user: AuthUser) -> Output {
-    let app: Option<String> = sqlx::query_scalar("SELECT app_id FROM business_app")
-        .fetch_optional(&s.pool)
-        .await?;
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'profile',profile,'profile_at',profile_at,'scopes',scopes,
-        'ready',refresh_until>now() AND app_id=$2,'refresh_until',refresh_until) FROM business_accounts WHERE tenant_id=$1 ORDER BY profile->>'username',id")
-        .bind(user.tenant_id).bind(&app).fetch_all(&s.pool).await?;
-    Ok(ok(json!({"configured":app.is_some(),"accounts":rows})))
+pub async fn list_apps(State(s): State<AppState>, user: AuthUser) -> Output {
+    user.require_platform_admin()?;
+    let rows=sqlx::query("SELECT to_jsonb(b)-ARRAY['secret_enc','proxy_enc'] AS info,proxy_enc FROM business_app b ORDER BY app_id")
+        .fetch_all(&s.pool).await?;
+    let mut apps = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut app: Value = row.get("info");
+        app["proxy"] = super::platform_apps::proxy_info(&s, row.get("proxy_enc"));
+        apps.push(app);
+    }
+    Ok(ok(apps))
 }
 
-pub async fn start(State(s): State<AppState>, user: AuthUser) -> ApiResult<Response> {
-    let (app, base): (String, String) =
-        sqlx::query_as("SELECT app_id,authorize_url FROM business_app")
-            .fetch_optional(&s.pool)
-            .await?
-            .ok_or_else(|| ApiError::bad("请先在平台管理配置 TikTok Business 应用"))?;
+pub async fn accounts(State(s): State<AppState>, user: AuthUser) -> Output {
+    let apps:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('app_id',app_id,'name',coalesce(nullif(name,''),app_id)) FROM business_app
+        WHERE enabled AND (cardinality(allowed_tenants)=0 OR $1=ANY(allowed_tenants)) ORDER BY name,app_id")
+        .bind(user.tenant_id).fetch_all(&s.pool).await?;
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',a.id,'app_id',a.app_id,'profile',profile,'profile_at',profile_at,'scopes',scopes,
+        'ready',refresh_until>now() AND b.app_id IS NOT NULL,'refresh_until',refresh_until) FROM business_accounts a LEFT JOIN business_app b ON a.app_id=b.app_id AND b.enabled
+        AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) WHERE a.tenant_id=$1 ORDER BY profile->>'username',a.id")
+        .bind(user.tenant_id).fetch_all(&s.pool).await?;
+    Ok(ok(
+        json!({"configured":!apps.is_empty(),"apps":apps,"accounts":rows}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct StartQuery {
+    app_id: Option<String>,
+}
+pub async fn start(
+    State(s): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<StartQuery>,
+) -> ApiResult<Response> {
+    let mut choices:Vec<(String,String)>=sqlx::query_as("SELECT app_id,authorize_url FROM business_app WHERE enabled AND
+        (cardinality(allowed_tenants)=0 OR $1=ANY(allowed_tenants)) AND ($2::text IS NULL OR app_id=$2) LIMIT 2")
+        .bind(user.tenant_id).bind(q.app_id).fetch_all(&s.pool).await?;
+    if choices.len() > 1 {
+        return Err(ApiError::bad("请选择要授权的 Business 应用"));
+    }
+    let (app, base) = choices
+        .pop()
+        .ok_or_else(|| ApiError::forbidden("当前租户没有可用的 Business 应用"))?;
     let nonce = Uuid::new_v4();
     let browser = Uuid::new_v4();
     let mut url = authorization_url(&base, &callback_url(&s))?;
@@ -196,14 +269,13 @@ pub async fn start(State(s): State<AppState>, user: AuthUser) -> ApiResult<Respo
 }
 
 pub async fn call(
-    s: &AppState,
+    client: &reqwest::Client,
     path: &str,
     token: Option<&str>,
     params: &[(&str, String)],
     body: Option<Value>,
 ) -> ApiResult<Value> {
-    let client = super::business_proxy::active_client(s).await?;
-    business_request(&client, path, token, params, body)
+    business_request(client, path, token, params, body)
         .await
         .map_err(Into::into)
 }
@@ -438,14 +510,11 @@ async fn exchange(
         .filter(|v| !v.is_empty())
         .or_else(|| q.code.filter(|v| !v.is_empty()))
         .ok_or(CallbackError::MissingCode)?;
-    let secret: String = sqlx::query_scalar("SELECT secret_enc FROM business_app WHERE app_id=$1")
-        .bind(&app)
-        .fetch_optional(&s.pool)
-        .await?
-        .ok_or(CallbackError::App)?;
-    let client = super::business_proxy::active_client(s)
-        .await
-        .map_err(|_| CallbackError::Proxy)?;
+    let (secret,proxy):(String,Option<String>) = sqlx::query_as("SELECT secret_enc,coalesce(proxy_enc,(SELECT url_enc FROM business_proxy WHERE singleton))
+        FROM business_app WHERE app_id=$1 AND enabled AND (cardinality(allowed_tenants)=0 OR $2=ANY(allowed_tenants))")
+        .bind(&app).bind(tenant).fetch_optional(&s.pool).await?.ok_or(CallbackError::App)?;
+    let client =
+        super::business_proxy::client_for(s, proxy.as_deref()).map_err(|_| CallbackError::Proxy)?;
     let v = business_request(
         &client,
         "tt_user/oauth2/token",
@@ -467,10 +536,10 @@ async fn exchange(
             _ => CallbackError::Token,
         })?;
     let id:Uuid=sqlx::query_scalar("INSERT INTO business_accounts(tenant_id,app_id,open_id,access_enc,refresh_enc,expires_at,refresh_until,scopes)
-        VALUES($1,$2,$3,$4,$5,now()+$6*interval '1 second',now()+$7*interval '1 second',$8)
+        SELECT $1,$2,$3,$4,$5,now()+$6*interval '1 second',now()+$7*interval '1 second',$8 FROM business_app WHERE app_id=$2 AND enabled AND (cardinality(allowed_tenants)=0 OR $1=ANY(allowed_tenants))
         ON CONFLICT(tenant_id,app_id,open_id) DO UPDATE SET access_enc=excluded.access_enc,refresh_enc=excluded.refresh_enc,
         expires_at=excluded.expires_at,refresh_until=excluded.refresh_until,scopes=excluded.scopes,profile='{}',profile_at=null RETURNING id")
-        .bind(tenant).bind(app).bind(t.open).bind(t.access).bind(t.refresh).bind(t.access_ttl as f64).bind(t.refresh_ttl as f64).bind(t.scopes).fetch_one(&s.pool).await?;
+        .bind(tenant).bind(app).bind(t.open).bind(t.access).bind(t.refresh).bind(t.access_ttl as f64).bind(t.refresh_ttl as f64).bind(t.scopes).fetch_optional(&s.pool).await?.ok_or(CallbackError::App)?;
     let _ = sync_profile(s, tenant, id).await;
     Ok("authorized")
 }
@@ -504,6 +573,7 @@ pub async fn callback(
 }
 
 pub struct Account {
+    pub client: reqwest::Client,
     pub open: String,
     pub token: String,
     pub scopes: Vec<String>,
@@ -526,9 +596,9 @@ impl Account {
 pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account> {
     let mut tx = s.pool.begin().await?;
     let r = sqlx::query(
-        "SELECT a.*,b.secret_enc,(SELECT url_enc FROM business_proxy WHERE singleton) AS proxy_enc
+        "SELECT a.*,b.secret_enc,coalesce(b.proxy_enc,(SELECT url_enc FROM business_proxy WHERE singleton)) AS proxy_enc
         FROM business_accounts a JOIN business_app b ON a.app_id=b.app_id
-        WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF a",
+        WHERE a.tenant_id=$1 AND a.id=$2 AND b.enabled AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) FOR UPDATE OF a",
     )
     .bind(tenant)
     .bind(id)
@@ -539,6 +609,7 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
     if r.get::<DateTime<Utc>, _>("refresh_until") <= Utc::now() {
         return Err(ApiError::bad("账号授权已到期，请重新授权"));
     }
+    let client = super::business_proxy::client_for(s, r.get("proxy_enc"))?;
     let (enc, scopes) = if r.get::<DateTime<Utc>, _>("expires_at")
         > Utc::now() + chrono::Duration::minutes(3)
     {
@@ -548,7 +619,7 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
         )
     } else {
         let app: String = r.get("app_id");
-        let client = super::business_proxy::client_for(s, r.get::<Option<&str>, _>("proxy_enc"))?;
+
         let v = business_request(
             &client,
             "tt_user/oauth2/refresh_token",
@@ -570,6 +641,7 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
     };
     tx.commit().await?;
     Ok(Account {
+        client,
         open,
         token: plain(s, &enc)?,
         scopes,
@@ -597,7 +669,7 @@ async fn sync_profile(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Value> 
         return Err(ApiError::bad("请授权读取账号资料"));
     }
     let profile = call(
-        s,
+        &a.client,
         "business/get",
         Some(&a.token),
         &[

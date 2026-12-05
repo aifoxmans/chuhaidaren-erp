@@ -44,7 +44,7 @@ export default function Creators() {
   }
 
   const load = useCallback(async () => {
-    const [c, a] = await Promise.all([api.creators(), api.authorizeApps()]);
+    const [c, a] = await Promise.all([api.creators(), api.authorizeApps('creator')]);
     setCreators(c);
     setApps(a);
     if (a.length > 0) setAppId((prev) => prev || a[0].id);
@@ -148,7 +148,7 @@ export default function Creators() {
             {apps.length === 0 && <option value="">暂无可用平台应用</option>}
             {apps.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.region} · {a.platform_code}
+                {a.name || a.platform_code} · {a.region}
               </option>
             ))}
           </select>
