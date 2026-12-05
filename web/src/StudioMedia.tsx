@@ -4,7 +4,6 @@ import type { AiTask, ContentPost, ProductDetail } from './api';
 import { ErrorBox, SafeImg, StatusBadge } from './components';
 import { rankingItems, rankingSourceUrl, rankingTitle, recentRankingDate } from './ranking';
 import { imageVariants } from './imageSources';
-import { useDialog } from './hooks';
 import { MaterialIcon } from './StudioMaterialTile';
 import { findShopOriginal, isTikTokPage, referenceSource, type StudioReference } from './studioReference';
 
@@ -50,35 +49,50 @@ export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentP
 
 function TikTokPlayer({ url,title,reference }:{url:string;title:string;reference?:StudioReference}) {
   const frame=useRef<HTMLIFrameElement>(null);
+  const loaded=useRef(false);
+  const connecting='正在连接 TikTok 播放器…';
   const [attempt,setAttempt]=useState(0);
-  const [notice,setNotice]=useState('');
+  const [notice,setNotice]=useState(connecting);
   const [unavailable,setUnavailable]=useState(false);
   useEffect(()=>{
-    setNotice('正在连接 TikTok 播放器…');setUnavailable(false);
-    const timer=setTimeout(()=>{setUnavailable(true);setNotice('TikTok 播放器尚未响应，可重试或打开原视频。');},12000);
+    const timer=setTimeout(()=>{
+      if(!loaded.current)setNotice('播放器载入较慢，可重试或打开原视频。');
+    },12000);
     function receive(e:MessageEvent) {
       if(e.source!==frame.current?.contentWindow || e.origin!=='https://www.tiktok.com' || !e.data?.['x-tiktok-player'])return;
       if(['onPlayerReady','onStateChange','onCurrentTime'].includes(e.data.type)){clearTimeout(timer);setNotice('');setUnavailable(false);}
       if(e.data.type==='onPlayerError'){
         clearTimeout(timer);setUnavailable(e.data.value?.errorCode!==3002);
-        setNotice(e.data.value?.errorCode===1001?'TikTok 已无法提供此视频。':'TikTok 播放器返回错误，可重试或打开原视频。');
+        const code=e.data.value?.errorCode;
+        setNotice(code===1001?'TikTok 已无法提供此视频。':code===3002?'请点击播放器开始播放。':'TikTok 播放器返回错误，可重试或打开原视频。');
       }
     }
     window.addEventListener('message',receive);
     return ()=>{clearTimeout(timer);window.removeEventListener('message',receive);};
   },[url,attempt]);
-  return <div><div className="studio-embed-stage"><iframe key={attempt} ref={frame} className="studio-embed" title={title} src={url} allow="fullscreen; autoplay" allowFullScreen/>
+  function retry() {loaded.current=false;setUnavailable(false);setNotice(connecting);setAttempt(n=>n+1);}
+  return <div><div className="studio-embed-stage"><iframe key={attempt} ref={frame} className="studio-embed" title={title} src={url}
+    onLoad={()=>{loaded.current=true;setNotice(n=>n===connecting || n.startsWith('播放器载入较慢')?'':n);}} allow="fullscreen; autoplay" allowFullScreen/>
     {reference && unavailable && <div className="studio-player-fallback">
       {reference.image && <SafeImg src={imgSrc(reference.image)} fallbackSrcs={reference.alternatives?.map(imgSrc)} alt={reference.productImage?'关联商品图':'视频封面'}/>}
       {reference.productImage && <small className="studio-art-source">关联商品图</small>}
       <div className="studio-fallback-message"><strong>预览暂不可用</strong><button type="button" onClick={()=>setUnavailable(false)}>显示播放器</button></div>
     </div>}</div>
-    <div className="studio-player-actions"><span role="status">{notice}</span><button className="btn small" onClick={()=>setAttempt(n=>n+1)}>重新加载</button>
+    <div className="studio-player-actions"><span role="status">{notice}</span><button className="btn small" onClick={retry}>重新加载</button>
       <a href={url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></div></div>;
 }
 
 function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioReference;onClose:()=>void;onRemix:()=>void;locked:boolean}) {
-  const panel = useDialog(true,onClose);
+  const panel = useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    const dialog=panel.current;
+    if(!dialog)return;
+    const previous=document.activeElement as HTMLElement|null;
+    const overflow=document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    dialog.showModal();
+    return ()=>{dialog.close();document.body.style.overflow=overflow;if(previous?.isConnected)previous.focus();};
+  },[]);
   const [failed,setFailed] = useState(false);
   const [original,setOriginal] = useState('');
   useEffect(()=>{
@@ -93,18 +107,21 @@ function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioReference;on
     return ()=>{controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[item.embedded,item.videoId]);
   const src=original || (!item.embedded ? item.url : '');
-  return <div className="modal-mask studio-reference-mask" onClick={onClose}>
-    <div ref={panel} className="modal studio-reference-view" role="dialog" aria-modal="true" aria-labelledby="studio-preview-title" onClick={e=>e.stopPropagation()}>
+  return <dialog ref={panel} className="modal studio-reference-view" aria-labelledby="studio-preview-title"
+    onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{
+      if(e.target!==e.currentTarget)return;
+      const r=e.currentTarget.getBoundingClientRect();
+      if(e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)onClose();
+    }}>
       <header><h3 id="studio-preview-title">参考视频预览</h3>
         <button className="studio-dialog-close" type="button" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button></header>
       {src && !failed ? <video controls autoPlay playsInline poster={item.image ? imgSrc(item.image) : undefined} src={src} onError={()=>setFailed(true)}/> :
-        item.embedded && item.url.startsWith('https://www.tiktok.com/player/v1/') ? <TikTokPlayer url={item.url} title={item.title} reference={item}/> :
+        item.embedded && item.url.startsWith('https://www.tiktok.com/player/v1/') ? <TikTokPlayer url={item.url.replace('autoplay=0','autoplay=1')} title={item.title} reference={item}/> :
         <div className="studio-unavailable-clip"><span>{failed?'视频暂时无法播放':'此视频需在 TikTok 查看'}</span>
           <a href={item.url} target="_blank" rel="noreferrer">打开原视频 ↗</a></div>}
       <footer><div><strong title={item.title}>{item.title}</strong>{item.author && <small>{item.author}</small>}</div>
         <button type="button" className="btn teal" disabled={locked} onClick={onRemix}><MaterialIcon name="remix"/>复刻</button></footer>
-    </div>
-  </div>;
+  </dialog>;
 }
 
 export function References({ product,onRemix,locked }: { product: ProductDetail | null;onRemix:(r:StudioReference)=>void;locked:boolean }) {

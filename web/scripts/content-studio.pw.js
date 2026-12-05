@@ -27,8 +27,10 @@ async page => {
     body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="teal"/></svg>'}));
   await page.route(clipUrl, route=>route.fulfill({contentType:'video/webm',body:clip}));
   await page.route('https://www.tiktok.com/player/**', route=>{
-    const message=++playerLoads===1 ? {type:'onPlayerError',value:{errorCode:1001}} : {type:'onPlayerReady'};
-    return route.fulfill({contentType:'text/html',body:'<script>parent.postMessage('+JSON.stringify({...message,'x-tiktok-player':true})+','+JSON.stringify(origin)+')</script>'});
+    const message={type:'onPlayerError',value:{errorCode:1001},'x-tiktok-player':true};
+    // Some playable embeds display their controls without sending onPlayerReady.
+    const body=++playerLoads===1 ? '<script>parent.postMessage('+JSON.stringify(message)+','+JSON.stringify(origin)+')</script>' : '<button>Play</button>';
+    return route.fulfill({contentType:'text/html',body});
   });
   await page.route(origin+'/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
@@ -105,8 +107,11 @@ async page => {
   await page.setViewportSize({width:1440,height:950});
   await page.getByText('TikTok 已无法提供此视频。').waitFor();
   await page.getByRole('button',{name:'重新加载',exact:true}).click();
+  await page.frameLocator('.studio-reference-view iframe').getByRole('button',{name:'Play'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-player-actions [role=status]')?.textContent==='');
+  await page.keyboard.press('Tab');
   await page.keyboard.press('Escape');
+  await page.getByRole('dialog',{name:'参考视频预览'}).waitFor({state:'hidden'});
   if(!await reference.evaluate(el=>el===document.activeElement))throw Error('Preview close must return focus to its card');
   await page.getByRole('button',{name:'预览 Direct reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-reference-view video')?.readyState>=2);
