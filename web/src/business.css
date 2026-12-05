@@ -1,4 +1,12 @@
 .biz-panel{min-width:0;margin-bottom:18px}
+.biz-proxy{margin-top:18px;border-top:1px solid var(--line,#dae5e2);padding-top:16px;overflow-wrap:anywhere}
+.biz-proxy fieldset{border:0;padding:0;display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.biz-proxy legend,.biz-proxy-url{font-weight:600;font-size:13px;margin-bottom:6px}
+.biz-proxy fieldset label{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line,#d5dfdc);padding:7px 14px;border-radius:6px;cursor:pointer}
+.biz-proxy fieldset label:has(:checked){background:#e9f6f3;border-color:#459588;color:#175c51}
+.biz-proxy input[type=radio]{margin:0;accent-color:#176f60}
+.biz-proxy-url{display:grid;gap:5px;max-width:32rem;margin-bottom:14px}
+.biz-proxy-url small{font-weight:400;color:var(--muted,#64748b)}
 .biz-panel h3,.biz-panel h4{margin:0;line-height:1.4}
 .biz-heading,.biz-inline,.biz-account,.biz-comment,.biz-video,.biz-pager,.biz-checks,.biz-tools,.biz-scopes{display:flex;align-items:center;gap:10px}
 .biz-heading{justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
