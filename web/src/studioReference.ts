@@ -28,10 +28,11 @@ export function referenceSource(candidate: unknown, player = '') {
   return {url:videoId ? 'https://www.tiktok.com/player/v1/'+videoId+'?autoplay=0' : player || url, embedded:true, videoId};
 }
 
-export function remixPrefix(ref: StudioReference) {
-  if (ref.prompt?.trim()) return ref.prompt.trim();
-  const source = ref.author ? ref.title+' · '+ref.author : ref.title;
-  return '参考《'+source+'》的开场、镜头节奏和卖点展示顺序，用当前商品重新设计画面与旁白。';
+export function remixPrefix(videoNumber:number, instructions='') {
+  const direction=videoNumber
+    ? '参考 @视频'+videoNumber+' 的开场、镜头节奏和卖点展示顺序，用当前商品重新设计画面与旁白。'
+    : '围绕当前商品设计开场、镜头节奏和卖点展示顺序，重新编排画面与旁白。';
+  return instructions ? direction+'\n'+instructions : direction;
 }
 
 export async function findShopOriginal(videoId:string,signal:AbortSignal):Promise<File|string|undefined> {

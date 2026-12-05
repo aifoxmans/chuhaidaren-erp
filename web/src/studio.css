@@ -209,6 +209,7 @@
 .studio-field-head label, .studio-publish-account > label, .studio-inputs label { font-weight: 600; }
 .studio-count { font-size: 11px; color: var(--studio-muted); white-space: nowrap; }
 .creation-studio .studio-script { min-height: 124px; flex: 1; border: 0; padding: 10px 14px; outline: 0; }
+.studio-writing .studio-script:focus { outline: none; box-shadow: none; }
 .studio-parameters { padding: 12px 14px; border: 1px solid #dce7e7; background: var(--studio-soft); border-radius: 9px; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
 .studio-parameters h3 { grid-column: 1 / -1; margin: 0 0 2px; font-size: 13px; }
 .studio-parameters label { display: grid; align-items: center; min-width: 0; gap: 3px; font-size: 12px; color: #435762; }
@@ -216,6 +217,13 @@
 .studio-parameters select.input { font-size: 13px; padding: 5px 7px; min-height: 30px; }
 .studio-generation-bar { flex-wrap: wrap; }
 .studio-generation-bar > button { margin-left: auto; }
+.studio-original-required { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; padding: 10px 12px; background: #fff8e9; border: 1px solid #ead9b5; border-radius: 8px; color: #62481e; }
+.studio-original-required [role=status] { flex: 1 1 260px; min-width: 0; }
+.studio-original-required strong { font-size: 13px; }
+.studio-original-required p { margin: 3px 0 0; font-size: 12px; line-height: 1.5; }
+.studio-original-actions { display: flex; align-items: center; gap: 8px; }
+.studio-original-actions .btn { color: #62481e; border-color: #d7bc87; background: #fffcf6; }
+.studio-original-actions .btn:last-child { background: transparent; border-color: transparent; text-decoration: underline; text-underline-offset: 3px; }
 .studio-asset-panel { min-width: 0; padding: 13px 15px 15px; border: 1px solid var(--studio-line); border-radius: 10px; background: #f8faf9; }
 .studio-material-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .studio-material-heading strong { font-size: 14px; }

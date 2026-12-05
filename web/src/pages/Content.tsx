@@ -107,13 +107,19 @@ interface StudioProps {
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
 }
+function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
+  return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
+}
 function Studio({product,shops,creators,model,models,catalogSource,configured,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
-  const [prompt,setPrompt] = useState('');
-  const previousPrefix = useRef('');
+  // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
+  const [scriptBody,setScriptBody] = useState('');
+  const [remixSource,setRemixSource] = useState<{key?:string;instructions?:string}|null>(null);
   const writing = useRef<HTMLTextAreaElement>(null);
   const [remixNotice,setRemixNotice] = useState('');
   const video = useVideoDraft(product,model,models);
+  const prefix=remixSource ? remixPrefix(videoNumber(video.assets,remixSource.key),remixSource.instructions) : '';
+  const prompt=prefix+scriptBody;
   const [taskId,setTaskId] = useState('');
   const [file,setFile] = useState<File>();
   const [images,setImages] = useState<string[]>([]);
@@ -130,16 +136,26 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   const requestId = useRef(crypto.randomUUID());
   const genKey = useRef({payload:'',id:crypto.randomUUID()});
   const task = tasks.find(t=>t.id===taskId);
+  const needsMaterial = !!video.mode && video.mode!=='text' && !video.assets.length;
   const gallery = product?.images?.length ? product.images : product?.main_image_url ? [product.main_image_url] : [];
-  const pickTask = (t:AiTask)=>{setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError(''); if(t.studio_input){
-    previousPrefix.current='';setRemixNotice('');setPrompt(t.studio_input.prompt);video.restore(t);
-  }};
+  function pickTask(t:AiTask) {
+    setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError('');
+    if(!t.studio_input)return;
+    const saved=t.studio_input.prompt;
+    const restored=video.restore(t);
+    const number=Number(saved.match(/^参考 @视频(\d+) /)?.[1] || 0);
+    const original=restored.filter(a=>a.kind==='video')[number-1];
+    const savedPrefix=remixPrefix(number);
+    const linked=original && saved.startsWith(savedPrefix);
+    setRemixSource(linked?{key:original.key}:null);
+    setScriptBody(linked?saved.slice(savedPrefix.length):saved);
+    setRemixNotice('');
+  }
   async function generate() {
     if(!product || !prompt.trim()){setMaterialError('请先选择商品并填写视频脚本。');return;}
     if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
-    if(video.pending){setMaterialError('请先补充参考视频原片，或移除该素材后生成。');return;}
+    if(video.pending || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
-    if(video.mode!=='text' && !video.assets.length){setMaterialError('请添加当前生成方式所需的素材。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
     const input = {product_id:product.id,prompt:prompt.trim(),model:video.id,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
       assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
@@ -180,16 +196,23 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
 
   function remix(ref:StudioReference) {
     if (locked) return;
-    const prefix=remixPrefix(ref);
-    const previous=previousPrefix.current;
-    const body=previous && prompt.startsWith(previous) ? prompt.slice(previous.length).replace(/^\n\n/,'') : prompt;
-    const next=prompt.startsWith(prefix) ? prompt : prefix+(body?'\n\n'+body:'');
+    const plan=video.planReference(ref);
+    const instructions=ref.prompt?.trim();
+    const nextPrefix=remixPrefix(videoNumber(plan.assets ?? [],plan.videoKey),instructions);
+    let tail=scriptBody;
+    if (!remixSource && scriptBody) tail=scriptBody.startsWith(nextPrefix) ? scriptBody.slice(nextPrefix.length) : '\n\n'+scriptBody;
     setMode('ai');
     requestAnimationFrame(()=>writing.current?.focus());
-    if(next.length>4000){setRemixNotice('加入复刻提示后超出 4000 字，请缩短脚本后再复刻。');return;}
-    previousPrefix.current=prefix;
-    setPrompt(next);setTaskId('');setMaterialError('');setSubmitError('');
-    setRemixNotice('复刻提示已置于脚本开头。'+video.applyReference(ref));
+    if(nextPrefix.length+tail.length>4000){setRemixNotice('加入复刻提示后超出 4000 字，请缩短脚本后再复刻。');return;}
+    if(plan.mode)video.setMode(plan.mode);
+    video.setDraft(plan.assets);
+    setRemixSource({key:plan.videoKey,instructions});setScriptBody(tail);setTaskId('');setMaterialError('');setSubmitError('');
+    setRemixNotice('复刻提示已置于脚本开头。'+plan.notice);
+  }
+  function editPrompt(value:string) {
+    setRemixNotice('');
+    if(remixSource && value.startsWith(prefix)){setScriptBody(value.slice(prefix.length));return;}
+    setRemixSource(null);setScriptBody(value);
   }
 
   function selectFile(input: HTMLInputElement) {
@@ -230,7 +253,8 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
                   <small className="studio-count">{prompt.length} / 4000</small>
                 </div>
                 <textarea ref={writing} id="studio-prompt" className="input studio-script" maxLength={4000} value={prompt}
-                  onChange={e => setPrompt(e.target.value)} placeholder="描述商品的使用场景、镜头动作和旁白…"/>
+                  onChange={e => editPrompt(e.target.value)} placeholder="描述商品的使用场景、镜头动作和旁白…"/>
+                {prompt.length>4000 && <small role="status">脚本超出 4000 字，请缩短后生成。</small>}
                 {remixNotice && <small className="studio-remix-notice" role="status">{remixNotice}</small>}
               </div>
               <VideoParameters v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
@@ -239,7 +263,9 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
             <div className="studio-generation-bar">
               {catalogSource==='presets' && configured && <small className="muted">网关模型目录暂不可用，当前显示预设模型。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
-              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || generating}
+              {needsMaterial && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
+              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || needsMaterial}
+                aria-describedby={video.pending ? 'studio-missing-original' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
             {!configured && <p className="studio-notice">请在 AI 设置中配置网关和 API Key。</p>}

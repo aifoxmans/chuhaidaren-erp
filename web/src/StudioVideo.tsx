@@ -17,6 +17,12 @@ const fileTypes = {
   audio:'audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/aac',
 };
 type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference};
+interface ReferencePlan {
+  assets:DraftAsset[]|null;
+  videoKey?:string;
+  mode?:'reference';
+  notice:string;
+}
 type Limits = Record<MediaKind,number> & {total:number};
 
 function fits(assets: DraftAsset[], limits: Limits) {
@@ -72,16 +78,21 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
 
   function restore(t:AiTask) {
     const g = t.studio_input;
-    if (!g) return;
+    if (!g) return [];
     setOverride(t.model); setMode(g.mode || (g.first_frame ? 'frames' : 'text'));
     setRatio(g.ratio); setResolution(g.resolution); setDuration(g.duration);
     const saved:VideoAsset[] = g.assets || [g.first_frame,g.last_frame].filter((url):url is string=>!!url).map(url=>({kind:'image',url}));
-    setDraft(saved.map(a=>({...a,key:crypto.randomUUID()})));
+    const restored=saved.map(a=>({...a,key:crypto.randomUUID()}));
+    setDraft(restored);
+    return restored;
   }
   function upload(files: File[], index?:number) {
     const next = [...assets];
     const added:DraftAsset[] = files.map(file => ({key:crypto.randomUUID(),kind:file.type.split('/')[0] as MediaKind,url:'',file}));
-    if (index!==undefined && assets[index]?.reference && added.length===1 && added[0].kind==='video') added[0].reference=assets[index].reference;
+    if (index!==undefined && added.length===1) {
+      added[0].key=assets[index].key;
+      if (added[0].kind==='video') added[0].reference=assets[index].reference;
+    }
     next.splice(index ?? next.length,index === undefined ? 0 : 1,...added);
     if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || a.file!.size > 40*1024*1024)) {
       throw Error('请选择支持的素材格式，每个文件须介于 1 字节和 40 MB 之间。');
@@ -91,12 +102,10 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     for (const a of added) { a.url = URL.createObjectURL(a.file!); urls.current.add(a.url); }
     setDraft(next);
   }
-  function applyReference(ref:StudioReference) {
+  function planReference(ref:StudioReference):ReferencePlan {
     if (!profile?.modes.includes('reference') || !profile.videos) {
-      setDraft(items=>items?.filter(a=>!a.reference || a.reference.url===ref.url) ?? null);
-      return '当前模型不支持视频参考。';
+      return {assets:draft?.filter(a=>!a.reference || a.reference.url===ref.url) ?? null,notice:'当前模型不支持视频参考。'};
     }
-    setMode('reference');
     const caps={image:profile.images,video:profile.videos,audio:profile.audio,total:profile.total};
     const source=draft ?? gallery.slice(0,Math.min(caps.image,caps.total-1)).map((url,i):DraftAsset=>({key:'product-'+i,kind:'image',url}));
     const next:DraftAsset[]=[], hidden:DraftAsset[]=[];
@@ -106,15 +115,12 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     }
     const existing=next.findIndex(a=>a.reference || (a.kind==='video' && a.url===ref.url));
     const same=existing>=0 && (next[existing].reference?.url===ref.url || next[existing].url===ref.url);
-    if (!same) {
-      const item:DraftAsset={key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref};
-      next.splice(existing<0?next.length:existing,existing<0?0:1,item);
-      if (!fits(next,caps)) return '素材已满。移除一个素材后可再次复刻。';
-      setDraft([...next,...hidden.filter(a=>!a.reference)]);
-    }
-    return ref.embedded && !(same && next[existing].url) ? '已加入参考视频。若店铺没有保存原片，请在素材中补充。' : '已填入视频参考素材。';
+    const item:DraftAsset=same ? {...next[existing],reference:ref} : {key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref};
+    next.splice(existing<0?next.length:existing,existing<0?0:1,item);
+    if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
+    return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,setDraft,restore,upload,applyReference,
+  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 
@@ -148,6 +154,7 @@ export function VideoMaterials({v}:{v:Draft}) {
   const [preview,setPreview] = useState<DraftAsset|null>(null);
   function closeDialog() {setError('');setDialog(null);}
   const panel = useDialog(dialog!==null,closeDialog);
+  const pending = v.pending;
   const picker = useRef<HTMLInputElement>(null);
   const replaceIndex = useRef<number>();
   const kinds = (Object.keys(kindNames) as MediaKind[]).filter(k=>v.limits[k]>0);
@@ -162,6 +169,14 @@ export function VideoMaterials({v}:{v:Draft}) {
     useSensor(KeyboardSensor,{coordinateGetter:sortableKeyboardCoordinates}),
   );
   function open(which:MaterialDialog) {setError('');setSelected([]);setDialog(which);}
+  function previewAsset(asset:DraftAsset) {
+    setPreview(asset);setRemote('');
+    open(asset.reference && !asset.url ? 'original' : 'preview');
+  }
+  function removeAsset(key:string) {
+    v.setDraft(items=>(items ?? v.assets).filter(a=>a.key!==key));
+    setError('');
+  }
   function choose(index?:number) {
     replaceIndex.current=index;
     if (picker.current) {picker.current.multiple=index===undefined;picker.current.click();}
@@ -175,7 +190,11 @@ export function VideoMaterials({v}:{v:Draft}) {
     if(!isHttpUrl(remote.trim())) {setError('请输入有效的素材网址。');return;}
     if ((dialog==='original' || currentKind==='video') && isTikTokPage(remote.trim())) {setError('请填写视频文件直链，或上传原片。');return;}
     if (dialog==='original') {
-      v.setDraft(v.assets.map(a=>a.key===preview?.key ? {...a,url:remote.trim()} : a));
+      const url=remote.trim(), ref=preview?.reference;
+      if (url===ref?.image || ref?.alternatives?.includes(url) || /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(new URL(url).pathname)) {
+        setError('这是图片链接，请填写视频文件直链或上传视频文件。');return;
+      }
+      v.setDraft(v.assets.map(a=>a.key===preview?.key ? {...a,url} : a));
       setRemote('');closeDialog();return;
     }
     add([{kind:currentKind,url:remote.trim()}]);
@@ -210,8 +229,8 @@ export function VideoMaterials({v}:{v:Draft}) {
         <ol className="studio-asset-grid" aria-label="创作素材">
           {v.assets.map((a,i)=><StudioMaterialTile key={a.key} id={a.key} asset={a} index={i} sortable={v.assets.length>1} frame={v.mode==='frames'}
             pending={!!a.reference && !a.url} poster={a.reference?.image}
-            replace={()=>choose(i)} remove={()=>{v.setDraft(v.assets.filter(item=>item.key!==a.key));setError('');}}
-            preview={()=>{setPreview(a);setRemote('');open(a.reference && !a.url?'original':'preview');}}/>)}
+            replace={()=>a.reference && !a.url ? previewAsset(a) : choose(i)} remove={()=>removeAsset(a.key)}
+            preview={()=>previewAsset(a)}/>)}
           <li className="studio-asset-sources">
             <button type="button" disabled={!room} onClick={()=>choose()}><MaterialIcon name="upload"/>上传素材</button>
             <button type="button" disabled={!room} onClick={()=>open('url')} aria-haspopup="dialog" aria-label="使用素材网址"><MaterialIcon name="link"/>素材网址</button>
@@ -220,6 +239,16 @@ export function VideoMaterials({v}:{v:Draft}) {
         </ol>
       </SortableContext>
     </DndContext>
+    {pending && <div className="studio-original-required">
+      <div id="studio-missing-original" role="status">
+        <strong>缺少参考视频原片，暂时无法生成</strong>
+        <p>{pending.reference?.image?'当前只有封面。':'当前只有视频播放页。'}请上传视频或填写视频文件直链，也可以移除这条参考，保留复刻提示词。</p>
+      </div>
+      <div className="studio-original-actions">
+        <button className="btn small" type="button" aria-haspopup="dialog" onClick={()=>previewAsset(pending)}>添加原片</button>
+        <button className="btn small" type="button" onClick={()=>removeAsset(pending.key)}>移除这条参考</button>
+      </div>
+    </div>}
     <input type="file" ref={picker} hidden multiple accept={kinds.map(k=>fileTypes[k]).join(',')} aria-label="上传参考素材" onChange={e=>{
       const files=Array.from(e.target.files || []);e.target.value='';if(!files.length)return;
       if(replaceIndex.current!==undefined && files.length!==1){setError('替换时请选择一个文件。');return;}
