@@ -139,6 +139,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   const requestId = useRef(crypto.randomUUID());
   const genKey = useRef({payload:'',id:crypto.randomUUID()});
   const task = tasks.find(t=>t.id===taskId);
+  const archive = taskId ? posts.find(p=>p.payload?.mode==='ai' && p.payload.ai_task_id===taskId) : undefined;
   const needsMaterial = !!video.mode && video.mode!=='text' && !video.assets.length;
   const gallery = product?.images?.length ? product.images : product?.main_image_url ? [product.main_image_url] : [];
   function pickTask(t:AiTask) {
@@ -189,7 +190,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
       form.append('metadata',JSON.stringify({request_id:requestId.current,product_id:product.id,creator_id:creator || null,mode,
         title:caption.trim(),anchor:anchor.trim(),precheck:mode!=='photo' && precheck,images:mode==='photo'?images:[],ai_task_id:mode==='ai'?taskId:null}));
       if(mode==='upload' && file)form.append('file',file);
-      if(mode==='ai' && task)form.append('file',await generatedFile(task),'generated.mp4');
+      if(mode==='ai' && task)form.append('file',await generatedFile(task,undefined,archive?.id),'generated.mp4');
       const r=await api.studioSubmit(form);setSubmitted(r.id);
       setSuccess(r.warning?'已提交运营。预检提示：'+r.warning:'已提交运营，任务已进入待发布列表。');await refresh();
     }catch(e){setSubmitError(errorMessage(e));}finally{setBusy('');}
@@ -273,7 +274,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
             </div>
             {!configured && <p className="studio-notice">请在 AI 设置中配置网关和 API Key。</p>}
             {task?.error && <ErrorBox message={task.error}/>}
-            {task && finishedVideo(task) && <VideoPlayer task={task}/>}
+            {task && finishedVideo(task) && <VideoPlayer post={archive} task={task}/>}
           </>}
 
           {mode === 'upload' && <div className="studio-fields">

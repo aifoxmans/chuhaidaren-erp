@@ -11,7 +11,11 @@ import { findShopOriginal, isTikTokPage, referenceSource, type StudioReference }
 export const finishedVideo = (task?: AiTask) => !!task && ['completed','succeeded'].includes(task.status);
 export const errorMessage = (e: unknown) => e instanceof Error ? e.message : '请求失败，请重试';
 
-export async function generatedFile(task: AiTask, signal?: AbortSignal): Promise<Blob> {
+export async function generatedFile(task: AiTask, signal?: AbortSignal, archivedPostId?:string): Promise<Blob> {
+  if(archivedPostId){
+    try{return await studioVideo(archivedPostId,false,signal);}
+    catch(e){if(signal?.aborted)throw e;}
+  }
   try { return await studioVideo(task.id, true, signal); }
   catch (error) {
     if (!task.result_url || signal?.aborted) throw error;
@@ -35,7 +39,7 @@ export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentP
       if (direct) { setUrl(direct); return; }
       let blob: Blob;
       if (file) blob = file;
-      else if (task) blob = await generatedFile(task, abort.signal);
+      else if (task) blob = await generatedFile(task, abort.signal, postId);
       else if (postId) blob = await studioVideo(postId,false,abort.signal);
       else return;
       if (!abort.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); }
@@ -239,12 +243,27 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
   const [selected,setSelected] = useState('');
   const postsHere = posts.filter(p=>p.payload?.studio && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
   const tasksHere = tasks.filter(t=>t.studio_input && (all || !product || t.input_ref===product.id));
-  const entries = [...postsHere.map(post=>({id:post.id,at:post.created_at,title:post.caption,status:post.status,post,task:undefined as AiTask|undefined})),
-    ...tasksHere.map(task=>({id:task.id,at:task.created_at,title:task.studio_input?.prompt || task.model,status:task.status,task,post:undefined as ContentPost|undefined}))].sort((a,b)=>b.at.localeCompare(a.at));
+  type Entry={id:string; at:string; title:string; status:string; post?:ContentPost; task?:AiTask};
+  const byMaterial=new Map<string,Entry>();
+  for(const task of tasksHere){
+    const id='ai:'+task.id;
+    byMaterial.set(id,{id,task,at:task.created_at,title:task.studio_input?.prompt || task.model,status:task.status});
+  }
+  for(const post of postsHere){
+    const generation=post.payload?.mode==='ai' && post.payload.ai_task_id;
+    const id=generation?'ai:'+generation:'post:'+post.id;
+    const entry=byMaterial.get(id);
+    if(entry){
+      if(!entry.post || entry.post.created_at<post.created_at)entry.post=post;
+    }else{
+      byMaterial.set(id,{id,post,at:post.created_at,title:post.caption,status:post.status});
+    }
+  }
+  const entries=[...byMaterial.values()].sort((a,b)=>b.at.localeCompare(a.at));
   const entry = entries.find(e=>e.id===selected);
   return <aside className="studio-history" aria-label="历史创作素材"><div className="studio-section-head"><h2>历史创作素材</h2><button className="btn small" onClick={onRefresh}>刷新</button></div>
     <div className="studio-history-toolbar">{entry ? <button className="btn small" onClick={()=>setSelected('')}>返回素材列表</button>
-      : <label>素材范围<select className="input" value={all?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product">当前商品</option><option value="all">全部商品</option></select></label>}</div>
+      : <label>素材范围<select className="input" value={all || !product?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product" disabled={!product}>当前商品</option><option value="all">全部商品</option></select></label>}</div>
     <div className="studio-history-scroll">
       <ErrorBox message={error} />
       {entry ? <article className="studio-history-detail">
@@ -256,7 +275,7 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
         {entry.task && finishedVideo(entry.task) && entry.task.input_ref===product?.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
       </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
-        <span><strong>{e.title || '无标题'}</strong><small>{e.task?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && <StatusBadge status={e.status}/>}</span></button>)}</div>
+        <span><strong>{e.title || '无标题'}</strong><small>{e.task || e.post?.payload?.mode==='ai'?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && <StatusBadge status={e.status}/>}</span></button>)}</div>
         : <div className="studio-material-empty"><i className="studio-empty-film" aria-hidden="true"/><strong>暂无创作素材</strong><p>生成的视频和提交运营的素材会显示在这里。</p></div>}
       {!entry && scope.more && <button className="btn small" onClick={scope.loadMore}>加载更早记录</button>}
     </div>
