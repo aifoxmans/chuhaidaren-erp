@@ -28,7 +28,9 @@ def run(base, request, sql, tenant, token, other_token, product):
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path == '/v1/videos/ai-123/content':
+            if path == '/v1/models':
+                self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'ci-text']]})
+            elif path == '/v1/videos/ai-123/content':
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(video)
@@ -65,11 +67,17 @@ def run(base, request, sql, tenant, token, other_token, product):
     try:
         settings = {'base_url': gateway, 'api_key': 'ci-only', 'video_model': 'ci-video', 'image_model': 'ci-image', 'text_model': 'ci-text'}
         assert request('/api/ai/settings', 'PUT', settings, token)[0] == 200
+        catalog = request('/api/ai/video-models', token=token)[1]['data']
+        assert catalog['source'] == 'gateway'
+        profiles = {m['id']: m for m in catalog['models']}
+        assert 'ci-text' not in profiles and profiles['sora-2']['durations'] == [4, 8, 12]
+        assert profiles['sd-2-5']['images'] == 30 and profiles['muse-video']['total'] == 10
         job = str(uuid4())
         generation = {'request_id': job, 'product_id': product, 'prompt': 'Product demo', 'ratio': '9:16', 'duration': 5, 'resolution': '720p'}
         assert request('/api/ai/videos', 'POST', generation, token)[1]['data']['id'] == job
         assert request('/api/ai/videos', 'POST', generation, token)[0] == 200
         assert len([p for p, _ in calls if p == '/v1/videos']) == 1
+        assert json.loads(calls[-1][1])['model'] == 'ci-video'
         assert request('/api/ai/videos', 'POST', {**generation, 'duration': 0}, token)[0] == 400
         sql(f"UPDATE ai_tasks SET status='completed' WHERE id='{job}'")
         assert request(f'/api/ai/videos/{job}/media', token=other_token)[0] == 404
@@ -100,6 +108,28 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert not request(f'/api/content/posts?product_id={uuid4()}', token=token)[1]['data']
         assert request(f'/api/ai/tasks?product_id={product}&studio=true', token=token)[1]['data']['items'][0]['id'] == job
         assert not request('/api/ai/tasks?offset=100&studio=true', token=token)[1]['data']['items']
+        custom = {**generation, 'request_id': str(uuid4()), 'model': 'sd-2-5', 'duration': 30, 'mode': 'reference',
+                  'assets': [{'kind': 'image', 'url': 'https://example.test/item.jpg'}, {'kind':'audio', 'url':'https://example.test/music.mp3'}]}
+        assert request('/api/ai/videos', 'POST', custom, token)[0] == 200
+        sent = json.loads(calls[-1][1])
+        assert sent['model'] == 'sd-2-5' and sent['mode'] == 'reference_material' and sent['duration'] == 30
+        assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio']
+        assert request('/api/ai/videos', 'POST', {**custom, 'model':'sora-2'}, token)[0] == 400
+        assert request('/api/ai/settings', token=token)[1]['data']['video_model'] == 'ci-video'
+        photo = bytes.fromhex('89504e470d0a1a0a') + b'ci'
+        asset_job = {**custom, 'request_id':str(uuid4()), 'model':'muse-video', 'duration':5, 'assets':[{'kind':'image', 'url':'upload:0'}]}
+        def with_file(meta, data):
+            raw = subprocess.check_output(['curl','-sS','-H','Authorization: Bearer '+token,'--form-string','metadata='+json.dumps(meta),
+                                           '-F','file-0=@-;filename=ci.png;type=image/png',base+'/api/ai/videos/with-files'],input=data)
+            return json.loads(raw)
+        assert with_file(asset_job,photo)['code'] == 0
+        media_url = json.loads(calls[-1][1])['images'][0]['url']
+        assert subprocess.check_output(['curl','-fsS',base+urlsplit(media_url).path]) == photo
+        before = len(calls)
+        assert with_file(asset_job,photo)['code'] == 0 and len(calls) == before
+        assert with_file(asset_job,photo+b'changed')['code'] == 400
+        task = request('/api/ai/tasks?product_id='+product+'&studio=true',token=token)[1]['data']['items'][0]
+        assert task['model'] == 'muse-video' and task['studio_input']['assets'][0]['url'] == media_url
     finally:
         server.shutdown()
         server.server_close()

@@ -3,6 +3,8 @@ async page => {
   const origin = 'http://127.0.0.1:5173';
   const product = { id:'product', title:'Studio fixture', main_image_url:origin+'/fixture-product.svg', shop_id:'shop',shop_name:'Fixture shop',tiktok_product_id:'12345',images:[],skus:[] };
   const creator = { id:'creator',nickname:'Fixture creator' };
+  const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:10,videos:10,audio:10,total:10};
+  const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
   let submitted=0, published=0, tasks=[];
@@ -32,10 +34,15 @@ async page => {
     else if(path==='/api/products/product')data=product;
     else if(path==='/api/content/posts' && req.method()==='GET')data=posts;
     else if(path==='/api/ai/tasks')data={items:tasks};
-    else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:'Fixture model'};
-    else if(path==='/api/ai/videos'){
-      const input=req.postDataJSON();
-      tasks=[{id:'ai-task',kind:'video',input_ref:product.id,model:'Fixture model',status:'completed',studio_input:input,created_at:new Date().toISOString()}];
+    else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:muse.id};
+    else if(path==='/api/ai/video-models')data={models:[muse,sora],source:'gateway'};
+    else if(path==='/api/ai/videos/with-files'){
+      const parts=await new Response(req.postDataBuffer(),{headers:{'Content-Type':req.headers()['content-type']}}).formData();
+      const input=JSON.parse(parts.get('metadata'));
+      if(input.model!==sora.id || input.mode!=='reference' || input.duration!==4 || input.assets.length!==1 ||
+        input.assets[0].url!=='upload:0' || parts.get('file-0')?.name!=='sample.png')throw Error('Incorrect model, parameters or upload');
+      input.assets[0].url=product.main_image_url;
+      tasks=[{id:'ai-task',kind:'video',input_ref:product.id,model:input.model,status:'completed',studio_input:input,created_at:new Date().toISOString()}];
       data={id:'ai-task'};
     }else if(path==='/api/ai/videos/ai-task/media'){
       return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
@@ -91,6 +98,21 @@ async page => {
   await page.getByRole('button',{name:'添加图片'}).click();
   await page.locator('.studio-editor').getByRole('alert').filter({hasText:'有效的图片网址'}).waitFor();
   await page.getByRole('button',{name:'AI 视频',exact:true}).click();
+  const model=page.getByLabel('视频模型',{exact:true});
+  if(await model.inputValue()!==muse.id)throw Error('Expected configured default model');
+  if(await page.getByAltText('素材 1',{exact:true}).getAttribute('src')!==product.main_image_url)throw Error('Missing default product cover');
+  const upload=page.getByLabel('上传参考素材',{exact:true});
+  await upload.setInputFiles({name:'clip.webm',mimeType:'video/webm',buffer:Buffer.from(clip)});
+  await page.locator('.studio-asset-grid video').waitFor();
+  await page.getByRole('button',{name:'移除素材 2'}).click();
+  await model.selectOption(sora.id);
+  if(await page.getByLabel('时长',{exact:true}).inputValue()!=='4' || await page.getByLabel('生成方式').locator('option').count()!==2)throw Error('Stale model parameters');
+  await page.getByLabel('生成方式').selectOption('text');
+  if(await page.locator('.studio-asset-panel').count())throw Error('Text mode must omit materials');
+  await page.getByLabel('生成方式').selectOption('reference');
+  const chooser=page.waitForEvent('filechooser');
+  await page.getByRole('button',{name:'替换素材 1'}).click();
+  await (await chooser).setFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9lEAAAAASUVORK5CYII=','base64')});
   await page.getByLabel('视频脚本').fill('Demonstrate the product');
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await history.getByText('Demonstrate the product',{exact:true}).waitFor();

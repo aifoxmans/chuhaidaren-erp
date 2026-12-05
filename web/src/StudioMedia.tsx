@@ -185,6 +185,7 @@ export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh,scope }
       {entry ? <article className="studio-history-detail">
         {entry.post ? <PostMedia key={entry.id} post={entry.post}/> : entry.task && finishedVideo(entry.task) ? <VideoPlayer task={entry.task}/> : null}
         <StatusBadge status={entry.status}/><h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
+        {entry.task && <p>视频模型 · {entry.task.model}</p>}
         {entry.post && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
         <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
         {entry.task && finishedVideo(entry.task) && entry.task.input_ref===product?.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}

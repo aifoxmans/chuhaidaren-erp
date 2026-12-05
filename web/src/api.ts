@@ -708,6 +708,17 @@ export interface VideoGeneration {
   duration: number;
   first_frame?: string;
   last_frame?: string;
+  model?: string;
+  mode?: VideoMode;
+  assets?: VideoAsset[];
+}
+
+export type VideoMode = 'text' | 'frames' | 'reference';
+export type MediaKind = 'image' | 'video' | 'audio';
+export interface VideoAsset { kind: MediaKind; url: string }
+export interface VideoProfile {
+  id: string; modes: VideoMode[]; ratios: string[]; resolutions: string[]; durations: number[];
+  frames: number; images: number; videos: number; audio: number; total: number;
 }
 
 export async function studioVideo(id: string, generated: boolean, signal?: AbortSignal): Promise<Blob> {
@@ -800,6 +811,8 @@ export const api = {
   studioAction: (id: string, action: 'publish' | 'precheck', creator_id?: string) =>
     api.post<{ id: string }>(`/api/content/studio/${id}/action`, { action, creator_id }),
   generateVideo: (input: VideoGeneration) => api.post<{ id: string }>('/api/ai/videos', input),
+  generateVideoWithFiles: (form: FormData) => request<{ id: string }>('/api/ai/videos/with-files', {method:'POST',body:form}),
+  videoModels: () => request<{models:VideoProfile[];source:'gateway'|'presets'}>('/api/ai/video-models'),
   createContentPostFromLink: (body: {
     creator_id: string;
     url: string;

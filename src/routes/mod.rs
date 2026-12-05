@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod analytics;
 pub mod content;
 pub mod studio;
+pub mod video_models;
 pub mod finance;
 pub mod ops;
 pub mod support;
