@@ -24,7 +24,7 @@ export async function generatedFile(task: AiTask, signal?: AbortSignal): Promise
 export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentPost; task?: AiTask }) {
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
-  const direct = post?.payload?.source_url;
+  const direct = post?.payload?.stored_media ? undefined : post?.payload?.source_url;
   const [attempt,setAttempt] = useState(0);
   const taskId = task?.id, resultUrl = task?.result_url, postId = post?.id;
   useEffect(() => {
@@ -226,7 +226,7 @@ export function PostMedia({ post }: { post: ContentPost }) {
   const external = rankingSourceUrl({video_id:post.tiktok_video_id},'videos');
   if (post.kind === 'photo' && photos.length) return <div><SafeImg className="studio-photo" src={imgSrc(photos[Math.min(index,photos.length-1)])} alt={'图文第 '+(index+1)+' 张'} />
     {photos.length>1 && <div className="studio-page-controls"><button disabled={!index} onClick={()=>setIndex(i=>i-1)}>上一张</button>{index+1} / {photos.length}<button disabled={index+1===photos.length} onClick={()=>setIndex(i=>i+1)}>下一张</button></div>}</div>;
-  if (post.kind==='video' && (post.payload?.studio || post.payload?.source_url)) return <VideoPlayer post={post} />;
+  if (post.kind==='video' && (post.payload?.studio || post.payload?.stored_media || post.payload?.source_url)) return <VideoPlayer post={post} />;
   if (external) return <TikTokPlayer key={external} url={external} title="已发布的带货视频"/>;
   return <p className="studio-notice">此历史记录没有可播放的素材。</p>;
 }

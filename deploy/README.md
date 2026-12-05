@@ -81,4 +81,10 @@ Actions 页手动运行 workflow，在 `deploy_existing_sha` 填完整 commit SH
 
 TikTok Shop 可限制租户及店铺。为尚未接入的自定义店铺预填所属租户和外部店铺 ID，授权回调会按 TikTok 返回的店铺逐一匹配。设置店铺白名单的应用仅用于卖家授权。Business 应用按租户限制，运营账号在连接时选择应用。白名单为空时对全部租户开放，停用应用会停止后续授权和业务调用。
 
+### S3 Center 素材存储
+
+在「平台配置 → S3 Center 素材存储」填入控制 API、逻辑 Bucket、已授权前缀及 ERP 专用 Token。「测试读写并清理」会上传小文件、回读校验并删除。正式上传需要 `uploads:write` 和 `objects:read`，测试清理还需 `objects:delete`。权限限定在 ERP 使用的 Bucket 和对象前缀。也可通过服务端环境变量 `S3_CENTER_API_BASE`、`S3_CENTER_BUCKET`、`S3_CENTER_PREFIX` 和 `S3_CENTER_TOKEN` 初始化配置。平台保存的设置优先。
+
+文件通过 ERP 内存转传至上游预签名地址，数据库只为新上传保存对象索引和校验信息。预览及发布时重新申请 GET 授权。配置生效后后台逐条迁移已有视频和参考素材，通过回读及 SHA-256 校验后才清除旧字节。更改 Bucket、前缀或 Token 时，请保留历史对象的读取权限，并在 S3 Center 设置适合运营周期的对象保留期限。
+
 排查授权回调时运行 `docker exec chuhaidaren-erp /app/chuhaidaren-erp --check-business-egress`。该命令使用 ERP 的实际 HTTP 客户端向令牌接口发送无凭据的 GET。预期 HTTP 405 表示已通过 TLS 访问仅支持 POST 的官方接口。

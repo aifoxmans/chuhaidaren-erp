@@ -42,11 +42,21 @@ pub(super) fn log_ctx(state: &AppState, tenant_id: Uuid, app_id: Uuid) -> tiktok
         trigger: "manual",
     }
 }
+async fn store_and_upload(s:&AppState,tenant:Uuid,creator:Uuid,ctx:&CreatorCtx,log:&tiktok::ApiLogCtx,filename:&str,bytes:Vec<u8>)->ApiResult<String>{
+    let mime=super::studio::video_type(&bytes).unwrap_or("application/octet-stream");
+    let object=crate::media_store::store(s,tenant,mime,axum::body::Bytes::copy_from_slice(&bytes)).await?;
+    let file=tiktok::upload_shoppable_video_file(&s.http,&ctx.app,&ctx.token,filename,bytes,Some(log)).await.map_err(|e|ApiError::bad(e.to_string()))?;
+    sqlx::query("INSERT INTO creator_uploaded_files(tenant_id,creator_id,file_id,object_id) VALUES($1,$2,$3,$4)
+        ON CONFLICT(tenant_id,creator_id,file_id) DO UPDATE SET object_id=excluded.object_id")
+        .bind(tenant).bind(creator).bind(&file).bind(object).execute(&s.pool).await?;
+    Ok(file)
+}
+
 
 // ---------- upload ----------
 
 /// Upload a video file through the ERP to TikTok (creator-scoped). The file
-/// never lands on disk; bytes are forwarded as multipart to the platform.
+/// is archived in S3 Center and forwarded as multipart to the platform.
 pub async fn upload_video(
     State(state): State<AppState>,
     user: AuthUser,
@@ -83,11 +93,7 @@ pub async fn upload_video(
     }
     let ctx = load_creator_ctx(&state, user.tenant_id, creator_id).await?;
     let log = log_ctx(&state, user.tenant_id, ctx.app_id);
-    let file_id = tiktok::upload_shoppable_video_file(
-        &state.http, &ctx.app, &ctx.token, &file_name, bytes, Some(&log),
-    )
-    .await
-    .map_err(|e| ApiError::bad(e.to_string()))?;
+    let file_id = store_and_upload(&state,user.tenant_id,creator_id,&ctx,&log,&file_name,bytes).await?;
     Ok(ok(json!({"file_id": file_id})))
 }
 
@@ -146,6 +152,11 @@ async fn run_video_post(
     payload: Option<Value>,
 ) -> ApiResult<Json<Value>> {
     let log = log_ctx(state, user.tenant_id, ctx.app_id);
+    let mut tx=state.pool.begin().await?;
+    let object:Option<(Uuid,String)>=sqlx::query_as("SELECT o.id,o.mime FROM creator_uploaded_files f JOIN media_objects o ON o.id=f.object_id
+        WHERE f.tenant_id=$1 AND f.creator_id=$2 AND f.file_id=$3 AND o.committed").bind(user.tenant_id).bind(creator_id).bind(file_id).fetch_optional(&mut *tx).await?;
+    let mut payload=payload;
+    if object.is_some(){payload.get_or_insert_with(||json!({}))["stored_media"]=json!(true);}
     let post_id: Uuid = sqlx::query_scalar(
         "INSERT INTO content_posts (tenant_id, creator_id, kind, caption, product_id_external, anchor_title, file_id, status, payload)
          VALUES ($1,$2,'video',$3,$4,$5,$6,'posting',$7) RETURNING id",
@@ -157,8 +168,13 @@ async fn run_video_post(
     .bind(anchor_title)
     .bind(file_id)
     .bind(payload)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    if let Some((object,mime))=object{
+        sqlx::query("INSERT INTO content_video_media(post_id,mime,object_id) VALUES($1,$2,$3)")
+            .bind(post_id).bind(mime).bind(object).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
 
     // Optional content precheck — best-effort, its outcome is recorded on the
     // post row and shown to the user; it never blocks the post silently.
@@ -284,16 +300,7 @@ pub async fn create_post_from_link(
         .filter(|n| !n.is_empty() && n.contains('.'))
         .unwrap_or("video.mp4")
         .to_string();
-    let file_id = tiktok::upload_shoppable_video_file(
-        &state.http,
-        &ctx.app,
-        &ctx.token,
-        &file_name,
-        bytes,
-        Some(&log),
-    )
-    .await
-    .map_err(|e| ApiError::bad(e.to_string()))?;
+    let file_id = store_and_upload(&state,user.tenant_id,req.creator_id,&ctx,&log,&file_name,bytes).await?;
 
     run_video_post(
         &state,
@@ -305,7 +312,7 @@ pub async fn create_post_from_link(
         &req.product_id,
         &req.anchor_title,
         req.precheck.unwrap_or(false),
-        Some(json!({ "source_url": url })),
+        None,
     )
     .await
 }

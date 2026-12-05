@@ -2,6 +2,7 @@ mod ai;
 mod auth;
 mod config;
 mod error;
+mod media_store;
 mod routes;
 mod tiktok;
 mod worker;
@@ -20,6 +21,7 @@ pub struct AppState {
     pub pool: sqlx::PgPool,
     pub config: Config,
     pub http: reqwest::Client,
+    pub media_http: reqwest::Client,
     pub business_http: reqwest::Client,
     pub business_proxy_cache: routes::business_proxy::ClientCache,
 }
@@ -42,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
         pool,
         config: config.clone(),
         http: reqwest::Client::new(),
+        media_http: media_store::client()?,
         business_http,
         business_proxy_cache: Default::default(),
     };
@@ -56,12 +59,19 @@ async fn main() -> anyhow::Result<()> {
         return routes::business::seed_from_stdin(&state).await;
     }
     sqlx::migrate!("./migrations").run(&state.pool).await?;
+    if std::env::args().nth(1).as_deref()==Some("--migrate-s3-media"){
+        return media_store::migrate(&state).await.map_err(|e|anyhow::anyhow!("{}",e.msg));
+    }
     tracing::info!("migrations applied");
     seed_platform_app(&state).await;
     seed_platform_admin(&state).await;
     worker::spawn(state.clone());
+    media_store::start_migration(state.clone());
 
     let api = Router::new()
+        .route("/platform-storage",get(media_store::get).put(media_store::save))
+        .route("/platform-storage/test",post(media_store::test))
+        .route("/platform-storage/migration",get(media_store::migration_status))
         .route("/business/app", get(routes::business::list_apps).post(routes::business::create).put(routes::business::configure))
         .route("/business/proxy", get(routes::business_proxy::get).put(routes::business_proxy::save))
         .route("/business/proxy/test", post(routes::business_proxy::test))
@@ -91,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/creators/tiktok/authorize-url", post(routes::creators::creator_authorize_url))
         .route("/creators/:id/refresh-token", post(routes::creators::refresh_creator_token))
         .route("/creators/:id/refresh-profile", post(routes::creators::refresh_creator_profile))
-        .route("/content/upload", post(routes::content::upload_video))
+        .route("/content/upload", post(routes::content::upload_video).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)))
         .route("/content/posts", get(routes::content::list_posts).post(routes::content::create_post))
         .route("/content/posts/from-link", post(routes::content::create_post_from_link))
         .route("/content/photo-tasks", post(routes::content::create_photo_task))

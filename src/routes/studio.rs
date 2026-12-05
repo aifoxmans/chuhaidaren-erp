@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const MAX_VIDEO: usize = 100 * 1024 * 1024;
 
-fn video_type(bytes: &[u8]) -> ApiResult<&'static str> {
+pub(super) fn video_type(bytes: &[u8]) -> ApiResult<&'static str> {
     if bytes.get(4..8) == Some(b"ftyp") {
         return Ok(if bytes.get(8..12) == Some(b"qt  ") {
             "video/quicktime"
@@ -163,13 +163,16 @@ pub async fn asset_media(
     State(state): State<AppState>,
     Path(token): Path<String>,
 ) -> ApiResult<Response> {
-    let (mime, bytes): (String, Vec<u8>) =
-        sqlx::query_as("SELECT mime,media FROM studio_video_assets WHERE token=$1")
+    let (mime, object, legacy): (String, Option<Uuid>, Option<Vec<u8>>) =
+        sqlx::query_as("SELECT mime,object_id,media FROM studio_video_assets WHERE token=$1")
             .bind(token)
             .fetch_optional(&state.pool)
             .await?
             .ok_or_else(|| ApiError::not_found("素材不存在"))?;
-    let mut response = media_response(&mime, bytes);
+    let mut response = media_response(
+        &mime,
+        crate::media_store::resolve(&state, object, legacy).await?,
+    );
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         "sandbox; default-src 'none'".parse().unwrap(),
@@ -254,6 +257,22 @@ async fn generate_task(
         return Err(ApiError::bad("请检查提示词、视频参数和首尾帧地址"));
     }
     let product = product_context(state, user.tenant_id, input.product_id).await?;
+    let mut stored_files = Vec::with_capacity(files.len());
+    if !files.is_empty() {
+        let prior:Option<Value>=sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
+            .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
+        if let Some(prior) = prior {
+            if prior != json!(&input) {
+                return Err(ApiError::bad("生成请求已变更，请重新生成"));
+            }
+            return Ok(ok(json!({"id":id})));
+        }
+    }
+    for (token, upload) in files {
+        let object =
+            crate::media_store::store(state, user.tenant_id, &upload.mime, upload.bytes).await?;
+        stored_files.push((token, upload.mime, object));
+    }
     let mut tx = state.pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO ai_tasks (id,tenant_id,kind,model,input_ref,status,studio_input)
@@ -276,14 +295,14 @@ async fn generate_task(
         }
         return Ok(ok(json!({"id":id})));
     }
-    for (token, upload) in files {
+    for (token, mime, object) in stored_files {
         sqlx::query(
-            "INSERT INTO studio_video_assets(token,task_id,mime,media) VALUES ($1,$2,$3,$4)",
+            "INSERT INTO studio_video_assets(token,task_id,mime,object_id) VALUES ($1,$2,$3,$4)",
         )
         .bind(token)
         .bind(id)
-        .bind(upload.mime)
-        .bind(upload.bytes.as_ref())
+        .bind(mime)
+        .bind(object)
         .execute(&mut *tx)
         .await?;
     }
@@ -489,16 +508,25 @@ pub async fn enqueue(
     let precheck = kind == "video" && m.precheck;
     let payload = json!({"studio":true,"mode":m.mode,"catalog_id":m.product_id,"shop_id":product.shop_id,"shop_name":product.shop_name,
         "product_title":product.title,"image_urls":m.images,"ai_task_id":m.ai_task_id,"precheck":precheck});
+    let video = if kind == "video" {
+        let mime = video_type(&bytes)?;
+        Some((
+            mime,
+            crate::media_store::store(&state, tenant, mime, bytes.into()).await?,
+        ))
+    } else {
+        None
+    };
     let mut tx = state.pool.begin().await?;
     let inserted = sqlx::query("INSERT INTO content_posts (id,tenant_id,creator_id,kind,caption,product_id_external,anchor_title,status,payload,cover_url,precheck_status)
         VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_publish',$8,$9,$10) ON CONFLICT(id) DO NOTHING")
         .bind(m.request_id).bind(tenant).bind(m.creator_id).bind(kind).bind(m.title.trim()).bind(external).bind(m.anchor.trim()).bind(payload)
         .bind(product.cover).bind(precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
-    if inserted == 1 && kind == "video" {
-        sqlx::query("INSERT INTO content_video_media (post_id,mime,media) VALUES ($1,$2,$3)")
+    if let Some((mime, object)) = video.filter(|_| inserted == 1) {
+        sqlx::query("INSERT INTO content_video_media (post_id,mime,object_id) VALUES ($1,$2,$3)")
             .bind(m.request_id)
-            .bind(video_type(&bytes)?)
-            .bind(bytes)
+            .bind(mime)
+            .bind(object)
             .execute(&mut *tx)
             .await?;
     }
@@ -525,9 +553,12 @@ pub async fn media(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    let (mime,bytes): (String,Vec<u8>) = sqlx::query_as("SELECT m.mime,m.media FROM content_video_media m JOIN content_posts p ON p.id=m.post_id WHERE p.id=$1 AND p.tenant_id=$2")
-        .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("该记录无本地视频"))?;
-    Ok(media_response(&mime, bytes))
+    let (mime,object,legacy): (String,Option<Uuid>,Option<Vec<u8>>) = sqlx::query_as("SELECT m.mime,m.object_id,m.media FROM content_video_media m JOIN content_posts p ON p.id=m.post_id WHERE p.id=$1 AND p.tenant_id=$2")
+        .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("该记录没有视频素材"))?;
+    Ok(media_response(
+        &mime,
+        crate::media_store::resolve(&state, object, legacy).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -605,11 +636,12 @@ pub(crate) async fn process(
     let log = log_ctx(state, tenant, ctx.app_id);
     let mut file = row.file_id;
     if file.is_empty() {
-        let (mime, bytes): (String, Vec<u8>) =
-            sqlx::query_as("SELECT mime,media FROM content_video_media WHERE post_id=$1")
+        let (mime, object, legacy): (String, Option<Uuid>, Option<Vec<u8>>) =
+            sqlx::query_as("SELECT mime,object_id,media FROM content_video_media WHERE post_id=$1")
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
+        let bytes = crate::media_store::resolve(state, object, legacy).await?;
         let filename = match mime.as_str() {
             "video/webm" => "video.webm",
             "video/quicktime" => "video.mov",
