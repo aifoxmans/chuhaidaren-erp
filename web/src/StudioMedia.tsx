@@ -254,7 +254,14 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
     const id=generation?'ai:'+generation:'post:'+post.id;
     const entry=byMaterial.get(id);
     if(entry){
-      if(!entry.post || entry.post.created_at<post.created_at)entry.post=post;
+      if(!entry.post || entry.post.created_at<post.created_at){
+        entry.post=post;
+        if(!entry.task){
+          entry.at=post.created_at;
+          entry.title=post.caption;
+          entry.status=post.status;
+        }
+      }
     }else{
       byMaterial.set(id,{id,post,at:post.created_at,title:post.caption,status:post.status});
     }
@@ -267,12 +274,12 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
     <div className="studio-history-scroll">
       <ErrorBox message={error} />
       {entry ? <article className="studio-history-detail">
-        {entry.post ? <PostMedia key={entry.id} post={entry.post}/> : entry.task && finishedVideo(entry.task) ? <VideoPlayer task={entry.task}/> : null}
+        {entry.task && finishedVideo(entry.task) ? <VideoPlayer key={entry.id} post={entry.post} task={entry.task}/> : entry.post ? <PostMedia key={entry.id} post={entry.post}/> : null}
         {entry.task && <StatusBadge status={entry.status}/>}<h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
         {entry.task && <p>视频模型 · {entry.task.model}</p>}
         {entry.post && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
         <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
-        {entry.task && finishedVideo(entry.task) && entry.task.input_ref===product?.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
+        {product && entry.task && finishedVideo(entry.task) && entry.task.input_ref===product.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
       </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
         <span><strong>{e.title || '无标题'}</strong><small>{e.task || e.post?.payload?.mode==='ai'?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && <StatusBadge status={e.status}/>}</span></button>)}</div>
