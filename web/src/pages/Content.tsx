@@ -31,7 +31,7 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
     return ()=>{active=false;clearTimeout(timer);};
   },[open,shop,query,page]);
   return <div className="studio-product">
-    {current && <SafeImg className="studio-product-photo" src={imgSrc(current.main_image_url)} alt=""/>}
+    {current && <SafeImg className="studio-product-photo" src={imgSrc(current.main_image_url)} fallbackSrcs={current.images?.map(imgSrc)} alt=""/>}
     <div className="studio-product-name">
       <strong title={current?.title}>{current?.title || '选择创作商品'}</strong>
       {current && <div className="studio-product-meta">
@@ -44,7 +44,10 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
       <option value="">全部店铺</option>{shops.map(s=><option key={s.id} value={s.id}>{s.shop_name}</option>)}</select></label>
       <label>查找商品<input className="input" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="输入商品名称"/></label></div>
       <ErrorBox message={error}/>{loading ? <p role="status">正在查询商品…</p> : <div className="studio-picker-list">{!items.length && '没有匹配的商品'}
-        {items.map(p=><button key={p.id} onClick={()=>{onSelect(p.id);setOpen(false);}}><strong>{p.title}</strong><small>{p.shop_name}</small></button>)}</div>}
+        {items.map(p => <button key={p.id} onClick={() => { onSelect(p.id); setOpen(false); }}>
+          <SafeImg className="studio-product-photo" src={imgSrc(p.main_image_url)} alt=""/>
+          <span><strong title={p.title}>{p.title}</strong><small>{p.shop_name}</small></span>
+        </button>)}</div>}
       {total>12 && <div className="studio-page-controls"><button disabled={page<=1} onClick={()=>setPage(n=>n-1)}>上一页</button>{page} / {Math.ceil(total/12)}<button disabled={page*12>=total} onClick={()=>setPage(n=>n+1)}>下一页</button></div>}
     </div>}
   </div>;
