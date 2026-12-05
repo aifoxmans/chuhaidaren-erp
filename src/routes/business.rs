@@ -1,0 +1,484 @@
+use crate::{
+    ai::{decrypt_key, encrypt_key},
+    auth::AuthUser,
+    error::{ok, ApiError, ApiResult},
+    AppState,
+};
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, HeaderMap},
+    response::{IntoResponse, Redirect, Response},
+    Json,
+};
+use chrono::{DateTime, Utc};
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::time::Duration;
+use uuid::Uuid;
+
+const BASE: &str = "https://business-api.tiktok.com/open_api/v1.3/";
+const COOKIE: &str = "__Host-erp_business";
+pub type Output = ApiResult<Json<Value>>;
+
+#[derive(Deserialize)]
+pub struct AppConfig {
+    app_id: String,
+    secret: String,
+    authorize_url: String,
+}
+
+fn callback_url(state: &AppState) -> String {
+    format!(
+        "{}/auth/tiktok-business/callback/",
+        state.config.public_base_url.trim_end_matches('/')
+    )
+}
+
+fn authorization_url(input: &str, callback: &str) -> ApiResult<Url> {
+    let bad = || ApiError::bad("请使用开发者后台的 TikTok 账号持有人授权网址，并核对回调地址");
+    let original = Url::parse(input.trim()).map_err(|_| bad())?;
+    if original.origin().ascii_serialization() != "https://www.tiktok.com"
+        || original.path().trim_end_matches('/') != "/v2/auth/authorize"
+        || !original.username().is_empty()
+        || original.password().is_some()
+    {
+        return Err(bad());
+    }
+    let field = |name: &str| {
+        original
+            .query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(bad)
+    };
+    if field("redirect_uri")? != callback || field("response_type")? != "code" {
+        return Err(bad());
+    }
+    let mut url = Url::parse("https://www.tiktok.com/v2/auth/authorize/").unwrap();
+    url.set_path(original.path());
+    url.query_pairs_mut()
+        .append_pair("client_key", &field("client_key")?)
+        .append_pair("scope", &field("scope")?)
+        .append_pair("redirect_uri", callback)
+        .append_pair("response_type", "code");
+    Ok(url)
+}
+
+pub async fn configure(
+    State(s): State<AppState>,
+    user: AuthUser,
+    Json(p): Json<AppConfig>,
+) -> Output {
+    user.require_platform_admin()?;
+    save_config(&s, p, false).await?;
+    Ok(ok(json!({"configured":true})))
+}
+
+pub async fn seed_from_stdin(s: &AppState) -> anyhow::Result<()> {
+    use std::io::Read;
+    let mut input = String::new();
+    std::io::stdin().take(16384).read_to_string(&mut input)?;
+    let config = serde_json::from_str(&input)
+        .map_err(|_| anyhow::anyhow!("Invalid Business app configuration"))?;
+    save_config(s, config, true)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.msg))
+}
+
+async fn save_config(s: &AppState, p: AppConfig, seed: bool) -> ApiResult<()> {
+    if p.app_id.is_empty()
+        || p.app_id.len() > 64
+        || !p.app_id.bytes().all(|v| v.is_ascii_digit())
+        || p.secret.trim().is_empty()
+        || p.secret.len() > 512
+    {
+        return Err(ApiError::bad("请填写有效的应用 ID 和密钥"));
+    }
+    let url = authorization_url(&p.authorize_url, &callback_url(&s))?;
+    sqlx::query("INSERT INTO business_app(app_id,secret_enc,authorize_url) VALUES($1,$2,$3)
+        ON CONFLICT(singleton) DO UPDATE SET app_id=excluded.app_id,secret_enc=excluded.secret_enc,authorize_url=excluded.authorize_url WHERE NOT $4")
+        .bind(p.app_id).bind(encrypt_key(&s.config.jwt_secret,p.secret.trim())).bind(url.as_str()).bind(seed).execute(&s.pool).await?;
+    Ok(())
+}
+
+pub async fn accounts(State(s): State<AppState>, user: AuthUser) -> Output {
+    let app: Option<String> = sqlx::query_scalar("SELECT app_id FROM business_app")
+        .fetch_optional(&s.pool)
+        .await?;
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'profile',profile,'profile_at',profile_at,'scopes',scopes,
+        'ready',refresh_until>now() AND app_id=$2,'refresh_until',refresh_until) FROM business_accounts WHERE tenant_id=$1 ORDER BY profile->>'username',id")
+        .bind(user.tenant_id).bind(&app).fetch_all(&s.pool).await?;
+    Ok(ok(json!({"configured":app.is_some(),"accounts":rows})))
+}
+
+pub async fn start(State(s): State<AppState>, user: AuthUser) -> ApiResult<Response> {
+    let (app, base): (String, String) =
+        sqlx::query_as("SELECT app_id,authorize_url FROM business_app")
+            .fetch_optional(&s.pool)
+            .await?
+            .ok_or_else(|| ApiError::bad("请先在平台管理配置 TikTok Business 应用"))?;
+    let nonce = Uuid::new_v4();
+    let browser = Uuid::new_v4();
+    let mut url = authorization_url(&base, &callback_url(&s))?;
+    url.query_pairs_mut()
+        .append_pair("state", &nonce.to_string())
+        .append_pair("disable_auto_auth", "1");
+    sqlx::query("DELETE FROM business_oauth_states WHERE expires_at<=now()")
+        .execute(&s.pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO business_oauth_states(nonce,browser_id,tenant_id,app_id) VALUES($1,$2,$3,$4)",
+    )
+    .bind(nonce)
+    .bind(browser)
+    .bind(user.tenant_id)
+    .bind(app)
+    .execute(&s.pool)
+    .await?;
+    let cookie = format!("{COOKIE}={browser}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=600");
+    Ok((
+        [
+            (header::SET_COOKIE, cookie),
+            (header::CACHE_CONTROL, "no-store".into()),
+        ],
+        ok(json!({"url":url.as_str()})),
+    )
+        .into_response())
+}
+
+pub async fn call(
+    s: &AppState,
+    path: &str,
+    token: Option<&str>,
+    params: &[(&str, String)],
+    body: Option<Value>,
+) -> ApiResult<Value> {
+    let url = format!("{BASE}{path}/");
+    let mut req = if let Some(body) = body {
+        s.http.post(url).json(&body)
+    } else {
+        s.http.get(url).query(params)
+    };
+    if let Some(t) = token {
+        req = req.header("Access-Token", t);
+    }
+    let res = req
+        .timeout(Duration::from_secs(18))
+        .send()
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                "TikTok 连接中断，请检查请求结果",
+            )
+        })?;
+    let status = res.status();
+    let v: Value = res.json().await.map_err(|_| {
+        ApiError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "TikTok 返回了无法识别的响应",
+        )
+    })?;
+    let code = v.get("code").and_then(Value::as_i64);
+    if !status.is_success()
+        || code.is_some_and(|c| c != 0)
+        || v.get("error").is_some_and(|e| !e.is_null() && e != "")
+    {
+        let id = v
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|v| v.len() <= 96 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .unwrap_or("—");
+        return Err(ApiError::new(
+            if status.is_server_error() {
+                axum::http::StatusCode::BAD_GATEWAY
+            } else {
+                axum::http::StatusCode::BAD_REQUEST
+            },
+            format!(
+                "TikTok 请求未通过（HTTP {}，代码 {}，请求编号 {}）",
+                status.as_u16(),
+                code.unwrap_or(-1),
+                id
+            ),
+        ));
+    }
+    if let Some(data) = v.get("data") {
+        return Ok(data.clone());
+    }
+    if path.starts_with("tt_user/oauth2/") && v.get("access_token").is_some() {
+        return Ok(v);
+    }
+    Err(ApiError::new(
+        axum::http::StatusCode::BAD_GATEWAY,
+        "TikTok 响应缺少 data",
+    ))
+}
+
+fn plain(s: &AppState, value: &str) -> ApiResult<String> {
+    decrypt_key(&s.config.jwt_secret, value).ok_or_else(|| ApiError::internal("应用凭据无法解密"))
+}
+fn required<'a>(v: &'a Value, key: &str) -> ApiResult<&'a str> {
+    v[key]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| ApiError::bad("TikTok 授权响应字段不完整"))
+}
+struct Tokens {
+    open: String,
+    access: String,
+    refresh: String,
+    scopes: Vec<String>,
+    access_ttl: i64,
+    refresh_ttl: i64,
+}
+async fn tokens(s: &AppState, app: &str, v: Value) -> ApiResult<Tokens> {
+    let access = required(&v, "access_token")?.to_string();
+    let open = required(&v, "open_id")?.to_string();
+    let scope = if let Some(scope) = v["scope"].as_str() {
+        scope.to_owned()
+    } else {
+        let info = call(
+            s,
+            "tt_user/token_info/get",
+            None,
+            &[],
+            Some(json!({"app_id":app,"access_token":access})),
+        )
+        .await?;
+        if info["creator_id"] != open || info["app_id"] != app {
+            return Err(ApiError::bad("账号权限校验失败"));
+        }
+        required(&info, "scope")?.into()
+    };
+    let ttl = |key: &str| {
+        v[key]
+            .as_i64()
+            .filter(|n| (1..=315_576_000).contains(n))
+            .ok_or_else(|| ApiError::bad("TikTok 未返回有效的令牌期限"))
+    };
+    Ok(Tokens {
+        open,
+        access: encrypt_key(&s.config.jwt_secret, &access),
+        refresh: encrypt_key(&s.config.jwt_secret, required(&v, "refresh_token")?),
+        scopes: scope
+            .split([',', ' '])
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        access_ttl: ttl("expires_in")?,
+        refresh_ttl: ttl("refresh_token_expires_in").or_else(|_| ttl("refresh_expires_in"))?,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Callback {
+    state: Option<Uuid>,
+    code: Option<String>,
+    auth_code: Option<String>,
+    error: Option<String>,
+}
+async fn exchange(s: &AppState, headers: HeaderMap, q: Callback) -> ApiResult<&'static str> {
+    let browser = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.split(';').find_map(|c| {
+                c.trim()
+                    .strip_prefix(&format!("{COOKIE}="))
+                    .and_then(|s| Uuid::parse_str(s).ok())
+            })
+        });
+    let tenant_app:Option<(Uuid,String)>=sqlx::query_as("DELETE FROM business_oauth_states WHERE nonce=$1 AND browser_id=$2 AND expires_at>now() RETURNING tenant_id,app_id")
+        .bind(q.state).bind(browser).fetch_optional(&s.pool).await?;
+    let (tenant, app) = tenant_app.ok_or_else(|| ApiError::bad("授权会话已失效"))?;
+    if q.error.is_some() {
+        return Ok("denied");
+    }
+    let code = q
+        .auth_code
+        .or(q.code)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| ApiError::bad("平台未返回授权码"))?;
+    let secret: String = sqlx::query_scalar("SELECT secret_enc FROM business_app WHERE app_id=$1")
+        .bind(&app)
+        .fetch_optional(&s.pool)
+        .await?
+        .ok_or_else(|| ApiError::bad("授权应用已变更"))?;
+    let v = call(
+        s,
+        "tt_user/oauth2/token",
+        None,
+        &[],
+        Some(json!({"client_id":app,"client_secret":plain(s,&secret)?,
+        "grant_type":"authorization_code","auth_code":code,"redirect_uri":callback_url(s)})),
+    )
+    .await?;
+    let t = tokens(s, &app, v).await?;
+    let id:Uuid=sqlx::query_scalar("INSERT INTO business_accounts(tenant_id,app_id,open_id,access_enc,refresh_enc,expires_at,refresh_until,scopes)
+        VALUES($1,$2,$3,$4,$5,now()+$6*interval '1 second',now()+$7*interval '1 second',$8)
+        ON CONFLICT(tenant_id,app_id,open_id) DO UPDATE SET access_enc=excluded.access_enc,refresh_enc=excluded.refresh_enc,
+        expires_at=excluded.expires_at,refresh_until=excluded.refresh_until,scopes=excluded.scopes,profile='{}',profile_at=null RETURNING id")
+        .bind(tenant).bind(app).bind(t.open).bind(t.access).bind(t.refresh).bind(t.access_ttl as f64).bind(t.refresh_ttl as f64).bind(t.scopes).fetch_one(&s.pool).await?;
+    let _ = sync_profile(s, tenant, id).await;
+    Ok("authorized")
+}
+pub async fn callback(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<Callback>,
+) -> Response {
+    let status = match exchange(&s, headers, q).await {
+        Ok(v) => v,
+        Err(e) => {
+            // Callback URLs carry one-time codes. Log only the controlled upstream error code / request ID.
+            if e.msg.starts_with("TikTok 请求未通过") {
+                tracing::warn!("{}", e.msg);
+            }
+            "failed"
+        }
+    };
+    (
+        [
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        Redirect::to(&format!("/content-ops?business={status}#accounts")),
+    )
+        .into_response()
+}
+
+pub struct Account {
+    pub open: String,
+    pub token: String,
+    pub scopes: Vec<String>,
+}
+impl Account {
+    pub fn has(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == scope)
+    }
+    pub fn check(&self, scope: &str) -> ApiResult<()> {
+        if self.has(scope) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(format!(
+                "该账号尚未授予 {scope}，请重新授权"
+            )))
+        }
+    }
+}
+
+pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account> {
+    let mut tx = s.pool.begin().await?;
+    let r = sqlx::query(
+        "SELECT a.*,b.secret_enc FROM business_accounts a JOIN business_app b ON a.app_id=b.app_id
+        WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF a",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::not_found("未找到当前租户的授权账号，请重新连接"))?;
+    let open: String = r.get("open_id");
+    if r.get::<DateTime<Utc>, _>("refresh_until") <= Utc::now() {
+        return Err(ApiError::bad("账号授权已到期，请重新授权"));
+    }
+    let (enc, scopes) = if r.get::<DateTime<Utc>, _>("expires_at")
+        > Utc::now() + chrono::Duration::minutes(3)
+    {
+        (
+            r.get::<String, _>("access_enc"),
+            r.get::<Vec<String>, _>("scopes"),
+        )
+    } else {
+        let app: String = r.get("app_id");
+        let v = call(
+            s,
+            "tt_user/oauth2/refresh_token",
+            None,
+            &[],
+            Some(
+                json!({"client_id":app,"client_secret":plain(s,r.get("secret_enc"))?,
+            "grant_type":"refresh_token","refresh_token":plain(s,r.get("refresh_enc"))?}),
+            ),
+        )
+        .await?;
+        let t = tokens(s, &app, v).await?;
+        if t.open != open {
+            return Err(ApiError::bad("续期账号不匹配，请重新授权"));
+        }
+        sqlx::query("UPDATE business_accounts SET access_enc=$2,refresh_enc=$3,expires_at=now()+$4*interval '1 second',refresh_until=now()+$5*interval '1 second',scopes=$6 WHERE id=$1")
+            .bind(id).bind(&t.access).bind(t.refresh).bind(t.access_ttl as f64).bind(t.refresh_ttl as f64).bind(&t.scopes).execute(&mut *tx).await?;
+        (t.access, t.scopes)
+    };
+    tx.commit().await?;
+    Ok(Account {
+        open,
+        token: plain(s, &enc)?,
+        scopes,
+    })
+}
+
+async fn sync_profile(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Value> {
+    let a = account(s, tenant, id).await?;
+    let mut fields = Vec::new();
+    for (scope, names) in [
+        ("user.info.basic", &["display_name", "profile_image"][..]),
+        ("user.info.username", &["username"]),
+        (
+            "user.info.stats",
+            &["followers_count", "total_likes", "videos_count"],
+        ),
+        ("user.info.profile", &["bio_description"]),
+        ("user.account.type", &["is_business_account"]),
+    ] {
+        if a.has(scope) {
+            fields.extend_from_slice(names);
+        }
+    }
+    if fields.is_empty() {
+        return Err(ApiError::bad("请授权读取账号资料"));
+    }
+    let profile = call(
+        s,
+        "business/get",
+        Some(&a.token),
+        &[
+            ("business_id", a.open),
+            ("fields", json!(fields).to_string()),
+        ],
+        None,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE business_accounts SET profile=$3,profile_at=now() WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(&profile)
+    .execute(&s.pool)
+    .await?;
+    Ok(profile)
+}
+pub async fn profile(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Output {
+    Ok(ok(sync_profile(&s, user.tenant_id, id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn authorize_url_whitelists_tiktok_and_registered_redirect() {
+        let cb = "https://erp.example/auth/tiktok-business/callback/";
+        let source=format!("https://www.tiktok.com/v2/auth/authorize?client_key=key&response_type=code&scope=video.list&redirect_uri={cb}&state=old");
+        assert!(!authorization_url(&source, cb)
+            .unwrap()
+            .as_str()
+            .contains("state"));
+        assert!(authorization_url(&source.replace("www.tiktok.com", "other.example"), cb).is_err());
+        assert!(authorization_url(&source, "https://other.example/").is_err());
+    }
+}

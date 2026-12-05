@@ -1,0 +1,387 @@
+use super::business::{account, call, Account, Output};
+use crate::{
+    auth::AuthUser,
+    error::{ok, ApiError, ApiResult},
+    AppState,
+};
+use axum::{
+    extract::{Path, Query, State},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+#[derive(Default, Deserialize)]
+pub struct Page {
+    cursor: Option<i64>,
+    video_id: Option<String>,
+    comment_id: Option<String>,
+    days: Option<i64>,
+}
+fn params(a: &Account, p: &Page) -> Vec<(&'static str, String)> {
+    let mut v = vec![("business_id", a.open.clone()), ("max_count", "20".into())];
+    if let Some(c) = p.cursor {
+        v.push(("cursor", c.to_string()));
+    }
+    v
+}
+fn identifier(s: Option<&str>) -> ApiResult<&str> {
+    s.filter(|s| {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+    .ok_or_else(|| ApiError::bad("缺少有效的作品或评论 ID"))
+}
+pub async fn videos(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(p): Query<Page>,
+) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    a.check("video.list")?;
+    let mut q = params(&a, &p);
+    let mut fields = vec![
+        "item_id",
+        "media_type",
+        "create_time",
+        "caption",
+        "thumbnail_url",
+        "share_url",
+        "likes",
+        "comments",
+        "shares",
+        "video_views",
+    ];
+    if a.has("video.insights") {
+        fields.extend(["average_time_watched", "full_video_watched_rate"]);
+    }
+    q.push(("fields", json!(fields).to_string()));
+    Ok(ok(call(
+        &s,
+        "business/video/list",
+        Some(&a.token),
+        &q,
+        None,
+    )
+    .await?))
+}
+pub async fn insights(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(p): Query<Page>,
+) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    a.check("user.insights")?;
+    let days = p.days.unwrap_or(7).clamp(1, 59);
+    let today = chrono::Utc::now().date_naive();
+    let q = [
+        ("business_id", a.open),
+        (
+            "fields",
+            json!([
+                "video_views",
+                "profile_views",
+                "likes",
+                "comments",
+                "shares"
+            ])
+            .to_string(),
+        ),
+        (
+            "start_date",
+            (today - chrono::Duration::days(days)).to_string(),
+        ),
+        ("end_date", (today - chrono::Duration::days(1)).to_string()),
+    ];
+    Ok(ok(call(&s, "business/get", Some(&a.token), &q, None).await?))
+}
+pub async fn comments(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(p): Query<Page>,
+) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    a.check("comment.list")?;
+    let mut q = params(&a, &p);
+    q.push(("video_id", identifier(p.video_id.as_deref())?.into()));
+    q.push(("status", "ALL".into()));
+    let path = if let Some(comment) = p.comment_id.as_deref() {
+        q.push(("comment_id", identifier(Some(comment))?.into()));
+        "business/comment/reply/list"
+    } else {
+        "business/comment/list"
+    };
+    Ok(ok(call(&s, path, Some(&a.token), &q, None).await?))
+}
+#[derive(Deserialize)]
+pub struct CommentAction {
+    video_id: String,
+    comment_id: String,
+    action: String,
+    text: Option<String>,
+}
+pub async fn edit_comment(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<CommentAction>,
+) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    a.check("comment.list.manage")?;
+    let mut body = json!({"business_id":a.open,"comment_id":identifier(Some(&p.comment_id))?});
+    let path = match p.action.as_str() {
+        "reply" => {
+            body["video_id"] = json!(identifier(Some(&p.video_id))?);
+            body["text"] = json!(p
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| ApiError::bad("请填写回复内容"))?);
+            "business/comment/reply/create"
+        }
+        "like" | "unlike" => {
+            body["action"] = json!(p.action.to_uppercase());
+            "business/comment/like"
+        }
+        "hide" | "unhide" => {
+            body["action"] = json!(p.action.to_uppercase());
+            body["video_id"] = json!(identifier(Some(&p.video_id))?);
+            "business/comment/hide"
+        }
+        "delete" => "business/comment/delete",
+        _ => return Err(ApiError::bad("无效的评论操作")),
+    };
+    Ok(ok(call(&s, path, Some(&a.token), &[], Some(body)).await?))
+}
+async fn settings(s: &AppState, a: &Account) -> ApiResult<Value> {
+    call(
+        s,
+        "business/video/settings",
+        Some(&a.token),
+        &[("business_id", a.open.clone())],
+        None,
+    )
+    .await
+}
+pub async fn privacy(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    a.check("video.publish")?;
+    Ok(ok(settings(&s, &a).await?))
+}
+#[derive(Deserialize)]
+pub struct Publish {
+    id: Uuid,
+    kind: String,
+    urls: Vec<String>,
+    caption: String,
+    #[serde(default)]
+    title: String,
+    draft: bool,
+    privacy_level: Option<String>,
+    brand: bool,
+    branded: bool,
+    ai: bool,
+    allow_comment: bool,
+}
+fn post_body(a: &Account, p: &Publish, policy: &Value) -> ApiResult<Value> {
+    let photo = p.kind == "photo";
+    if (!photo && p.kind != "video")
+        || p.urls.is_empty()
+        || p.urls.len() > if photo { 35 } else { 1 }
+    {
+        return Err(ApiError::bad(
+            "视频需要一个原片网址，图文需要 1 至 35 张图片",
+        ));
+    }
+    for link in &p.urls {
+        if !reqwest::Url::parse(link).ok().is_some_and(|u| {
+            matches!(u.scheme(), "https" | "http")
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+        }) {
+            return Err(ApiError::bad("请填写 TikTok 可访问的素材网址"));
+        }
+    }
+    if p.caption.encode_utf16().count() > if photo { 4000 } else { 2200 }
+        || p.title.encode_utf16().count() > 90
+    {
+        return Err(ApiError::bad("标题或文案超过平台长度限制"));
+    }
+    let mut info = json!({"caption":p.caption,"is_brand_organic":p.brand,"is_branded_content":p.branded,"is_ai_generated":p.ai,
+        "disable_comment":policy["comment_disabled"].as_bool().unwrap_or(true)||!p.allow_comment});
+    let mut body = json!({"business_id":a.open});
+    if photo {
+        body["photo_images"] = json!(p.urls);
+        info["title"] = json!(p.title);
+        info["is_draft"] = json!(p.draft);
+    } else {
+        body["video_url"] = json!(p.urls[0]);
+        info["upload_to_draft"] = json!(p.draft);
+        info["disable_duet"] = json!(true);
+        info["disable_stitch"] = json!(true);
+    }
+    if !p.draft {
+        let level = if photo {
+            p.privacy_level.as_deref().unwrap_or("")
+        } else {
+            "PUBLIC_TO_EVERYONE"
+        };
+        if !policy["privacy_level_options"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|x| x == level))
+            || (level == "SELF_ONLY" && p.branded)
+        {
+            return Err(ApiError::bad(
+                "账号当前不允许该可见范围，请调整或上传到 TikTok 草稿",
+            ));
+        }
+        if photo {
+            info["privacy_level"] = json!(level);
+        }
+    }
+    body["post_info"] = info;
+    Ok(body)
+}
+
+pub async fn publish(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<Publish>,
+) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    a.check(if p.draft {
+        "video.upload"
+    } else {
+        "video.publish"
+    })?;
+    let policy = if p.draft {
+        Value::Null
+    } else {
+        settings(&s, &a).await?
+    };
+    let body = post_body(&a, &p, &policy)?;
+    let inserted=sqlx::query("INSERT INTO business_posts(id,account_id,kind,caption,video_url,draft) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING")
+        .bind(p.id).bind(id).bind(&p.kind).bind(&p.caption).bind(if p.kind=="video"{p.urls.first()}else{None}).bind(p.draft).execute(&s.pool).await?.rows_affected();
+    if inserted == 0 {
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM business_posts WHERE id=$1 AND account_id=$2")
+                .bind(p.id)
+                .bind(id)
+                .fetch_optional(&s.pool)
+                .await?;
+        return Ok(ok(
+            json!({"status":status.ok_or_else(||ApiError::bad("任务编号冲突，请刷新页面"))?}),
+        ));
+    }
+    let path = if p.kind == "video" {
+        "business/video/publish"
+    } else {
+        "business/photo/publish"
+    };
+    let res = call(&s, path, Some(&a.token), &[], Some(body)).await;
+    let share = res
+        .as_ref()
+        .ok()
+        .and_then(|v| v["share_id"].as_str())
+        .filter(|s| !s.is_empty());
+    let reason = res.as_ref().err().map(|e| e.msg.as_str()).unwrap_or("");
+    let status = if share.is_some() {
+        "PROCESSING"
+    } else if res.as_ref().is_err_and(|e| e.status.is_client_error()) {
+        "FAILED"
+    } else {
+        "UNKNOWN"
+    };
+    sqlx::query("UPDATE business_posts SET share_id=$2,status=$3,reason=$4 WHERE id=$1")
+        .bind(p.id)
+        .bind(share)
+        .bind(status)
+        .bind(reason)
+        .execute(&s.pool)
+        .await?;
+    Ok(ok(json!({"status":status,"reason":reason})))
+}
+pub async fn history(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
+    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'kind',kind,'caption',caption,'draft',draft,'status',status,'reason',reason,'created_at',created_at,
+        'trackable',share_id IS NOT NULL) FROM business_posts p JOIN business_accounts a ON a.id=p.account_id
+        WHERE a.tenant_id=$1 AND a.id=$2 ORDER BY created_at DESC LIMIT 100").bind(u.tenant_id).bind(id).fetch_all(&s.pool).await?;
+    Ok(ok(rows))
+}
+pub async fn status(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path((id, post)): Path<(Uuid, Uuid)>,
+) -> Output {
+    let a = account(&s, u.tenant_id, id).await?;
+    let share:String=sqlx::query_scalar("SELECT share_id FROM business_posts WHERE account_id=$1 AND id=$2 AND share_id IS NOT NULL").bind(id).bind(post)
+        .fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("没有可查询的发布编号"))?;
+    let data = call(
+        &s,
+        "business/publish/status",
+        Some(&a.token),
+        &[("business_id", a.open), ("publish_id", share)],
+        None,
+    )
+    .await?;
+    let status = data["status"]
+        .as_str()
+        .ok_or_else(|| ApiError::bad("平台未返回发布状态"))?;
+    sqlx::query("UPDATE business_posts SET status=$3,reason=$4,post_ids=$5 WHERE account_id=$1 AND id=$2 AND status NOT IN ('PUBLISH_COMPLETE','FAILED')")
+        .bind(id).bind(post).bind(status).bind(data["reason"].as_str().unwrap_or("")).bind(data["post_ids"].as_array().cloned().map(Value::Array).unwrap_or_else(||json!([])))
+        .execute(&s.pool).await?;
+    Ok(ok(data))
+}
+pub async fn original(State(s): State<AppState>, u: AuthUser, Path(item): Path<String>) -> Output {
+    let url:Option<String>=sqlx::query_scalar("SELECT video_url FROM business_posts p JOIN business_accounts a ON a.id=p.account_id
+        WHERE a.tenant_id=$1 AND p.status='PUBLISH_COMPLETE' AND p.kind='video' AND p.video_url IS NOT NULL AND p.post_ids ? $2 LIMIT 1")
+        .bind(u.tenant_id).bind(identifier(Some(&item))?).fetch_optional(&s.pool).await?;
+    Ok(ok(json!({"url":url})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn public_video_requires_public_visibility_and_respects_comments() {
+        let a = Account {
+            open: "one".into(),
+            token: String::new(),
+            scopes: vec![],
+        };
+        let mut p = Publish {
+            id: Uuid::new_v4(),
+            kind: "video".into(),
+            urls: vec!["https://example.org/original.mp4".into()],
+            caption: "test".into(),
+            title: String::new(),
+            draft: false,
+            privacy_level: None,
+            brand: false,
+            branded: false,
+            ai: true,
+            allow_comment: true,
+        };
+        assert!(post_body(&a, &p, &json!({"privacy_level_options":["SELF_ONLY"]})).is_err());
+        let body = post_body(
+            &a,
+            &p,
+            &json!({"privacy_level_options":["PUBLIC_TO_EVERYONE"],"comment_disabled":true}),
+        )
+        .unwrap();
+        assert_eq!(body["post_info"]["disable_comment"], true);
+        p.draft = true;
+        assert_eq!(
+            post_body(&a, &p, &Value::Null).unwrap()["post_info"]["upload_to_draft"],
+            true
+        );
+    }
+}

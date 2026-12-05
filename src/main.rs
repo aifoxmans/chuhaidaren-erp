@@ -33,19 +33,32 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(10)
         .connect(&config.database_url)
         .await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
-    tracing::info!("migrations applied");
-
     let state = AppState {
         pool,
         config: config.clone(),
         http: reqwest::Client::new(),
     };
+    if std::env::args().nth(1).as_deref()==Some("--seed-business-app"){
+        return routes::business::seed_from_stdin(&state).await;
+    }
+    sqlx::migrate!("./migrations").run(&state.pool).await?;
+    tracing::info!("migrations applied");
     seed_platform_app(&state).await;
     seed_platform_admin(&state).await;
     worker::spawn(state.clone());
 
     let api = Router::new()
+        .route("/business/app", put(routes::business::configure))
+        .route("/business/accounts", get(routes::business::accounts))
+        .route("/business/authorize", post(routes::business::start))
+        .route("/business/accounts/:id/profile", post(routes::business::profile))
+        .route("/business/accounts/:id/videos", get(routes::business_content::videos))
+        .route("/business/accounts/:id/insights", get(routes::business_content::insights))
+        .route("/business/accounts/:id/comments", get(routes::business_content::comments).post(routes::business_content::edit_comment))
+        .route("/business/accounts/:id/privacy", get(routes::business_content::privacy))
+        .route("/business/accounts/:id/posts", get(routes::business_content::history).post(routes::business_content::publish))
+        .route("/business/accounts/:id/posts/:post/status", post(routes::business_content::status))
+        .route("/business/originals/:item", get(routes::business_content::original))
         .route("/auth/register", post(routes::register))
         .route("/auth/login", post(routes::login))
         .route("/tenant/me", get(routes::tenant_me))
@@ -144,6 +157,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/auth/tiktok-business/callback/", get(routes::business::callback))
         .route("/auth/tiktok/callback", get(routes::shops::tiktok_callback))
         .route("/webhooks/tiktok", post(routes::webhooks::tiktok_webhook))
         .route("/img-proxy", get(routes::img_proxy))

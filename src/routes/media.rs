@@ -67,6 +67,14 @@ pub async fn creator_media(State(state): State<AppState>, user: AuthUser, Query(
     }
     // Authorize before accessing cache; never reuse another tenant/shop's token.
     let ctx = load_shop_ctx(&state, user.tenant_id, q.shop_id).await?;
+    // TikTok Shop and Accounts API issue different open IDs. Only match a handle supplied as such.
+    if let Some(handle) = name.strip_prefix('@') {
+        let photo: Option<String> = sqlx::query_scalar("SELECT profile->>'profile_image' FROM business_accounts a JOIN business_app b USING(app_id)
+            WHERE tenant_id=$1 AND lower(profile->>'username')=lower($2) AND refresh_until>now()
+            AND profile_at>now()-interval '4 hours' AND profile->>'profile_image' LIKE 'https://%' LIMIT 1")
+            .bind(user.tenant_id).bind(handle).fetch_optional(&state.pool).await?;
+        if let Some(url)=photo { return Ok(ok(json!({"status":"ready","image_url":url,"source":"authorized_profile"}))); }
+    }
     let key = format!("{}:{}:{}:{}", user.tenant_id, q.shop_id, open_id, name.to_lowercase());
     let cell = {
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
