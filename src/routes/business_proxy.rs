@@ -10,12 +10,13 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex},
     time::Instant,
 };
 
 #[derive(Clone, Default)]
-pub struct ClientCache(Arc<Mutex<Option<(String, Client)>>>);
+pub struct ClientCache(Arc<Mutex<VecDeque<(String, Client)>>>);
 
 async fn stored(s: &AppState) -> ApiResult<Option<String>> {
     Ok(
@@ -39,13 +40,14 @@ pub fn client_for(s: &AppState, encrypted: Option<&str>) -> ApiResult<Client> {
         .0
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((cached_key, client)) = cache.as_ref() {
-        if cached_key == key {
-            return Ok(client.clone());
-        }
+    if let Some((_, client)) = cache.iter().find(|(cached_key, _)| cached_key == key) {
+        return Ok(client.clone());
     }
     let client = http_client(Some(&decode(s, key)?))?;
-    *cache = Some((key.to_owned(), client.clone()));
+    if cache.len() >= 32 {
+        cache.pop_front();
+    }
+    cache.push_back((key.to_owned(), client.clone()));
     Ok(client)
 }
 
@@ -53,7 +55,7 @@ pub async fn active_client(s: &AppState) -> ApiResult<Client> {
     client_for(s, stored(s).await?.as_deref())
 }
 
-fn proxy_url(input: &str) -> ApiResult<Url> {
+pub(super) fn proxy_url(input: &str) -> ApiResult<Url> {
     let invalid =
         || ApiError::bad("请输入完整的 HTTP 或 HTTPS 代理地址，仅支持主机、端口和可选的认证信息");
     if input.len() > 2048

@@ -62,7 +62,7 @@ async fn main() -> anyhow::Result<()> {
     worker::spawn(state.clone());
 
     let api = Router::new()
-        .route("/business/app", put(routes::business::configure))
+        .route("/business/app", get(routes::business::list_apps).post(routes::business::create).put(routes::business::configure))
         .route("/business/proxy", get(routes::business_proxy::get).put(routes::business_proxy::save))
         .route("/business/proxy/test", post(routes::business_proxy::test))
         .route("/business/accounts", get(routes::business::accounts))
@@ -81,7 +81,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/tenant/me", get(routes::tenant_me))
         .route("/tenant/plugin-key/rotate", post(routes::rotate_plugin_key))
         .route("/platforms", get(routes::list_platforms).post(routes::create_platform))
-        .route("/platform-apps", get(routes::list_platform_apps).post(routes::create_platform_app))
+        .route("/platform-apps", get(routes::platform_apps::list).post(routes::platform_apps::create))
+        .route("/platform-apps/:id", put(routes::platform_apps::update))
         .route("/shops", get(routes::shops::list_shops))
         .route("/shops/tiktok/authorize-url", post(routes::shops::authorize_url))
         .route("/shops/tiktok/apps", get(routes::shops::list_authorize_apps))
@@ -207,25 +208,6 @@ async fn seed_platform_app(state: &AppState) {
         .await
         .unwrap_or(0);
     if count > 0 {
-        // The env is the source of truth for the app credentials: an early
-        // first boot may have seeded the row with an empty secret, so refresh
-        // the stored secret/service_id/redirect_url from env on every boot.
-        if !state.config.tiktok_app_secret.is_empty() {
-            let _ = sqlx::query(
-                "UPDATE platform_apps SET app_secret = $1, service_id = $2, redirect_url = $3
-                 WHERE app_key = $4",
-            )
-            .bind(&state.config.tiktok_app_secret)
-            .bind(&state.config.tiktok_service_id)
-            .bind(format!(
-                "{}/auth/tiktok/callback",
-                state.config.public_base_url
-            ))
-            .bind(&state.config.tiktok_app_key)
-            .execute(&state.pool)
-            .await;
-            tracing::info!("refreshed TikTok platform app credentials from env");
-        }
         return;
     }
     let platform_id: Option<uuid::Uuid> =

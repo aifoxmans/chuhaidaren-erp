@@ -30,7 +30,13 @@ export interface Platform {
   created_at: string;
 }
 
+export interface AppProxy {mode:'default'|'custom'|'direct'; endpoint?:string}
+export interface ShopRule {tenant_id:string; shop_id:string}
 export interface PlatformApp {
+  name:string;
+  allowed_tenants:string[];
+  allowed_shops:ShopRule[];
+  proxy:AppProxy;
   id: string;
   platform_id: string;
   region: string;
@@ -47,6 +53,7 @@ export interface AuthorizeApp {
   id: string;
   region: string;
   platform_code: string;
+  name: string;
 }
 
 export interface Shop {
@@ -371,6 +378,7 @@ export interface AdminTenant {
 }
 
 export interface AdminShop {
+  tenant_id: string;
   id: string;
   tenant_name: string;
   platform_code: string;
@@ -760,7 +768,7 @@ export const api = {
   platformApps: () => request<PlatformApp[]>('/api/platform-apps'),
 
   shops: () => request<Shop[]>('/api/shops'),
-  authorizeApps: () => request<AuthorizeApp[]>('/api/shops/tiktok/apps'),
+  authorizeApps: (kind = 'seller') => request<AuthorizeApp[]>('/api/shops/tiktok/apps?kind='+kind),
   tiktokAuthorizeUrl: (platformAppId: string) =>
     api.post<{ url: string }>('/api/shops/tiktok/authorize-url', {
       platform_app_id: platformAppId,

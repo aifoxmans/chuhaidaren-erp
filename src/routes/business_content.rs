@@ -73,7 +73,7 @@ pub async fn videos(
     }
     q.push(("fields", json!(fields).to_string()));
     Ok(ok(page_data(
-        call(&s, "business/video/list", Some(&a.token), &q, None).await?,
+        call(&a.client, "business/video/list", Some(&a.token), &q, None).await?,
     )))
 }
 
@@ -113,7 +113,14 @@ pub async fn insights(
         ),
         ("end_date", (today - chrono::Duration::days(1)).to_string()),
     ];
-    Ok(ok(call(&s, "business/get", Some(&a.token), &q, None).await?))
+    Ok(ok(call(
+        &a.client,
+        "business/get",
+        Some(&a.token),
+        &q,
+        None,
+    )
+    .await?))
 }
 pub async fn comments(
     State(s): State<AppState>,
@@ -133,7 +140,7 @@ pub async fn comments(
         "business/comment/list"
     };
     Ok(ok(page_data(
-        call(&s, path, Some(&a.token), &q, None).await?,
+        call(&a.client, path, Some(&a.token), &q, None).await?,
     )))
 }
 #[derive(Deserialize)]
@@ -182,11 +189,13 @@ pub async fn edit_comment(
         "delete" => "business/comment/delete",
         _ => return Err(ApiError::bad("无效的评论操作")),
     };
-    Ok(ok(call(&s, path, Some(&a.token), &[], Some(body)).await?))
+    Ok(ok(
+        call(&a.client, path, Some(&a.token), &[], Some(body)).await?
+    ))
 }
-async fn settings(s: &AppState, a: &Account) -> ApiResult<Value> {
+async fn settings(a: &Account) -> ApiResult<Value> {
     call(
-        s,
+        &a.client,
         "business/video/settings",
         Some(&a.token),
         &[("business_id", a.open.clone())],
@@ -197,7 +206,7 @@ async fn settings(s: &AppState, a: &Account) -> ApiResult<Value> {
 pub async fn privacy(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
     let a = account(&s, u.tenant_id, id).await?;
     a.check("video.publish")?;
-    Ok(ok(settings(&s, &a).await?))
+    Ok(ok(settings(&a).await?))
 }
 #[derive(Deserialize)]
 pub struct Publish {
@@ -301,7 +310,7 @@ pub async fn publish(
     let policy = if p.draft {
         Value::Null
     } else {
-        settings(&s, &a).await?
+        settings(&a).await?
     };
     let body = post_body(&a, &p, &policy)?;
     let inserted=sqlx::query("INSERT INTO business_posts(id,account_id,kind,caption,video_url,draft) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING")
@@ -322,7 +331,7 @@ pub async fn publish(
     } else {
         "business/photo/publish"
     };
-    let res = call(&s, path, Some(&a.token), &[], Some(body)).await;
+    let res = call(&a.client, path, Some(&a.token), &[], Some(body)).await;
     let share = res
         .as_ref()
         .ok()
@@ -364,7 +373,7 @@ async fn refresh_status(s: &AppState, tenant: Uuid, id: Uuid, post: Uuid) -> Api
     let share:String=sqlx::query_scalar("SELECT share_id FROM business_posts WHERE account_id=$1 AND id=$2 AND share_id IS NOT NULL").bind(id).bind(post)
         .fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("没有可查询的发布编号"))?;
     let data = call(
-        &s,
+        &a.client,
         "business/publish/status",
         Some(&a.token),
         &[("business_id", a.open), ("publish_id", share)],
@@ -384,7 +393,7 @@ pub async fn poll_pending(s: &AppState) -> ApiResult<()> {
     sqlx::query("UPDATE business_posts SET status='UNKNOWN' WHERE status='SUBMITTING' AND created_at<now()-interval '10 minutes'").execute(&s.pool).await?;
     let due:Vec<(Uuid,Uuid,Uuid)>=sqlx::query_as("WITH due AS (
         SELECT p.id,a.tenant_id FROM business_posts p JOIN business_accounts a ON a.id=p.account_id JOIN business_app b USING(app_id)
-        WHERE a.refresh_until>now() AND p.share_id IS NOT NULL AND p.status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX')
+        WHERE b.enabled AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) AND a.refresh_until>now() AND p.share_id IS NOT NULL AND p.status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX')
         AND p.created_at>now()-interval '7 days' AND p.next_status_at<=now() ORDER BY p.next_status_at LIMIT 8 FOR UPDATE OF p SKIP LOCKED)
         UPDATE business_posts p SET next_status_at=now()+interval '3 minutes' FROM due WHERE p.id=due.id RETURNING due.tenant_id,p.account_id,p.id")
         .fetch_all(&s.pool).await?;
@@ -408,6 +417,7 @@ mod tests {
     #[test]
     fn public_video_requires_public_visibility_and_respects_comments() {
         let a = Account {
+            client: reqwest::Client::new(),
             open: "one".into(),
             token: String::new(),
             scopes: vec![],

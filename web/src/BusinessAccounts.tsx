@@ -1,17 +1,18 @@
 import { useEffect, useState } from 'react';
-import { getStoredUser, imgSrc, request } from './api';
+import { imgSrc, request } from './api';
 import { ErrorBox, SafeImg } from './components';
 import './business.css';
-import { BusinessProxySettings } from './BusinessProxySettings';
+
 
 export interface BusinessAccount {
   id: string;
   ready: boolean;
+  app_id?:string;
   scopes: string[];
   profile_at: string | null;
   profile: { username?: string; display_name?: string; profile_image?: string; bio_description?: string; followers_count?: number; videos_count?: number; total_likes?: number };
 }
-export interface Registry {configured: boolean; accounts: BusinessAccount[]}
+export interface Registry {configured: boolean; accounts: BusinessAccount[]; apps?:{app_id:string;name:string}[]}
 export const accountPath = (id: string) => '/api/business/accounts/' + encodeURIComponent(id);
 export const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请重试';
 export const post = <T,>(path: string, value?: unknown) => request<T>(path, {method:'POST', body:value === undefined ? undefined : JSON.stringify(value)});
@@ -56,15 +57,19 @@ export function BusinessAccounts() {
   const reason=callback.get('reason') || '';
   const providerCode=callback.get('provider_code');
   useEffect(()=>{if(result)window.history.replaceState(null,'',location.pathname+'#accounts');},[result]);
-  async function action(id?: string) {
+  const [choice, setChoice]=useState('');
+  const apps=data?.apps || [];
+  const selected=apps.find(a=>a.app_id===choice)?.app_id || apps[0]?.app_id || '';
+  async function action(id?: string, appId=selected) {
     setBusy(id || 'authorize'); setFailure('');
     try {
       if (id) { await post(accountPath(id)+'/profile'); setRev(v=>v+1); }
-      else {const {url}=await post<{url:string}>('/api/business/authorize'); location.assign(url);}
+      else {const {url}=await post<{url:string}>('/api/business/authorize'+(appId?'?app_id='+encodeURIComponent(appId):'')); location.assign(url);}
     } catch(e) {setFailure(message(e));} finally {setBusy('');}
   }
   return <section className="card biz-panel">
     <header className="biz-heading"><div><h3>TikTok 账号授权</h3><p>连接账号持有人，管理自然流量作品、评论与发布。</p></div>
+      {apps.length>1 && <label>授权应用 <select className="input" value={selected} onChange={e=>setChoice(e.target.value)}>{apps.map(app=><option key={app.app_id} value={app.app_id}>{app.name} · {app.app_id}</option>)}</select></label>}
       <button className="btn teal" disabled={!data?.configured || !!busy} onClick={()=>void action()}>连接 TikTok 账号</button></header>
     {result==='authorized' && <div className="alert success" role="status">TikTok 账号已授权。</div>}
     {result==='failed' && <ErrorBox message={(Object.prototype.hasOwnProperty.call(callbackErrors,reason) ? callbackErrors[reason] : '授权未完成。请检查下方账号列表，或联系平台管理员。')+
@@ -79,7 +84,7 @@ export function BusinessAccounts() {
         <div className="biz-scopes">{groups.filter(([,scope])=>a.scopes.includes(scope)).map(([label])=><span key={label}>{label}</span>)}</div>
         <details><summary>查看已授予权限</summary><small>{a.scopes.join(' · ')}</small></details>
       </div>
-      <div className="biz-inline"><button className="btn small" disabled={!!busy} onClick={()=>void action(a.ready?a.id:undefined)}>{a.ready?'刷新资料':'重新授权'}</button>
+      <div className="biz-inline"><button className="btn small" disabled={!!busy || (!a.ready && !!a.app_id && !apps.some(app=>app.app_id===a.app_id))} onClick={()=>void action(a.ready?a.id:undefined,a.app_id)}>{a.ready?'刷新资料':'重新授权'}</button>
       {a.ready && <button className="btn small" disabled={!!busy} onClick={async()=>{
         if(!confirm('断开 '+accountName(a)+' 与当前租户的连接？ERP 将清除本地令牌并保留发布记录。'))return;
         setBusy(a.id);setFailure('');
@@ -87,24 +92,4 @@ export function BusinessAccounts() {
       }}>断开连接</button>}</div>
     </article>)}
   </section>;
-}
-
-export function BusinessConfig() {
-  const [secret,setSecret] = useState(''),[app,setApp] = useState(''),[url,setUrl] = useState('');
-  const [busy,setBusy]=useState(false),[failure,setFailure]=useState(''),[saved,setSaved]=useState(false);
-  const reg=useRemote<Registry>('/api/business/accounts',Number(saved));
-  if (!getStoredUser()?.is_platform_admin) return null;
-  return <section className="card biz-panel"><h3>TikTok Business 开发者应用</h3>
-    <p className="muted">{reg.data?.configured?'账号持有人授权已配置':'配置后，各租户可分别连接自己的 TikTok 账号。'}</p>
-    <details><summary>配置应用</summary><form className="biz-form" onSubmit={async e=>{
-      e.preventDefault();setBusy(true);setFailure('');setSaved(false);
-      try{await request('/api/business/app',{method:'PUT',body:JSON.stringify({app_id:app,secret,authorize_url:url})});setSecret('');setUrl('');setApp('');setSaved(true);}
-      catch(err){setFailure(message(err));}finally{setBusy(false);}
-    }}>
-      <label>应用 ID<input className="input" value={app} onChange={e=>setApp(e.target.value)} required/></label>
-      <label>应用密钥<input className="input" type="password" autoComplete="new-password" value={secret} onChange={e=>setSecret(e.target.value)} required/></label>
-      <label>账号持有人授权网址<input className="input" type="url" value={url} onChange={e=>setUrl(e.target.value)} required/></label>
-      <button className="btn teal" disabled={busy}>保存配置</button></form></details>
-    <ErrorBox message={failure || reg.error || ''}/>{saved && <p role="status">应用配置已保存。</p>}
-    <BusinessProxySettings/></section>;
 }

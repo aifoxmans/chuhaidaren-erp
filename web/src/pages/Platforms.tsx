@@ -1,23 +1,18 @@
-import { BusinessConfig } from '../BusinessAccounts';
+import { PlatformAppManager } from '../PlatformAppManager';
 import { useEffect, useState } from 'react';
-import { api, formatTime } from '../api';
-import type { Platform, PlatformApp } from '../api';
+import { api, formatTime, getStoredUser } from '../api';
+import type { Platform } from '../api';
 import { ErrorBox, Loading, StatusBadge } from '../components';
 
 export default function Platforms() {
   const [platforms, setPlatforms] = useState<Platform[]>([]);
-  const [apps, setApps] = useState<PlatformApp[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const platformName = (id: string) =>
-    platforms.find((p) => p.id === id)?.name ?? id;
-
   useEffect(() => {
+    if (!getStoredUser()?.is_platform_admin) return;
     (async () => {
       try {
-        const [p, a] = await Promise.all([api.platforms(), api.platformApps()]);
-        setPlatforms(p);
-        setApps(a);
+        setPlatforms(await api.platforms());
       } catch (err) {
         setError(err instanceof Error ? err.message : '加载失败');
       } finally {
@@ -26,6 +21,7 @@ export default function Platforms() {
     })();
   }, []);
 
+  if (!getStoredUser()?.is_platform_admin) return <ErrorBox message="仅平台管理员可管理应用"/>;
   if (loading) return <Loading />;
 
   return (
@@ -33,7 +29,7 @@ export default function Platforms() {
       <h1 className="page-title">平台管理</h1>
       <p className="page-desc">当前已接入平台与平台应用（应用密钥不在页面展示）。</p>
       <ErrorBox message={error} />
-      <BusinessConfig/>
+      <PlatformAppManager platforms={platforms}/>
       <div className="card">
         <h3>平台列表</h3>
         {platforms.length === 0 ? (
@@ -57,41 +53,6 @@ export default function Platforms() {
                     <StatusBadge status={p.enabled ? 'enabled' : 'disabled'} />
                   </td>
                   <td>{formatTime(p.created_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-      <div className="card">
-        <h3>平台应用</h3>
-        {apps.length === 0 ? (
-          <div className="empty">暂无平台应用，请联系平台管理员配置</div>
-        ) : (
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>平台</th>
-                <th>区域</th>
-                <th>App Key</th>
-                <th>Service ID</th>
-                <th>API 地址</th>
-                <th>授权回调</th>
-                <th>状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              {apps.map((a) => (
-                <tr key={a.id}>
-                  <td>{platformName(a.platform_id)}</td>
-                  <td>{a.region}</td>
-                  <td className="mono">{a.app_key}</td>
-                  <td className="mono">{a.service_id}</td>
-                  <td className="mono">{a.api_base_url}</td>
-                  <td className="mono">{a.redirect_url}</td>
-                  <td>
-                    <StatusBadge status={a.status} />
-                  </td>
                 </tr>
               ))}
             </tbody>

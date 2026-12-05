@@ -976,7 +976,7 @@ pub async fn publish_product(
         .flatten();
     let app_id = app_id.ok_or_else(|| ApiError::bad("shop has no platform app"))?;
     let app = crate::routes::shops::load_app(&state, app_id).await?;
-    let (access_token, cipher) = crate::routes::shops::shop_token(&state, shop_id).await?;
+    let (access_token, cipher) = crate::routes::shops::shop_token(&state, shop_id, app_id).await?;
     let log = tiktok::ApiLogCtx {
         pool: state.pool.clone(),
         tenant_id: Some(user.tenant_id),
@@ -1352,7 +1352,7 @@ pub async fn refresh_order_recipient(
         .await?;
     let app_id = app_row.and_then(|r| r.0).ok_or_else(|| ApiError::bad("shop has no platform app"))?;
     let app = super::shops::load_app(&state, app_id).await?;
-    let (token, cipher) = super::shops::shop_token(&state, shop_id).await?;
+    let (token, cipher) = super::shops::shop_token(&state, shop_id, app_id).await?;
     let log = tiktok::ApiLogCtx {
         pool: state.pool.clone(),
         tenant_id: Some(user.tenant_id),

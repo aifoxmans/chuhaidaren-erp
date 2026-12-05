@@ -108,7 +108,7 @@ export default function Shops() {
             {apps.length === 0 && <option value="">暂无可用平台应用</option>}
             {apps.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.region} · {a.platform_code}
+                {a.name || a.platform_code} · {a.region}
               </option>
             ))}
           </select>

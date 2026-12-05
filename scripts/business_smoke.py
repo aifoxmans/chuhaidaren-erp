@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
@@ -14,6 +15,8 @@ def run(first, other, request, sql):
         return
     scope = 'user.info.basic,user.info.username,user.info.stats,user.insights,video.list,video.insights,comment.list,comment.list.manage,video.publish,video.upload'
     calls = []
+    proxied = []
+    local_proxy = {'mode':'custom','url':'http://127.0.0.1:18129'}
     callback = 'https://erp.kuaxixing.com/auth/tiktok-business/callback/'
     authorize = 'https://www.tiktok.com/v2/auth/authorize?' + urlencode(dict(client_key='public', response_type='code', scope=scope, redirect_uri=callback))
 
@@ -27,6 +30,20 @@ def run(first, other, request, sql):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length']))) if self.command == 'POST' else {}
             params = parse_qs(url.query)
             calls.append(name)
+            if url.scheme:
+                assert url.hostname=='127.0.0.1' and url.port==18129
+                proxied.append(name)
+            if url.path in ('/api/v2/token/get','/authorization/202309/shops'):
+                if url.path.endswith('token/get'):
+                    assert params['app_secret']==['ci-shop-secret']
+                    data=dict(access_token='allowed-shop-token',refresh_token='fixture-refresh',
+                              access_token_expire_in=int(time.time())+86400,refresh_token_expire_in=int(time.time())+172800)
+                else:
+                    data={'shops':[{'id':'allow','name':'Allowed','cipher':'test-a'},{'id':'deny','name':'Excluded','cipher':'test-b'}]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'code':0,'data':data}).encode())
+                return
             if self.command == 'GET' and name == 'tt_user/oauth2/token':
                 assert not self.headers.get('Access-Token')
                 self.send_response(405)
@@ -101,7 +118,53 @@ def run(first, other, request, sql):
         assert request(path,'PUT',{'mode':'default'},admin)[1]['data']['mode'] == 'default'
         assert request('/api/business/app','PUT',app,token)[0] == 403
         subprocess.run(['target/debug/chuhaidaren-erp','--seed-business-app'],input=json.dumps(app),text=True,check=True)
-        assert request('/api/business/accounts',token=token)[1]['data'] == {'configured':True,'accounts':[]}
+        tenant, other_tenant = first['tenant']['id'], other['tenant']['id']
+        registry=request('/api/business/accounts',token=token)[1]['data']
+        assert registry['configured'] and registry['accounts']==[] and registry['apps'][0]['app_id']=='12345'
+        second_app={**app,'app_id':'54321','name':'Restricted','allowed_tenants':[other_tenant]}
+        assert request('/api/business/app','POST',second_app,admin)[0]==200
+        assert request('/api/business/app','POST',second_app,admin)[0]==400
+        assert request('/api/business/app','GET',token=token)[0]==403
+        assert len(request('/api/business/accounts',token=second)[1]['data']['apps'])==2
+        assert request('/api/business/authorize?app_id=54321','POST',token=token)[0]==403
+        assert request('/api/business/authorize','POST',token=second)[0]==400
+        assert request('/api/business/authorize?app_id=54321','POST',token=second)[0]==200
+        assert request('/api/business/app','PUT',{**second_app,'enabled':False,'secret':''},admin)[0]==200
+        assert request('/api/business/authorize?app_id=54321','POST',token=second)[0]==403
+        shop_config=dict(platform_code='tiktok_shop',name='Private shop',region='US',app_key='ci-shop',app_secret='ci-shop-secret',
+            service_id='123',api_base_url='https://open-api.tiktokglobalshop.com',auth_base_url='https://auth.tiktok-shops.com',
+            redirect_url='https://erp.kuaxixing.com/auth/tiktok/callback',allowed_shops=[{'tenant_id':tenant,'shop_id':'allow'}])
+        assert request('/api/platform-apps','POST',shop_config,token)[0]==403
+        status, created=request('/api/platform-apps','POST',shop_config,admin)
+        assert status==200,created
+        shop_app=created['data']['id']
+        assert request('/api/platform-apps/'+shop_app,'PUT',{**shop_config,'app_secret':'','proxy':local_proxy},admin)[0]==200
+        assert 'ci-shop-secret' not in str(request('/api/platform-apps',token=admin)[1])
+        def options(t,kind='seller'):
+            return [a['id'] for a in request('/api/shops/tiktok/apps?kind='+kind,token=t)[1]['data']]
+        assert shop_app in options(token) and shop_app not in options(second) and shop_app not in options(token,'creator')
+        pick={'platform_app_id':shop_app}
+        assert request('/api/shops/tiktok/authorize-url','POST',pick,second)[0]==403
+        assert request('/api/creators/tiktok/authorize-url','POST',pick,token)[0]==403
+        # Use the local provider to return both an allowed and an unrelated shop in one grant.
+        sql(f"UPDATE platform_apps SET api_base_url='http://127.0.0.1:18129',auth_base_url='http://127.0.0.1:18129' WHERE id='{shop_app}'")
+        seller_url=request('/api/shops/tiktok/authorize-url','POST',pick,token)[1]['data']['url']
+        seller_state=parse_qs(urlsplit(seller_url).query)['state'][0]
+        seller=http.client.HTTPConnection('127.0.0.1',8080,timeout=7)
+        def seller_callback():
+            seller.request('GET','/auth/tiktok/callback?'+urlencode({'state':seller_state,'code':'fixture-seller-code'}))
+            response=seller.getresponse()
+            response.read()
+            return response.getheader('Location')
+        assert seller_callback()=='/shops?authorized=1'
+        assert 'api/v2/token/get' in proxied and 'authorization/202309/shops' in proxied
+        assert seller_callback()=='/shops?authorized=0'
+        seller.close()
+        assert sql(f"SELECT shop_id_external FROM shops WHERE platform_app_id='{shop_app}'")=='allow'
+        assert sql(f"SELECT count(*) FROM eligible_app_shops WHERE platform_app_id='{shop_app}'")=='1'
+        assert request('/api/platform-apps/'+shop_app,'PUT',{**shop_config,'app_secret':'','allowed_shops':[],'allowed_tenants':[other_tenant]},admin)[0]==200
+        assert shop_app not in options(token) and shop_app in options(second)
+        assert sql(f"SELECT count(*) FROM eligible_app_shops WHERE platform_app_id='{shop_app}'")=='0'
         browser = http.client.HTTPConnection('127.0.0.1',8080,timeout=7)
         def start_flow():
             browser.request('POST','/api/business/authorize',headers={'Authorization':'Bearer '+token})
@@ -115,6 +178,11 @@ def run(first, other, request, sql):
             response=browser.getresponse()
             response.read()
             return parse_qs(urlsplit(response.getheader('Location')).query)
+        state,cookie=start_flow()
+        restricted={**app,'secret':'','allowed_tenants':[other_tenant],'proxy':local_proxy}
+        assert request('/api/business/app','PUT',restricted,admin)[0]==200
+        assert visit(state,cookie)['reason']==['app_config']
+        assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant]},admin)[0]==200
         state,cookie=start_flow()
         second_state,second_cookie=start_flow()
         assert cookie.split('=')[0]!=second_cookie.split('=')[0]
@@ -146,7 +214,14 @@ def run(first, other, request, sql):
         sql(f"UPDATE business_accounts SET expires_at=now() WHERE id='{id}'")
         assert request(base+'/videos',token=token)[1]['data']['cursor']=='9007199254740997'
         assert calls.count('tt_user/oauth2/refresh_token')==1
+        assert {'tt_user/oauth2/token','tt_user/oauth2/refresh_token','business/video/list'}<=set(proxied)
+        assert request('/api/business/app','PUT',restricted,admin)[0]==200
+        assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
+        assert request(base+'/videos',token=token)[0]==404
+        assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant],'proxy':{'mode':'direct'}},admin)[0]==200
+        used=len(proxied)
         assert request(base+'/insights?days=7',token=token)[1]['data']['metrics'][0]['video_views']==12
+        assert len(proxied)==used
         assert request(base+'/comments?video_id=987',token=token)[1]['data']['comments'][0]['comment_id']=='321'
         assert request(base+'/comments?video_id=987&comment_id=321',token=token)[0]==200
         for action in ('create','reply','like','unlike','hide','unhide','delete'):

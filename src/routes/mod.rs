@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod business;
 pub mod business_proxy;
+pub mod platform_apps;
 pub mod business_content;
 pub mod menu;
 pub mod media;
@@ -175,58 +176,6 @@ pub async fn create_platform(State(state): State<AppState>, user: AuthUser, Json
         .await
         .map_err(|_| ApiError::bad("platform code already exists"))?;
     Ok(ok(json!({"id": id, "code": req.code, "name": req.name, "enabled": true})))
-}
-
-pub async fn list_platform_apps(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    user.require_platform_admin()?;
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT id, platform_id, region, app_key, service_id, api_base_url, auth_base_url, redirect_url, status FROM platform_apps ORDER BY created_at",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(ok(rows
-        .iter()
-        .map(|r| json!({
-            "id": r.0, "platform_id": r.1, "region": r.2, "app_key": r.3, "service_id": r.4,
-            "api_base_url": r.5, "auth_base_url": r.6, "redirect_url": r.7, "status": r.8
-        }))
-        .collect::<Vec<_>>()))
-}
-
-#[derive(Deserialize)]
-pub struct PlatformAppReq {
-    pub platform_code: String,
-    pub region: String,
-    pub app_key: String,
-    pub app_secret: String,
-    pub service_id: String,
-    pub api_base_url: String,
-    pub auth_base_url: String,
-    pub redirect_url: String,
-}
-
-pub async fn create_platform_app(State(state): State<AppState>, user: AuthUser, Json(req): Json<PlatformAppReq>) -> ApiResult<Json<Value>> {
-    user.require_platform_admin()?;
-    let platform_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM platforms WHERE code = $1")
-        .bind(&req.platform_code)
-        .fetch_optional(&state.pool)
-        .await?;
-    let platform_id = platform_id.ok_or_else(|| ApiError::bad("unknown platform_code"))?;
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO platform_apps (platform_id, region, app_key, app_secret, service_id, api_base_url, auth_base_url, redirect_url)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
-    )
-    .bind(platform_id)
-    .bind(&req.region)
-    .bind(&req.app_key)
-    .bind(&req.app_secret)
-    .bind(&req.service_id)
-    .bind(&req.api_base_url)
-    .bind(&req.auth_base_url)
-    .bind(&req.redirect_url)
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(ok(json!({"id": id})))
 }
 
 // ---------- sync jobs ----------

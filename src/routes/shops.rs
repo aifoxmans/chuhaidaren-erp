@@ -14,35 +14,38 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub async fn load_app(state: &AppState, app_id: Uuid) -> ApiResult<TikTokApp> {
-    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT app_key, app_secret, service_id, api_base_url, auth_base_url FROM platform_apps WHERE id = $1 AND status = 'active'",
+    let row: Option<(String, String, String, String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT app_key, app_secret, service_id, api_base_url, auth_base_url, secret_enc, proxy_enc FROM platform_apps WHERE id = $1 AND status = 'active'",
     )
     .bind(app_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (app_key, app_secret, service_id, api_base_url, auth_base_url) =
+    let (app_key, legacy, service_id, api_base_url, auth_base_url, secret_enc, proxy_enc) =
         row.ok_or_else(|| ApiError::not_found("platform app not found"))?;
+    let app_secret = super::platform_apps::secret(state, &secret_enc, legacy)?;
+    let http_override = proxy_enc.as_deref().map(|key| super::business_proxy::client_for(state, Some(key))).transpose()?;
     if app_secret.is_empty() {
         return Err(ApiError::bad("platform app secret is not configured"));
     }
-    Ok(TikTokApp { app_key, app_secret, service_id, api_base_url, auth_base_url })
+    Ok(TikTokApp { http_override, app_key, app_secret, service_id, api_base_url, auth_base_url })
 }
 
 async fn read_shop_token(
     state: &AppState,
     shop_id: Uuid,
+    app_id: Uuid,
 ) -> ApiResult<Option<(String, String, chrono::DateTime<chrono::Utc>, Uuid)>> {
     Ok(sqlx::query_as(
         "SELECT t.access_token, s.shop_cipher, t.access_token_expires_at, s.tenant_id \
-         FROM shop_tokens t JOIN shops s ON s.id = t.shop_id WHERE t.shop_id = $1",
+         FROM shop_tokens t JOIN eligible_app_shops s ON s.id = t.shop_id WHERE t.shop_id = $1 AND s.platform_app_id=$2",
     )
-    .bind(shop_id)
+    .bind(shop_id).bind(app_id)
     .fetch_optional(&state.pool)
     .await?)
 }
 
-pub async fn shop_token(state: &AppState, shop_id: Uuid) -> ApiResult<(String, String)> {
-    let row = read_shop_token(state, shop_id).await?;
+pub async fn shop_token(state: &AppState, shop_id: Uuid, app_id: Uuid) -> ApiResult<(String, String)> {
+    let row = read_shop_token(state, shop_id, app_id).await?;
     let (access_token, cipher, expires_at, tenant_id) =
         row.ok_or_else(|| ApiError::bad("shop has no token; authorize it first"))?;
     // Self-heal: if the stored access token is expired (or about to expire),
@@ -54,7 +57,7 @@ pub async fn shop_token(state: &AppState, shop_id: Uuid) -> ApiResult<(String, S
         match crate::worker::refresh_shop(state, tenant_id, shop_id).await {
             Ok(()) => {
                 if let Some((fresh_token, fresh_cipher, _, _)) =
-                    read_shop_token(state, shop_id).await?
+                    read_shop_token(state, shop_id, app_id).await?
                 {
                     return Ok((fresh_token, fresh_cipher));
                 }
@@ -68,7 +71,7 @@ pub async fn shop_token(state: &AppState, shop_id: Uuid) -> ApiResult<(String, S
 }
 
 pub async fn save_tokens(
-    state: &AppState,
+    tx: &mut sqlx::Transaction<'_,sqlx::Postgres>,
     shop_id: Uuid,
     tokens: &tiktok::TokenSet,
 ) -> Result<(), sqlx::Error> {
@@ -87,7 +90,7 @@ pub async fn save_tokens(
     .bind(&tokens.refresh_token)
     .bind(tokens.refresh_token_expires_at)
     .bind(&tokens.granted_scopes)
-    .execute(&state.pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -104,15 +107,12 @@ pub async fn authorize_url(
     user: AuthUser,
     Json(req): Json<AuthorizeUrlReq>,
 ) -> ApiResult<Json<Value>> {
+    super::platform_apps::authorize(&state, req.platform_app_id, user.tenant_id, false).await?;
     let app = load_app(&state, req.platform_app_id).await?;
-    // TikTok's authorize page only takes service_id; tenant/app context travels in `state`
-    // which TikTok echoes back to the redirect URL.
-    let url = format!(
-        "{}&state={}:{}",
-        tiktok::authorize_url(&app),
-        user.tenant_id,
-        req.platform_app_id
-    );
+    let nonce = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO oauth_states(state,tenant_id,platform_app_id,kind) VALUES ($1,$2,$3,'seller')")
+        .bind(&nonce).bind(user.tenant_id).bind(req.platform_app_id).execute(&state.pool).await?;
+    let url = format!("{}&state={}",tiktok::authorize_url(&app),nonce);
     Ok(ok(json!({"url": url})))
 }
 
@@ -141,69 +141,14 @@ pub async fn tiktok_callback(
     let Some(raw_state) = q.state else {
         return Redirect::to("/shops?authorized=0");
     };
-    // Creator flow: the state is a server-issued, single-use token stored in
-    // oauth_states (TikTok's creator auth endpoint requires such a state and
-    // uses a different link format from the seller flow). A match here means
-    // this callback is a creator authorization, regardless of its shape.
-    let creator_state: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT tenant_id, platform_app_id FROM oauth_states WHERE state = $1 AND kind = 'creator' AND used_at IS NULL",
-    )
-    .bind(&raw_state)
-    .fetch_optional(&state.pool)
-    .await
-    .ok()
-    .flatten();
-    if let Some((tenant_id, app_id)) = creator_state {
-        let _ = sqlx::query("UPDATE oauth_states SET used_at = now() WHERE state = $1")
-            .bind(&raw_state)
-            .execute(&state.pool)
-            .await;
-        let cb_id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO oauth_callbacks (tenant_id, platform_app_id, auth_code, kind) VALUES ($1,$2,$3,'creator') RETURNING id",
-        )
-        .bind(tenant_id)
-        .bind(app_id)
-        .bind(&code)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten();
-        let Some(cb_id) = cb_id else {
-            return Redirect::to("/creators?authorized=0");
-        };
-        let _ = crate::routes::creators::process_creator_callback(&state, cb_id).await;
-        let status: Option<String> = sqlx::query_scalar("SELECT status FROM oauth_callbacks WHERE id = $1")
-            .bind(cb_id)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-        return if status.as_deref() == Some("succeeded") {
-            Redirect::to("/creators?authorized=1")
-        } else {
-            Redirect::to("/creators?authorized=0")
-        };
-    }
-    let mut it = raw_state.splitn(2, ':');
-    let (Some(tenant_id), Some(app_id)) = (
-        it.next().and_then(|x| x.parse::<Uuid>().ok()),
-        it.next().and_then(|x| x.parse::<Uuid>().ok()),
-    ) else {
-        return Redirect::to("/shops?authorized=0");
-    };
-    let cb_id: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO oauth_callbacks (tenant_id, platform_app_id, auth_code) VALUES ($1,$2,$3) RETURNING id",
-    )
-    .bind(tenant_id)
-    .bind(app_id)
-    .bind(&code)
-    .fetch_optional(&state.pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(cb_id) = cb_id else {
-        return Redirect::to("/shops?authorized=0");
-    };
+    // Consume the server-issued state and record its callback in a single statement.
+    let callback: Option<(Uuid,String)> = sqlx::query_as(
+        "WITH issued AS (UPDATE oauth_states SET used_at=now() WHERE state=$1 AND used_at IS NULL
+         AND created_at>now()-interval '30 minutes' RETURNING tenant_id,platform_app_id,kind)
+         INSERT INTO oauth_callbacks (tenant_id,platform_app_id,kind,auth_code)
+         SELECT tenant_id,platform_app_id,kind,$2 FROM issued RETURNING id,kind")
+        .bind(raw_state).bind(code).fetch_optional(&state.pool).await.ok().flatten();
+    let Some((cb_id,kind))=callback else { return Redirect::to("/shops?authorized=0"); };
     // Inline attempt; failures stay recorded and the worker keeps retrying.
     let _ = process_oauth_callback(&state, cb_id).await;
     let status: Option<String> = sqlx::query_scalar("SELECT status FROM oauth_callbacks WHERE id = $1")
@@ -212,11 +157,8 @@ pub async fn tiktok_callback(
         .await
         .ok()
         .flatten();
-    if status.as_deref() == Some("succeeded") {
-        Redirect::to("/shops?authorized=1")
-    } else {
-        Redirect::to("/shops?authorized=0")
-    }
+    let page=if kind=="creator" {"creators"} else {"shops"};
+    Redirect::to(&format!("/{page}?authorized={}",u8::from(status.as_deref()==Some("succeeded"))))
 }
 
 /// Drive one persisted callback to completion. Resumes from stored tokens
@@ -258,6 +200,7 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
     .await;
 
     let outcome: Result<(), String> = async {
+        super::platform_apps::authorize(state,app_id,tenant_id,false).await.map_err(|e|e.msg)?;
         let app = load_app(state, app_id).await.map_err(|e| e.msg.clone())?;
         let log = tiktok::ApiLogCtx {
             pool: state.pool.clone(),
@@ -306,6 +249,7 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
             .fetch_one(&state.pool)
             .await
             .map_err(|e| e.to_string())?;
+        let mut linked = 0;
         for s in &shops {
             let ext_id = s.get("id").and_then(|v| v.as_i64()).map(|i| i.to_string())
                 .or_else(|| s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
@@ -313,11 +257,12 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
             if ext_id.is_empty() {
                 continue;
             }
-            let shop_id: Uuid = sqlx::query_scalar(
+            let mut tx=state.pool.begin().await.map_err(|e|e.to_string())?;
+            let shop_id: Option<Uuid> = sqlx::query_scalar(
                 "INSERT INTO shops (tenant_id, platform_id, platform_app_id, shop_id_external, shop_cipher, shop_name, shop_code, region, seller_type, status, authorized_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'authorized', now())
+                 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'authorized',now() FROM platform_apps a WHERE a.id=$3 AND a.status='active' AND app_allows(a.allowed_tenants,a.allowed_shops,$1,$4)
                  ON CONFLICT (tenant_id, platform_id, shop_id_external) DO UPDATE SET
-                   shop_cipher = EXCLUDED.shop_cipher, shop_name = EXCLUDED.shop_name,
+                   platform_app_id = EXCLUDED.platform_app_id, shop_cipher = EXCLUDED.shop_cipher, shop_name = EXCLUDED.shop_name,
                    shop_code = EXCLUDED.shop_code, region = EXCLUDED.region,
                    seller_type = EXCLUDED.seller_type, status = 'authorized',
                    authorized_at = now(), updated_at = now()
@@ -332,10 +277,17 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
             .bind(s.get("code").and_then(|v| v.as_str()).unwrap_or_default())
             .bind(s.get("region").and_then(|v| v.as_str()).unwrap_or_default())
             .bind(s.get("seller_type").and_then(|v| v.as_str()).unwrap_or_default())
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            save_tokens(state, shop_id, &tokens).await.map_err(|e| e.to_string())?;
+            .fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+            if let Some(shop_id)=shop_id {
+                save_tokens(&mut tx, shop_id, &tokens).await.map_err(|e|e.to_string())?;
+                tx.commit().await.map_err(|e|e.to_string())?;
+                linked+=1;
+            }
+        }
+        if linked==0 {
+            sqlx::query("UPDATE oauth_callbacks SET status='denied',auth_code='',access_token=NULL,refresh_token=NULL,error='授权结果没有符合应用白名单的店铺',updated_at=now() WHERE id=$1")
+                .bind(cb_id).execute(&state.pool).await.map_err(|e|e.to_string())?;
+            return Err("授权结果没有符合应用白名单的店铺".into());
         }
         Ok(())
     }
@@ -353,7 +305,7 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
         }
         Err(e) => {
             let _ = sqlx::query(
-                "UPDATE oauth_callbacks SET status = 'failed', error = $1, updated_at = now() WHERE id = $2",
+                "UPDATE oauth_callbacks SET status = 'failed', error = $1, updated_at = now() WHERE id = $2 AND status <> 'denied'",
             )
             .bind(&e)
             .bind(cb_id)
@@ -441,17 +393,19 @@ pub async fn sync_orders(
 
 /// Tenant-safe app picker for the authorize button: ids and regions only,
 /// no credentials or config (the full platform-app list is admin-only).
+#[derive(Deserialize)]
+pub struct AppList {kind:Option<String>}
 pub async fn list_authorize_apps(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser, Query(q): Query<AppList>,
 ) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT pa.id, pa.region, p.code FROM platform_apps pa JOIN platforms p ON p.id = pa.platform_id WHERE pa.status = 'active' ORDER BY pa.created_at",
+    let rows: Vec<(Uuid, String, String,String)> = sqlx::query_as(
+        "SELECT pa.id, pa.region, p.code, COALESCE(NULLIF(pa.name,''),pa.app_key) FROM platform_apps pa JOIN platforms p ON p.id = pa.platform_id WHERE pa.status='active' AND p.enabled AND p.code='tiktok_shop' AND app_allows(pa.allowed_tenants,pa.allowed_shops,$1,$2) ORDER BY pa.created_at",
     )
-    .fetch_all(&state.pool)
+    .bind(user.tenant_id).bind(if q.kind.as_deref()==Some("creator"){Some("")}else{None}).fetch_all(&state.pool)
     .await?;
     Ok(ok(rows
         .iter()
-        .map(|r| json!({"id": r.0, "region": r.1, "platform_code": r.2}))
+        .map(|r| json!({"id": r.0, "region": r.1, "platform_code": r.2, "name":r.3}))
         .collect::<Vec<_>>()))
 }

@@ -65,10 +65,10 @@ pub async fn shops(State(state): State<AppState>, user: AuthUser) -> ApiResult<J
     user.require_platform_admin()?;
     let rows: Vec<(
         Uuid, String, String, String, String, String, String,
-        Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, Uuid,
     )> = sqlx::query_as(
         "SELECT s.id, t.name, p.code, s.shop_id_external, s.shop_name, s.region, s.status,
-                s.last_product_sync_at, s.last_order_sync_at, tk.access_token_expires_at
+                s.last_product_sync_at, s.last_order_sync_at, tk.access_token_expires_at,s.tenant_id
          FROM shops s
          JOIN tenants t ON t.id = s.tenant_id
          JOIN platforms p ON p.id = s.platform_id
@@ -82,7 +82,7 @@ pub async fn shops(State(state): State<AppState>, user: AuthUser) -> ApiResult<J
         .map(|r| json!({
             "id": r.0, "tenant_name": r.1, "platform_code": r.2, "shop_id_external": r.3,
             "shop_name": r.4, "region": r.5, "status": r.6,
-            "last_product_sync_at": r.7, "last_order_sync_at": r.8, "token_expires_at": r.9
+            "tenant_id":r.10,"last_product_sync_at": r.7, "last_order_sync_at": r.8, "token_expires_at": r.9
         }))
         .collect::<Vec<_>>()))
 }
