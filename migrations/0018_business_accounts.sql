@@ -37,8 +37,10 @@ CREATE TABLE business_posts (
     draft boolean NOT NULL,
     status text NOT NULL DEFAULT 'SUBMITTING',
     share_id text,
+    next_status_at timestamptz NOT NULL DEFAULT now() + interval '1 minute',
     post_ids jsonb NOT NULL DEFAULT '[]',
     reason text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX business_posts_account_created ON business_posts(account_id,created_at DESC);
+CREATE INDEX business_posts_next_check ON business_posts(next_status_at) WHERE share_id IS NOT NULL AND status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX');

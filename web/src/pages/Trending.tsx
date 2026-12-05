@@ -6,6 +6,7 @@ import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
 import { useDialog, useLatestRequest } from '../hooks';
 import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle, recentRankingDate } from '../ranking';
 import { imageVariants } from '../imageSources';
+import { businessHandle, ownedMedia } from '../businessMedia';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
 
@@ -81,6 +82,7 @@ export default function Trending() {
   const [authorType, setAuthorType] = useState('ALL');
   const [filter, setFilter] = useState('');
   const [items, setItems] = useState<TrendItem[]>([]);
+  const [owned,setOwned]=useState({covers:new Map<string,string>(),avatars:new Map<string,string>()});
   const [note, setNote] = useState('');
   const [favorites, setFavorites] = useState<OppFavorite[]>([]);
   const [detail, setDetail] = useState<TrendItem | null>(null);
@@ -184,6 +186,15 @@ export default function Trending() {
     );
   }, [items, filter]);
 
+  useEffect(()=>{
+    let active=true;
+    const missing=visible.slice(0,limit).filter(i=>!i.image && kind!=='products');
+    const ids=kind==='videos'?missing.map(i=>String(i.raw.video_id||i.raw.id||'')):[];
+    void ownedMedia(ids,missing.map(i=>businessHandle(i.raw)).filter(Boolean))
+      .then(value=>{if(active)setOwned(value);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[visible,limit,kind]);
+
   useEffect(() => {
     if (kind === 'products' || busy || showFavs || mediaPermission) { setMediaLoading(false); return; }
     let active = true, denied = false, cursor = 0;
@@ -213,7 +224,8 @@ export default function Trending() {
     return () => { active = false; };
   }, [visible, limit, shopId, kind, busy, showFavs, mediaPermission]);
 
-  const displayImage = (item: TrendItem) => resolvedImages[item.key] || item.image || media[item.key]?.image_url || '';
+  const coverFor = (item:TrendItem)=>item.image || (item.kind==='videos'?owned.covers.get(String(item.raw.video_id||item.raw.id||'')):'');
+  const displayImage = (item: TrendItem) => resolvedImages[item.key] || coverFor(item) || owned.avatars.get(businessHandle(item.raw)) || media[item.key]?.image_url || '';
 
   async function toggleFav(item: TrendItem) {
     if (savingFavorite) return;
@@ -408,8 +420,8 @@ export default function Trending() {
             {kind !== 'products' && (mediaPermission ? <div className="alert warn" role="status">{mediaPermission.message} <a href="https://partner.tiktokshop.com/docv2/page/hulvi36o" target="_blank" rel="noopener noreferrer">查看官方应用能力说明 ↗</a></div> : <p className="muted" aria-live="polite">{mediaLoading ? '正在补充达人头像，榜单可继续浏览。' : `已取得 ${Object.values(media).filter(v => v.image_url).length} 张达人头像。`}{kind === 'videos' || kind === 'lives' ? ' 榜单未提供内容封面，头像标注为「达人头像」。' : ''}{Object.values(media).some(v => v.status === 'error') && <span className="opt-warn"> 部分头像查询失败，可打开详情查看原因。</span>}</p>)}
             <div className="mob-grid">
               {visible.slice(0, limit).map((item, i) => (
-                <div className={`mob-card${!item.image ? ' ranking-avatar-card' : ''}`} key={item.key}>
-                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} fallbackSrcs={imageVariants(item.raw.product_image, true).map(imgSrc)} alt={item.image ? item.title : `${item.title} 的达人头像`} onLoad={(e) => {
+                <div className={`mob-card${!coverFor(item) ? ' ranking-avatar-card' : ''}`} key={item.key}>
+                  {displayImage(item) ? <SafeImg src={imgSrc(displayImage(item))} fallbackSrcs={imageVariants(item.raw.product_image, true).map(imgSrc)} alt={coverFor(item) ? item.title : `${item.title} 的达人头像`} onLoad={(e) => {
                     const src = e.currentTarget.currentSrc;
                     if (src.startsWith('http') && src !== imgSrc(displayImage(item))) setResolvedImages(previous => ({ ...previous, [item.key]: src }));
                   }} /> : <div className="ranking-no-media"><span>{item.title.slice(0, 1)}</span><small>{mediaPermission || media[item.key]?.message || !mediaLoading ? '暂无可用头像' : '头像加载中…'}</small></div>}
@@ -429,7 +441,7 @@ export default function Trending() {
                   >
                     {favKeys.has(item.key) ? '★' : '☆'}
                   </button>
-                  {!item.image && displayImage(item) && <span className="ranking-media-label">达人头像</span>}
+                  {!coverFor(item) && displayImage(item) && <span className="ranking-media-label">达人头像</span>}
                   <div className="mob-info">
                     <div className="mob-title">{item.title}</div>
                     {item.stats.length > 0 && (
@@ -472,7 +484,7 @@ export default function Trending() {
                   priceText={detail.stats.find((s) => s.label.includes('价'))?.value ?? ''}
                 />
               ) : (
-                <><ContentPhonePreview coverUrl={detail.image} authorName={detail.title} authorAvatar={displayImage(detail)} caption={detail.title} />{!detail.image && <p className="muted">{mediaPermission?.message || media[detail.key]?.message || (displayImage(detail) ? '已显示达人头像；平台未提供视频或直播封面。' : '正在查询达人头像…')}</p>}</>
+                <><ContentPhonePreview coverUrl={coverFor(detail) || undefined} authorName={detail.title} authorAvatar={displayImage(detail)} caption={detail.title} />{!coverFor(detail) && <p className="muted">{mediaPermission?.message || media[detail.key]?.message || (displayImage(detail) ? '已显示达人头像；平台未提供视频或直播封面。' : '正在查询达人头像…')}</p>}</>
               )}
               <div style={{ height: 14 }} />
               <div style={{ fontWeight: 600, lineHeight: 1.5 }}>

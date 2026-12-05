@@ -35,4 +35,5 @@
 .biz-filmstrip span{display:block;padding:5px 2px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .biz-metrics{max-height:220px;overflow:auto;margin-bottom:20px}
 .biz-video{min-width:130px;max-width:370px;overflow-wrap:anywhere}
+@media(max-width:500px){.co-head .co-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}.co-head .co-tabs button{min-width:0;padding:8px 3px;white-space:nowrap}}
 @media(max-width:760px){.biz-publish-grid{grid-template-columns:1fr}.biz-publish-grid aside{border-left:0;border-top:1px solid #e1e9e7;padding:16px 0 0}.biz-heading .input{max-width:100%}.biz-empty{padding:14px}}

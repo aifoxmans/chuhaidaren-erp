@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 #[derive(Default, Deserialize)]
 pub struct Page {
+    ids: Option<String>,
     cursor: Option<i64>,
     video_id: Option<String>,
     comment_id: Option<String>,
@@ -44,6 +45,17 @@ pub async fn videos(
     let a = account(&s, u.tenant_id, id).await?;
     a.check("video.list")?;
     let mut q = params(&a, &p);
+    if let Some(ids) = p.ids.as_deref() {
+        let ids: Vec<_> = ids.split(',').collect();
+        if ids.len() > 20
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || id.len() > 25 || !id.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(ApiError::bad("每次最多查询 20 个有效作品 ID"));
+        }
+        q.push(("filters", json!({"video_ids":ids}).to_string()));
+    }
     let mut fields = vec![
         "item_id",
         "media_type",
@@ -333,7 +345,11 @@ pub async fn status(
     u: AuthUser,
     Path((id, post)): Path<(Uuid, Uuid)>,
 ) -> Output {
-    let a = account(&s, u.tenant_id, id).await?;
+    Ok(ok(refresh_status(&s, u.tenant_id, id, post).await?))
+}
+
+async fn refresh_status(s: &AppState, tenant: Uuid, id: Uuid, post: Uuid) -> ApiResult<Value> {
+    let a = account(s, tenant, id).await?;
     let share:String=sqlx::query_scalar("SELECT share_id FROM business_posts WHERE account_id=$1 AND id=$2 AND share_id IS NOT NULL").bind(id).bind(post)
         .fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("没有可查询的发布编号"))?;
     let data = call(
@@ -347,10 +363,26 @@ pub async fn status(
     let status = data["status"]
         .as_str()
         .ok_or_else(|| ApiError::bad("平台未返回发布状态"))?;
-    sqlx::query("UPDATE business_posts SET status=$3,reason=$4,post_ids=$5 WHERE account_id=$1 AND id=$2 AND status NOT IN ('PUBLISH_COMPLETE','FAILED')")
+    sqlx::query("UPDATE business_posts SET status=$3,reason=$4,post_ids=$5 WHERE account_id=$1 AND id=$2 AND status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX')")
         .bind(id).bind(post).bind(status).bind(data["reason"].as_str().unwrap_or("")).bind(data["post_ids"].as_array().cloned().map(Value::Array).unwrap_or_else(||json!([])))
         .execute(&s.pool).await?;
-    Ok(ok(data))
+    Ok(data)
+}
+
+pub async fn poll_pending(s: &AppState) -> ApiResult<()> {
+    sqlx::query("UPDATE business_posts SET status='UNKNOWN' WHERE status='SUBMITTING' AND created_at<now()-interval '10 minutes'").execute(&s.pool).await?;
+    let due:Vec<(Uuid,Uuid,Uuid)>=sqlx::query_as("WITH due AS (
+        SELECT p.id,a.tenant_id FROM business_posts p JOIN business_accounts a ON a.id=p.account_id JOIN business_app b USING(app_id)
+        WHERE a.refresh_until>now() AND p.share_id IS NOT NULL AND p.status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX')
+        AND p.created_at>now()-interval '7 days' AND p.next_status_at<=now() ORDER BY p.next_status_at LIMIT 8 FOR UPDATE OF p SKIP LOCKED)
+        UPDATE business_posts p SET next_status_at=now()+interval '3 minutes' FROM due WHERE p.id=due.id RETURNING due.tenant_id,p.account_id,p.id")
+        .fetch_all(&s.pool).await?;
+    for (tenant, id, post) in due {
+        if refresh_status(s, tenant, id, post).await.is_err() {
+            tracing::warn!(%post,"TikTok publishing status will be retried");
+        }
+    }
+    Ok(())
 }
 pub async fn original(State(s): State<AppState>, u: AuthUser, Path(item): Path<String>) -> Output {
     let url:Option<String>=sqlx::query_scalar("SELECT video_url FROM business_posts p JOIN business_accounts a ON a.id=p.account_id

@@ -50,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
     let api = Router::new()
         .route("/business/app", put(routes::business::configure))
         .route("/business/accounts", get(routes::business::accounts))
+        .route("/business/accounts/:id", delete(routes::business::disconnect))
         .route("/business/authorize", post(routes::business::start))
         .route("/business/accounts/:id/profile", post(routes::business::profile))
         .route("/business/accounts/:id/videos", get(routes::business_content::videos))

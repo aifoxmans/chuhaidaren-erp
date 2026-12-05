@@ -61,7 +61,12 @@ export function BusinessAccounts() {
         <div className="biz-scopes">{groups.filter(([,scope])=>a.scopes.includes(scope)).map(([label])=><span key={label}>{label}</span>)}</div>
         <details><summary>查看已授予权限</summary><small>{a.scopes.join(' · ')}</small></details>
       </div>
-      <button className="btn small" disabled={!!busy} onClick={()=>void action(a.ready?a.id:undefined)}>{a.ready?'刷新资料':'重新授权'}</button>
+      <div className="biz-inline"><button className="btn small" disabled={!!busy} onClick={()=>void action(a.ready?a.id:undefined)}>{a.ready?'刷新资料':'重新授权'}</button>
+      {a.ready && <button className="btn small" disabled={!!busy} onClick={async()=>{
+        if(!confirm('断开 '+accountName(a)+' 与当前租户的连接？ERP 将清除本地令牌并保留发布记录。'))return;
+        setBusy(a.id);setFailure('');
+        try{await request(accountPath(a.id),{method:'DELETE'});setRev(v=>v+1);}catch(e){setFailure(message(e));}finally{setBusy('');}
+      }}>断开连接</button>}</div>
     </article>)}
   </section>;
 }

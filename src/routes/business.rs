@@ -470,6 +470,17 @@ async fn sync_profile(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Value> 
     .await?;
     Ok(profile)
 }
+pub async fn disconnect(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Output {
+    // Retain only the account label and publishing ledger when credentials are removed.
+    let count=sqlx::query("UPDATE business_accounts SET access_enc='',refresh_enc='',expires_at=now(),refresh_until=now(),
+        scopes='{}',profile=jsonb_strip_nulls(jsonb_build_object('username',profile->'username','display_name',profile->'display_name')),
+        profile_at=null WHERE tenant_id=$1 AND id=$2")
+        .bind(user.tenant_id).bind(id).execute(&s.pool).await?.rows_affected();
+    if count == 0 {
+        return Err(ApiError::not_found("未找到当前租户的账号"));
+    }
+    Ok(ok(json!({"disconnected":true})))
+}
 pub async fn profile(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Output {
     Ok(ok(sync_profile(&s, user.tenant_id, id).await?))
 }

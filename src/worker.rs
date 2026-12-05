@@ -591,6 +591,12 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
 /// Background loops: pending sync jobs every 15s; token refresh scan every hour;
 /// scheduled incremental sync enqueue every minute.
 pub fn spawn(state: AppState) {
+    let business=state.clone();
+    tokio::spawn(async move{
+        let mut tick=tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {tick.tick().await;if crate::routes::business_content::poll_pending(&business).await.is_err(){tracing::warn!("Business publishing status check failed");}}
+    });
     let s1 = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));

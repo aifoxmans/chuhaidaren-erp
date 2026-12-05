@@ -110,6 +110,10 @@ def run(first, other, request, sql):
         sql(f"UPDATE business_accounts SET scopes=ARRAY['video.list'] WHERE id='{id}'")
         assert request(base+'/comments','POST',dict(video_id='987',comment_id='321',action='like'),token)[0]==403
         assert request(base+'/posts','POST',data,token)[0]==403
+        assert request(base,'DELETE',token=second)[0]==404
+        assert request(base,'DELETE',token=token)[0]==200
+        assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
+        assert request(base+'/videos',token=token)[0]==400
     finally:
         server.shutdown()
         server.server_close()

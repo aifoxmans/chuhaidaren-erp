@@ -67,6 +67,6 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
   </div><aside><header className="biz-heading"><h4>账号发布记录</h4><button className="btn small" onClick={()=>setRevision(n=>n+1)}>刷新列表</button></header>
     <ErrorBox message={history.error||''}/>{history.data?.length===0 && <div className="biz-empty">此账号暂无 ERP 发布记录。</div>}
     {history.data?.map(t=><article key={t.id} className="biz-task"><strong>{t.caption||(t.kind==='photo'?'图文作品':'视频作品')}</strong><p>{formatTime(t.created_at)} · {t.draft?'草稿箱':'直接发布'}</p>
-      <div className="biz-inline"><span>{labels[t.status]||t.status}</span>{t.trackable && !['PUBLISH_COMPLETE','FAILED'].includes(t.status) && <button className="btn small" disabled={!!busy} onClick={()=>void check(t)}>查询平台状态</button>}</div>
+      <div className="biz-inline"><span>{labels[t.status]||t.status}</span>{t.trackable && !['PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX'].includes(t.status) && <button className="btn small" disabled={!!busy} onClick={()=>void check(t)}>查询平台状态</button>}</div>
       {t.reason && <small>{t.reason}</small>}{['UNKNOWN','SUBMITTING'].includes(t.status)&&<small>请先到 TikTok 核实是否收到作品，再决定是否重新提交。</small>}</article>)}</aside></div>;
 }
