@@ -2,6 +2,7 @@ mod ai;
 mod auth;
 mod config;
 mod error;
+mod media_store;
 mod routes;
 mod tiktok;
 mod worker;
@@ -20,6 +21,7 @@ pub struct AppState {
     pub pool: sqlx::PgPool,
     pub config: Config,
     pub http: reqwest::Client,
+    pub media_http: reqwest::Client,
     pub business_http: reqwest::Client,
     pub business_proxy_cache: routes::business_proxy::ClientCache,
 }
@@ -42,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
         pool,
         config: config.clone(),
         http: reqwest::Client::new(),
+        media_http: media_store::client()?,
         business_http,
         business_proxy_cache: Default::default(),
     };
@@ -56,12 +59,18 @@ async fn main() -> anyhow::Result<()> {
         return routes::business::seed_from_stdin(&state).await;
     }
     sqlx::migrate!("./migrations").run(&state.pool).await?;
+    if std::env::args().nth(1).as_deref()==Some("--migrate-s3-media"){
+        return media_store::migrate(&state).await.map_err(|e|anyhow::anyhow!("{}",e.msg));
+    }
     tracing::info!("migrations applied");
     seed_platform_app(&state).await;
     seed_platform_admin(&state).await;
     worker::spawn(state.clone());
+    media_store::start_migration(state.clone());
 
     let api = Router::new()
+        .route("/platform-storage",get(media_store::get).put(media_store::save))
+        .route("/platform-storage/test",post(media_store::test))
         .route("/business/app", get(routes::business::list_apps).post(routes::business::create).put(routes::business::configure))
         .route("/business/proxy", get(routes::business_proxy::get).put(routes::business_proxy::save))
         .route("/business/proxy/test", post(routes::business_proxy::test))

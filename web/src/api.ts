@@ -681,7 +681,7 @@ export interface ContentPost {
   precheck_status: string | null;
   error: string | null;
   file_id: string;
-  payload?: { image_urls?: string[]; source_url?: string; studio?: boolean; mode?: string; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
+  payload?: { image_urls?: string[]; source_url?: string; stored_media?: boolean; studio?: boolean; mode?: string; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
   cover_url?: string | null;
   created_at: string;
 }
