@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, imgSrc } from '../api';
 import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop, VideoProfile } from '../api';
 import { ErrorBox, SafeImg, StatusBadge } from '../components';
-import { HistoryPhone, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
+import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import { isHttpUrl } from '../validation';
 import '../studio.css';
 import { useStudioHistory } from '../useStudioHistory';
@@ -18,7 +18,8 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
   const [open,setOpen] = useState(!current);
   const [shop,setShop] = useState(current?.shop_id || '');
   const [query,setQuery] = useState('');
-  const [items,setItems] = useState<ProductListItem[]>([]);
+  const [liveOnly,setLiveOnly] = useState(true);
+  const [items,setItems] = useState<Pick<ProductListItem,'id'|'title'|'shop_name'|'main_image_url'>[]>([]);
   const [error,setError] = useState('');
   const [loading,setLoading] = useState(false);
   const [page,setPage] = useState(1);
@@ -27,11 +28,12 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
     if (!open) return;
     let active = true;
     setLoading(true); setError('');
-    const timer = setTimeout(()=>api.products({shop_id:shop,q:query,page,page_size:12}).then(r=>{
+    const filters={shop_id:shop,q:query,page,page_size:12};
+    const timer = setTimeout(()=>(liveOnly ? api.productsOfficial({...filters,tab:'live'}) : api.products(filters)).then(r=>{
       if(active){setItems(r.items);setTotal(r.total);}
     }).catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);}),200);
     return ()=>{active=false;clearTimeout(timer);};
-  },[open,shop,query,page]);
+  },[open,shop,query,page,liveOnly]);
   return <div className="studio-product">
     {current && <SafeImg className="studio-product-photo" src={imgSrc(current.main_image_url)} fallbackSrcs={current.images?.map(imgSrc)} alt=""/>}
     <div className="studio-product-name">
@@ -44,6 +46,7 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
     <button className="btn small" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'收起':current?'更换商品':'选择商品'}</button>
     {open && <div className="studio-picker"><div className="studio-inputs"><label>店铺<select className="input" value={shop} onChange={e=>{setShop(e.target.value);setPage(1);}}>
       <option value="">全部店铺</option>{shops.map(s=><option key={s.id} value={s.id}>{s.shop_name}</option>)}</select></label>
+      <label>商品范围<select className="input" value={liveOnly?'live':'all'} onChange={e=>{setLiveOnly(e.target.value==='live');setPage(1);}}><option value="live">仅在售商品</option><option value="all">全部商品</option></select></label>
       <label>查找商品<input className="input" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="输入商品名称"/></label></div>
       <ErrorBox message={error}/>{loading ? <p role="status">正在查询商品…</p> : <div className="studio-picker-list">{!items.length && '没有匹配的商品'}
         {items.map(p => <button key={p.id} onClick={() => { onSelect(p.id); setOpen(false); }}>
@@ -352,6 +355,6 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
         </footer>
       </section>
     </div>
-    <HistoryPhone posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={() => void refresh()}/>
+    <MaterialHistory posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={() => void refresh()}/>
   </div>;
 }
