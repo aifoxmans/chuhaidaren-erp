@@ -37,6 +37,23 @@ pub fn http_client(proxy: Option<&str>) -> anyhow::Result<reqwest::Client> {
 }
 
 const BASE: &str = "https://business-api.tiktok.com/open_api/v1.3/";
+
+/// The token endpoint is POST-only. A GET verifies the TLS route without an account or credentials.
+pub async fn check_egress(client: &reqwest::Client) -> anyhow::Result<()> {
+    let response = client
+        .get(format!("{BASE}tt_user/oauth2/token/"))
+        .timeout(Duration::from_secs(18))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Business API TLS connection failed"))?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED,
+        "Unexpected HTTP status {} from the Business token endpoint",
+        response.status().as_u16()
+    );
+    println!("Business API TLS connection verified (HTTP 405 for GET).");
+    Ok(())
+}
 const COOKIE: &str = "__Host-erp_business";
 const FLOW_SECONDS: i32 = 30 * 60;
 pub type Output = ApiResult<Json<Value>>;
@@ -410,13 +427,13 @@ async fn exchange(
     let tenant_app:Option<(Uuid,String)>=sqlx::query_as("DELETE FROM business_oauth_states WHERE nonce=$1 AND browser_id=$2 AND expires_at>now() RETURNING tenant_id,app_id")
         .bind(nonce).bind(browser).fetch_optional(&s.pool).await?;
     let (tenant, app) = tenant_app.ok_or(CallbackError::Session)?;
-    if q.error.is_some() {
+    if q.error.as_deref().is_some_and(|error| !error.is_empty()) {
         return Ok("denied");
     }
     let code = q
         .auth_code
-        .or(q.code)
         .filter(|v| !v.is_empty())
+        .or_else(|| q.code.filter(|v| !v.is_empty()))
         .ok_or(CallbackError::MissingCode)?;
     let secret: String = sqlx::query_scalar("SELECT secret_enc FROM business_app WHERE app_id=$1")
         .bind(&app)

@@ -74,3 +74,5 @@ Actions 页手动运行 workflow，在 `deploy_existing_sha` 填完整 commit SH
 在开发者后台登记 `https://erp.kuaxixing.com/auth/tiktok-business/callback/`，保留结尾斜线。各租户在「内容运营 → 账号管理」发起连接，在同一浏览器登录目标 TikTok 账号并确认授权。Shop 达人和广告主授权分别使用各自的凭据。
 
 生产容器通过 `erp-egress:10809` 访问 TikTok Business API。`erp-egress` 解析至部署节点的 Docker 网关，TLS 在 ERP 和 TikTok 之间完成。迁移部署时，可用 `TIKTOK_BUSINESS_PROXY_URL` 指定该节点可达的代理，已确认直连可用时将此变量设为空字符串。开发环境默认使用现有网络设置。
+
+排查授权回调时运行 `docker exec chuhaidaren-erp /app/chuhaidaren-erp --check-business-egress`。该命令使用 ERP 的实际 HTTP 客户端向令牌接口发送无凭据的 GET。预期 HTTP 405 表示已通过 TLS 访问仅支持 POST 的官方接口。

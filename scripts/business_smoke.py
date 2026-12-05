@@ -101,6 +101,9 @@ def run(first, other, request, sql):
         jar=cookie+'; '+second_cookie
         assert visit(state,jar)=={'business':['authorized']}
         assert visit(state,jar)['reason']==['invalid_session']
+        expired,expired_cookie=start_flow()
+        sql(f"UPDATE business_oauth_states SET expires_at=now()-interval '1 second' WHERE nonce='{expired}'")
+        assert visit(expired,expired_cookie)['reason']==['invalid_session']
         assert visit(second_state,jar,'fixture-rejected')=={
             'business':['failed'],'reason':['provider_rejected'],'provider_code':['40131']}
         state,cookie=start_flow()
