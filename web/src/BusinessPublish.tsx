@@ -4,6 +4,8 @@ import type { BusinessAccount } from './BusinessAccounts';
 import type { ContentPost } from './api';
 import { formatTime } from './api';
 import { ErrorBox } from './components';
+import { isHttpUrl } from './validation';
+import { isTikTokPage } from './studioReference';
 
 type Privacy = {privacy_level_options?:string[]; comment_disabled?:boolean; max_video_post_duration_sec?:number};
 type Task = {id:string;caption:string;kind:string;status:string;reason:string;created_at:string;trackable:boolean;draft:boolean};
@@ -22,7 +24,8 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
   const history=useRemote<Task[]>(path+'/posts',revision);
   const urls=links.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
   const photo=kind==='photo';
-  const valid=urls.length>0 && urls.length<=(photo?35:1) && urls.every(v=>/^https?:\/\//i.test(v)) &&
+  const sharePage=urls.some(isTikTokPage);
+  const valid=urls.length>0 && urls.length<=(photo?35:1) && !sharePage && urls.every(isHttpUrl) &&
     (draft?canDraft:canPublish && !!policy.data?.privacy_level_options?.includes(photo?level:'PUBLIC_TO_EVERYONE'));
   async function submit(){
     if (!valid || busy) return;
@@ -52,7 +55,8 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
       {canDraft && <option value="draft">发送到 TikTok 草稿箱</option>}{canPublish && <option value="publish">{photo?'直接发布图文':'直接公开发布视频'}</option>}</select></label>
     {!canDraft && !canPublish && <p className="biz-note">请重新授权发布或草稿权限。</p>}
     <label>{photo?'图片网址（每行一张，最多 35 张）':'视频原片网址'}<textarea className="input" rows={photo?4:2} value={links} onChange={e=>setLinks(e.target.value)} placeholder={photo?'https://…/photo.jpg':'https://…/video.mp4'}/></label>
-    <small className="muted">{photo?'支持 TikTok 可读取的 JPG、JPEG、WebP 图片。':'使用可供 TikTok 下载的 MP4、MOV 或 WebM 原片链接。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
+    <small className="muted">请使用已在 TikTok Business 开发者后台验证归属的素材域名。{photo?'支持 JPG、JPEG、WebP 图片。':'支持 MP4、MOV 或 WebM 原片。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
+    {sharePage && <ErrorBox message="检测到 TikTok 分享或播放页面，请填写素材文件的直接网址。"/>}
     {photo && <label>图文标题<input className="input" maxLength={90} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
     {(!draft||photo) && <label>作品文案<textarea className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></label>}
     {!draft && <>{photo && <label>可见范围<select className="input" value={level} onChange={e=>setLevel(e.target.value)}><option value="">选择可见范围</option>
