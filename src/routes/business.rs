@@ -156,7 +156,14 @@ pub async fn call(
     params: &[(&str, String)],
     body: Option<Value>,
 ) -> ApiResult<Value> {
-    let url = format!("{BASE}{path}/");
+    let base = BASE;
+    #[cfg(debug_assertions)]
+    let base = if std::env::var("ERP_BUSINESS_SMOKE").as_deref() == Ok("1") {
+        "http://127.0.0.1:18129/open_api/v1.3/"
+    } else {
+        base
+    };
+    let url = format!("{base}{path}/");
     let mut req = if let Some(body) = body {
         s.http.post(url).json(&body)
     } else {

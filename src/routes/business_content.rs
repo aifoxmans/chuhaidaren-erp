@@ -60,14 +60,17 @@ pub async fn videos(
         fields.extend(["average_time_watched", "full_video_watched_rate"]);
     }
     q.push(("fields", json!(fields).to_string()));
-    Ok(ok(call(
-        &s,
-        "business/video/list",
-        Some(&a.token),
-        &q,
-        None,
-    )
-    .await?))
+    Ok(ok(page_data(
+        call(&s, "business/video/list", Some(&a.token), &q, None).await?,
+    )))
+}
+
+fn page_data(mut v: Value) -> Value {
+    // JavaScript cannot represent every 64-bit pagination cursor exactly.
+    if v["cursor"].is_number() {
+        v["cursor"] = json!(v["cursor"].to_string());
+    }
+    v
 }
 pub async fn insights(
     State(s): State<AppState>,
@@ -117,12 +120,14 @@ pub async fn comments(
     } else {
         "business/comment/list"
     };
-    Ok(ok(call(&s, path, Some(&a.token), &q, None).await?))
+    Ok(ok(page_data(
+        call(&s, path, Some(&a.token), &q, None).await?,
+    )))
 }
 #[derive(Deserialize)]
 pub struct CommentAction {
     video_id: String,
-    comment_id: String,
+    comment_id: Option<String>,
     action: String,
     text: Option<String>,
 }
@@ -134,17 +139,24 @@ pub async fn edit_comment(
 ) -> Output {
     let a = account(&s, u.tenant_id, id).await?;
     a.check("comment.list.manage")?;
-    let mut body = json!({"business_id":a.open,"comment_id":identifier(Some(&p.comment_id))?});
+    let mut body = json!({"business_id":a.open});
+    if p.action != "create" {
+        body["comment_id"] = json!(identifier(p.comment_id.as_deref())?);
+    }
     let path = match p.action.as_str() {
-        "reply" => {
+        "create" | "reply" => {
             body["video_id"] = json!(identifier(Some(&p.video_id))?);
             body["text"] = json!(p
                 .text
                 .as_deref()
                 .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .ok_or_else(|| ApiError::bad("请填写回复内容"))?);
-            "business/comment/reply/create"
+                .filter(|t| !t.is_empty() && t.len() <= 1200)
+                .ok_or_else(|| ApiError::bad("评论须为 1 至 1200 字节的文本"))?);
+            if p.action == "create" {
+                "business/comment/create"
+            } else {
+                "business/comment/reply/create"
+            }
         }
         "like" | "unlike" => {
             body["action"] = json!(p.action.to_uppercase());

@@ -1,3 +1,4 @@
+import { BusinessConfig } from '../BusinessAccounts';
 import { useEffect, useState } from 'react';
 import { api, formatTime } from '../api';
 import type { Platform, PlatformApp } from '../api';
@@ -32,6 +33,7 @@ export default function Platforms() {
       <h1 className="page-title">平台管理</h1>
       <p className="page-desc">当前已接入平台与平台应用（应用密钥不在页面展示）。</p>
       <ErrorBox message={error} />
+      <BusinessConfig/>
       <div className="card">
         <h3>平台列表</h3>
         {platforms.length === 0 ? (

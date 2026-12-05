@@ -69,6 +69,8 @@ def sql(statement):
 sql(f"INSERT INTO products (id, tenant_id, title) VALUES ('{product}', '{tenant}', 'CI product');"
     f"INSERT INTO product_skus (id, product_id, price_sale, stock) VALUES ('{sku}', '{product}', 10, 5);")
 token = first["token"]
+from business_smoke import run as run_business_checks
+run_business_checks(first, other, request, sql)
 assert request(f"/api/products/{product}", token=other["token"])[0] == 404
 assert request(f"/api/products/{product}/status", "PATCH", {"status": "pending_publish"}, token)[0] == 200
 assert request(f"/api/products/{product}/status", "PATCH", {"status": "site_product"}, token)[0] == 400

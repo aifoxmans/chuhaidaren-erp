@@ -1,0 +1,72 @@
+import { useRef, useState } from 'react';
+import { accountName, accountPath, message, post, useRemote } from './BusinessAccounts';
+import type { BusinessAccount } from './BusinessAccounts';
+import type { ContentPost } from './api';
+import { formatTime } from './api';
+import { ErrorBox } from './components';
+
+type Privacy = {privacy_level_options?:string[]; comment_disabled?:boolean; max_video_post_duration_sec?:number};
+type Task = {id:string;caption:string;kind:string;status:string;reason:string;created_at:string;trackable:boolean;draft:boolean};
+const visibility:Record<string,string>={PUBLIC_TO_EVERYONE:'所有人',MUTUAL_FOLLOW_FRIENDS:'互关好友',FOLLOWER_OF_CREATOR:'关注者',SELF_ONLY:'仅自己'};
+const labels:Record<string,string>={SUBMITTING:'正在提交，勿重复发送',PROCESSING:'平台处理中',PROCESSING_DOWNLOAD:'平台正在下载素材',PROCESSING_UPLOAD:'平台正在上传',PUBLISH_COMPLETE:'已发布',SEND_TO_USER_INBOX:'已送达 TikTok 草稿箱',FAILED:'发布失败',UNKNOWN:'提交结果待核实'};
+export function BusinessPublish({account:a,source}:{account:BusinessAccount;source?:ContentPost}){
+  const path=accountPath(a.id);
+  const canPublish=a.scopes.includes('video.publish'),canDraft=a.scopes.includes('video.upload');
+  const [draft,setDraft]=useState(canDraft),[kind,setKind]=useState(source?.kind==='photo'?'photo':'video');
+  const [links,setLinks]=useState(source?.payload?.image_urls?.join('\n')||''),[caption,setCaption]=useState(source?.caption||'');
+  const [title,setTitle]=useState(''),[level,setLevel]=useState(''),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
+  const [ai,setAi]=useState(false),[allow,setAllow]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [revision,setRevision]=useState(0);
+  const retryId=useRef<{key:string;id:string}>();
+  const policy=useRemote<Privacy>(!draft && canPublish?path+'/privacy':'');
+  const history=useRemote<Task[]>(path+'/posts',revision);
+  const urls=links.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+  const photo=kind==='photo';
+  const valid=urls.length>0 && urls.length<=(photo?35:1) && urls.every(v=>/^https?:\/\//i.test(v)) &&
+    (draft?canDraft:canPublish && !!policy.data?.privacy_level_options?.includes(photo?level:'PUBLIC_TO_EVERYONE'));
+  async function submit(){
+    if (!valid || busy) return;
+    const target=draft?'发送到 TikTok 草稿箱':photo?'发布图文（'+visibility[level]+'）':'公开发布视频';
+    if (!window.confirm('确认使用 '+accountName(a)+' '+target+'？')) return;
+    const body={kind,urls,caption,title,draft,privacy_level:level,brand,branded,ai,allow_comment:allow};
+    const key=JSON.stringify(body);
+    if (retryId.current?.key!==key) retryId.current={key,id:crypto.randomUUID()};
+    setBusy('submit');setError('');setNotice('');
+    try{
+      const res=await post<{status:string;reason?:string}>(path+'/posts',{id:retryId.current.id,...body});
+      setNotice((labels[res.status]||res.status)+(res.reason?' · '+res.reason:''));
+      if (res.status==='FAILED')retryId.current=undefined;
+      else if(res.status==='PROCESSING'){setLinks('');setTitle('');setCaption('');retryId.current=undefined;}
+    }catch(e){setError(message(e));}finally{setBusy('');setRevision(n=>n+1);}
+  }
+  async function check(task:Task){
+    setBusy(task.id);setError('');
+    try{await post(path+'/posts/'+task.id+'/status');setRevision(n=>n+1);}
+    catch(e){setError(message(e));}finally{setBusy('');}
+  }
+  return <div className="biz-publish-grid"><div className="biz-form">
+    {source && <div className="biz-note">已带入带货草稿的图片和文案。本次发布为自然内容，不含商品锚点。</div>}
+    <div className="seg-ctrl"><button className={!photo?'active':''} onClick={()=>{if(photo){setKind('video');setLinks('');}}}>视频</button>
+      <button className={photo?'active':''} onClick={()=>{if(!photo){setKind('photo');setLinks('');}}}>图文</button></div>
+    <label>发布方式<select className="input" value={draft?'draft':'publish'} onChange={e=>setDraft(e.target.value==='draft')}>
+      {canDraft && <option value="draft">发送到 TikTok 草稿箱</option>}{canPublish && <option value="publish">{photo?'直接发布图文':'直接公开发布视频'}</option>}</select></label>
+    {!canDraft && !canPublish && <p className="biz-note">请重新授权发布或草稿权限。</p>}
+    <label>{photo?'图片网址（每行一张，最多 35 张）':'视频原片网址'}<textarea className="input" rows={photo?4:2} value={links} onChange={e=>setLinks(e.target.value)} placeholder={photo?'https://…/photo.jpg':'https://…/video.mp4'}/></label>
+    <small className="muted">{photo?'支持 TikTok 可读取的 JPG、JPEG、WebP 图片。':'使用可供 TikTok 下载的 MP4、MOV 或 WebM 原片链接。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
+    {photo && <label>图文标题<input className="input" maxLength={90} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
+    {(!draft||photo) && <label>作品文案<textarea className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></label>}
+    {!draft && <>{photo && <label>可见范围<select className="input" value={level} onChange={e=>setLevel(e.target.value)}><option value="">选择可见范围</option>
+      {policy.data?.privacy_level_options?.map(v=><option key={v} value={v}>{visibility[v]||v}</option>)}</select></label>}
+      {!photo && policy.data && !policy.data.privacy_level_options?.includes('PUBLIC_TO_EVERYONE') && <p className="biz-note">此账号不支持公开视频，请选择草稿箱。</p>}
+      <div className="biz-checks"><label><input type="checkbox" checked={brand} onChange={e=>setBrand(e.target.checked)}/>推广自有品牌</label>
+        <label><input type="checkbox" checked={branded} onChange={e=>setBranded(e.target.checked)}/>品牌合作</label>
+        <label><input type="checkbox" checked={ai} onChange={e=>setAi(e.target.checked)}/>含 AI 生成内容</label>
+        <label><input type="checkbox" checked={allow&&!policy.data?.comment_disabled} disabled={!policy.data || policy.data.comment_disabled} onChange={e=>setAllow(e.target.checked)}/>允许评论</label></div></>}
+    <ErrorBox message={policy.error||error}/>{notice && <p className="biz-note" role="status">{notice}</p>}
+    <button className="btn teal" disabled={!!busy||!valid} onClick={()=>void submit()}>{busy==='submit'?'提交中…':draft?'发送到 TikTok 草稿箱':photo?'确认发布图文':'确认公开发布视频'}</button>
+  </div><aside><header className="biz-heading"><h4>账号发布记录</h4><button className="btn small" onClick={()=>setRevision(n=>n+1)}>刷新列表</button></header>
+    <ErrorBox message={history.error||''}/>{history.data?.length===0 && <div className="biz-empty">此账号暂无 ERP 发布记录。</div>}
+    {history.data?.map(t=><article key={t.id} className="biz-task"><strong>{t.caption||(t.kind==='photo'?'图文作品':'视频作品')}</strong><p>{formatTime(t.created_at)} · {t.draft?'草稿箱':'直接发布'}</p>
+      <div className="biz-inline"><span>{labels[t.status]||t.status}</span>{t.trackable && !['PUBLISH_COMPLETE','FAILED'].includes(t.status) && <button className="btn small" disabled={!!busy} onClick={()=>void check(t)}>查询平台状态</button>}</div>
+      {t.reason && <small>{t.reason}</small>}{['UNKNOWN','SUBMITTING'].includes(t.status)&&<small>请先到 TikTok 核实是否收到作品，再决定是否重新提交。</small>}</article>)}</aside></div>;
+}
