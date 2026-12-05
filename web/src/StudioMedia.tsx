@@ -231,35 +231,34 @@ export function PostMedia({ post }: { post: ContentPost }) {
   return <p className="studio-notice">此历史记录没有可播放的素材。</p>;
 }
 
-export function HistoryPhone({ posts,tasks,product,onUse,error,onRefresh,scope }: {
+export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scope }: {
   posts:ContentPost[];tasks:AiTask[];product:ProductDetail|null;onUse:(t:AiTask)=>void;error:string;onRefresh:()=>void;
   scope:{all:boolean;setAll:(all:boolean)=>void;more:boolean;loadMore:()=>void};
 }) {
   const {all,setAll}=scope;
   const [selected,setSelected] = useState('');
-  const postsHere = posts.filter(p=>all || !product || p.payload?.catalog_id===product.id || p.product_id_external===product.tiktok_product_id);
+  const postsHere = posts.filter(p=>p.payload?.studio && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
   const tasksHere = tasks.filter(t=>t.studio_input && (all || !product || t.input_ref===product.id));
   const entries = [...postsHere.map(post=>({id:post.id,at:post.created_at,title:post.caption,status:post.status,post,task:undefined as AiTask|undefined})),
     ...tasksHere.map(task=>({id:task.id,at:task.created_at,title:task.studio_input?.prompt || task.model,status:task.status,task,post:undefined as ContentPost|undefined}))].sort((a,b)=>b.at.localeCompare(a.at));
   const entry = entries.find(e=>e.id===selected);
-  return <aside className="studio-history" aria-label="历史创作"><div className="studio-section-head"><h2>历史创作</h2><button className="btn small" onClick={onRefresh}>刷新</button></div>
-    <div className="studio-phone"><div className="studio-phone-status"><span>9:41</span><i/><span>5G ▰</span></div>
-      <div className="studio-phone-body"><div className="studio-phone-header"><strong>{entry?'作品详情':'创作记录'}</strong>{entry
-        ? <button onClick={()=>setSelected('')}>返回列表</button>
-        : <select aria-label="历史创作范围" value={all?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product">当前商品</option><option value="all">全部商品</option></select>}</div>
+  return <aside className="studio-history" aria-label="历史创作素材"><div className="studio-section-head"><h2>历史创作素材</h2><button className="btn small" onClick={onRefresh}>刷新</button></div>
+    <div className="studio-history-toolbar">{entry ? <button className="btn small" onClick={()=>setSelected('')}>返回素材列表</button>
+      : <label>素材范围<select className="input" value={all?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product">当前商品</option><option value="all">全部商品</option></select></label>}</div>
+    <div className="studio-history-scroll">
       <ErrorBox message={error} />
       {entry ? <article className="studio-history-detail">
         {entry.post ? <PostMedia key={entry.id} post={entry.post}/> : entry.task && finishedVideo(entry.task) ? <VideoPlayer task={entry.task}/> : null}
-        <StatusBadge status={entry.status}/><h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
+        {entry.task && <StatusBadge status={entry.status}/>}<h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
         {entry.task && <p>视频模型 · {entry.task.model}</p>}
         {entry.post && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
         <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
         {entry.task && finishedVideo(entry.task) && entry.task.input_ref===product?.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
       </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
-        <span><strong>{e.title || '无标题'}</strong><small>{formatTime(e.at)}</small><StatusBadge status={e.status}/></span></button>)}</div>
-        : <div className="studio-phone-empty"><i className="studio-empty-film" aria-hidden="true"/><strong>还没有创作记录</strong><p>生成的视频和已提交运营的作品会出现在这里。</p></div>}
+        <span><strong>{e.title || '无标题'}</strong><small>{e.task?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && <StatusBadge status={e.status}/>}</span></button>)}</div>
+        : <div className="studio-material-empty"><i className="studio-empty-film" aria-hidden="true"/><strong>暂无创作素材</strong><p>生成的视频和提交运营的素材会显示在这里。</p></div>}
       {!entry && scope.more && <button className="btn small" onClick={scope.loadMore}>加载更早记录</button>}
-      </div><div className="studio-home-line"/></div>
+    </div>
   </aside>;
 }
