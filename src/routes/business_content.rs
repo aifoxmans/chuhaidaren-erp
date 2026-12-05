@@ -225,13 +225,24 @@ fn post_body(a: &Account, p: &Publish, policy: &Value) -> ApiResult<Value> {
         ));
     }
     for link in &p.urls {
-        if !reqwest::Url::parse(link).ok().is_some_and(|u| {
-            matches!(u.scheme(), "https" | "http")
-                && u.has_host()
-                && u.username().is_empty()
-                && u.password().is_none()
-        }) {
+        let url = reqwest::Url::parse(link).map_err(|_| ApiError::bad("素材网址格式错误"))?;
+        if !matches!(url.scheme(), "https" | "http")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
             return Err(ApiError::bad("请填写 TikTok 可访问的素材网址"));
+        }
+        let host = url.host_str().unwrap_or_default();
+        if (host == "tiktok.com" || host.ends_with(".tiktok.com"))
+            && (matches!(host, "vm.tiktok.com" | "vt.tiktok.com")
+                || ["/@", "/player/", "/embed/", "/t/", "/share/"]
+                    .iter()
+                    .any(|p| url.path().starts_with(p)))
+        {
+            return Err(ApiError::bad(
+                "这是 TikTok 分享或播放页面，请改用已验证域名上的素材文件网址",
+            ));
         }
     }
     if p.caption.encode_utf16().count() > if photo { 4000 } else { 2200 }
@@ -423,6 +434,9 @@ mod tests {
         .unwrap();
         assert_eq!(body["post_info"]["disable_comment"], true);
         p.draft = true;
+        p.urls[0] = "https://www.tiktok.com/@sample/video/123".into();
+        assert!(post_body(&a, &p, &Value::Null).is_err());
+        p.urls[0] = "https://example.org/original.mp4".into();
         assert_eq!(
             post_body(&a, &p, &Value::Null).unwrap()["post_info"]["upload_to_draft"],
             true

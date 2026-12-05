@@ -461,7 +461,7 @@ async fn sync_profile(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Value> 
     )
     .await?;
     sqlx::query(
-        "UPDATE business_accounts SET profile=$3,profile_at=now() WHERE tenant_id=$1 AND id=$2",
+        "UPDATE business_accounts SET profile=$3,profile_at=now() WHERE tenant_id=$1 AND id=$2 AND refresh_until>now()",
     )
     .bind(tenant)
     .bind(id)
