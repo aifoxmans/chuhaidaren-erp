@@ -32,6 +32,7 @@ jobs:
       DATABASE_URL: postgres://erp:ci-only@localhost:5432/erp_test
       JWT_SECRET: isolated-ci-test-secret-never-used-in-production
       BIND_ADDR: 127.0.0.1:8080
+      ERP_BUSINESS_SMOKE: '1'
       TZ: Asia/Taipei
     steps:
       - uses: actions/checkout@v4

@@ -1,5 +1,5 @@
 import { isHttpUrl } from './validation';
-import { api, studioVideo } from './api';
+import { api, request, studioVideo } from './api';
 
 export interface StudioReference {
   url: string;
@@ -42,7 +42,11 @@ export async function findShopOriginal(videoId:string,signal:AbortSignal):Promis
   const direct=matches.map(post=>post.payload?.source_url).find(url=>url && isHttpUrl(url) && !isTikTokPage(url));
   if (direct) return direct;
   const local=matches.find(post=>post.payload?.studio);
-  if (!local) return;
+  if (!local) {
+    const {url}=await request<{url:string|null}>(`/api/business/originals/${encodeURIComponent(videoId)}`,{signal});
+    if (url && isHttpUrl(url) && !isTikTokPage(url)) return url;
+    return;
+  }
   const blob=await studioVideo(local.id,false,signal);
   const extensions:Record<string,string>={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov'};
   if (!blob.size || !extensions[blob.type] || signal.aborted) return;

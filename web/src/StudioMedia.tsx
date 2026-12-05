@@ -4,6 +4,7 @@ import type { AiTask, ContentPost, ProductDetail } from './api';
 import { ErrorBox, SafeImg, StatusBadge } from './components';
 import { rankingItems, rankingSourceUrl, rankingTitle, recentRankingDate } from './ranking';
 import { imageVariants } from './imageSources';
+import { ownedMedia } from './businessMedia';
 import { MaterialIcon } from './StudioMaterialTile';
 import { findShopOriginal, isTikTokPage, referenceSource, type StudioReference } from './studioReference';
 
@@ -169,12 +170,18 @@ export function References({ product,onRemix,locked }: { product: ProductDetail 
       const cards=[...new Map([...own,...ranked].map(r=>[r.url,r])).values()].slice(0,16);
       if(!active)return;
       setRefs(cards);
-      if(!cards.some(c=>!c.image && c.productIds?.length))return;
+      const missing=cards.filter(c=>!c.image);
+      if(!missing.length)return;
       // Link product art only by the exact platform ID and label it separately from video covers.
-      const products=await api.analyticsBestselling(shop,'products',date,'7D').catch(()=>null);
+      const [media,products]=await Promise.all([
+        ownedMedia(missing.flatMap(c=>c.videoId?[c.videoId]:[])).catch(()=>null),
+        missing.some(c=>c.productIds?.length)?api.analyticsBestselling(shop,'products',date,'7D').catch(()=>null):null
+      ]);
       if(!active)return;
       const art=new Map((rankingItems(products,'products') || []).map(p=>[String(p.id || p.product_id),imageVariants(p.product_image,true)]));
       setRefs(cards.map(card=>{
+        const cover=card.videoId && media?.covers.get(card.videoId);
+        if(!card.image && cover)return {...card,image:cover};
         const urls=card.productIds?.map(id=>art.get(id)).find(list=>list?.length);
         return !card.image && urls ? {...card,image:urls[0],alternatives:urls.slice(1),productImage:true} : card;
       }));

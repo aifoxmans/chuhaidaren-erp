@@ -66,3 +66,9 @@ TikTok 授权回调与插件调用都要求 https）。
 
 Actions 页手动运行 workflow，在 `deploy_existing_sha` 填完整 commit SHA
 即可只部署不构建（部署 TCR 里已有的 `chuhaidaren-erp-<SHA>` tag）。
+
+## 7. TikTok 账号持有人授权
+
+平台管理员可在「平台管理」填写 Business 应用 ID、密钥和账号持有人授权网址。首次部署也支持仓库 Secret `TIKTOK_BUSINESS_APP_CONFIG`，其 JSON 字段为 `app_id`、`secret`、`authorize_url`。工作流通过 SSH 标准输入初始化数据库中缺失的配置。后续密钥轮换从平台管理保存。
+
+在开发者后台登记 `https://erp.kuaxixing.com/auth/tiktok-business/callback/`，保留结尾斜线。各租户在「内容运营 → 账号管理」发起连接，在同一浏览器登录目标 TikTok 账号并确认授权。Shop 达人和广告主授权分别使用各自的凭据。

@@ -213,3 +213,19 @@ jobs:
             -o ServerAliveCountMax=4 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
             'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r tcr_user && IFS= read -r tcr_password && printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null && exec sh -s -- "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag"'
+
+      - name: Initialize TikTok account-holder application
+        if: ${{ inputs.deploy_existing_sha == '' }}
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          TIKTOK_BUSINESS_APP_CONFIG: ${{ secrets.TIKTOK_BUSINESS_APP_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TIKTOK_BUSINESS_APP_CONFIG" ]]; then exit 0; fi
+          { printf '%s\n' "$DEPLOY_PATH"; printf '%s' "$TIKTOK_BUSINESS_APP_CONFIG"; } |
+            ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+              'set -eu; IFS= read -r dir; cid=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$dir" --filter label=com.docker.compose.service=api); test -n "$cid"; docker exec -i "$cid" /app/chuhaidaren-erp --seed-business-app'

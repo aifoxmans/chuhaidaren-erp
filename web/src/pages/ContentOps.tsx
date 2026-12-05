@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BusinessAccounts } from '../BusinessAccounts';
+import { BusinessContent } from '../BusinessContent';
 import { useNavigate } from 'react-router-dom';
 import { api, formatTime } from '../api';
 import type { ContentPost, Creator, Shop } from '../api';
@@ -7,11 +9,6 @@ import { ContentPhonePreview } from '../PhonePreview';
 import { PostMedia, errorMessage } from '../StudioMedia';
 import { useDialog, useLatestRequest } from '../hooks';
 import { csvText, dateRangeError, isHttpUrl, localDate } from '../validation';
-
-// 内容运营：按参考图改造的四页签工作台 —— 内容发布 / 内容表现 / 评论互动 / 账号管理。
-// 数据纪律：发布与任务走现有 Shop 达人接口（真实链路）；评论与流量内容依赖
-// TikTok Accounts API（business-api，注册/审核中），相关区域只搭结构并如实
-// 标注，绝不放假数据。主题沿用 ERP 的 TikTok Shop 青绿色，不照搬参考图紫色。
 
 type Tab = 'publish' | 'perf' | 'comments' | 'accounts';
 type FlowType = 'shoppable' | 'traffic';
@@ -80,8 +77,10 @@ const STATUS_OPTIONS: [string, string][] = [
 
 export default function ContentOps() {
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>('publish');
+  const [tab, setTab] = useState<Tab>(()=>location.hash==='#accounts'?'accounts':'publish');
+  useEffect(()=>{ const sync=()=>{if(location.hash==='#accounts')setTab('accounts');}; window.addEventListener('hashchange',sync);return ()=>window.removeEventListener('hashchange',sync); },[]);
   useEffect(() => { setError(''); }, [tab]);
+  useEffect(()=>{if(tab!=='accounts' && location.hash==='#accounts') history.replaceState(null,'',location.pathname+location.search);},[tab]);
   const [creators, setCreators] = useState<Creator[]>([]);
   const [shops, setShops] = useState<Shop[]>([]);
   const [posts, setPosts] = useState<ContentPost[]>([]);
@@ -127,7 +126,7 @@ export default function ContentOps() {
           <button className={tab === 'accounts' ? 'active' : ''} onClick={() => setTab('accounts')}>账号管理</button>
         </div>
         <div className="co-head-actions">
-          <button className="btn" onClick={() => navigate('/creators')}>＋ 添加账号</button>
+          <button className="btn" onClick={() => setTab('accounts')}>＋ 添加账号</button>
           <button className="btn teal" onClick={() => navigate('/content')}>＋ 新建创作</button>
         </div>
       </div>
@@ -149,16 +148,16 @@ export default function ContentOps() {
       )}
       {tab === 'perf' && <PerfTab shops={shops} posts={posts} setError={setError} />}
       {tab === 'comments' && (
-        <CommentsTab creators={creators} posts={posts} creatorById={creatorById} goAccounts={() => setTab('accounts')} />
+        <BusinessContent mode="comments"/>
       )}
       {tab === 'accounts' && (
-        <AccountsTab
+        <><BusinessAccounts/><AccountsTab
           creators={creators}
           onPublish={(cid) => {
             setTab('publish');
             sessionStorage.setItem('co_preset_creator', cid);
           }}
-        />
+        /></>
       )}
     </div>
   );
@@ -179,6 +178,7 @@ function PublishTab(props: {
 }) {
   const { creators, posts, creatorById, reload, setError, setSuccess, busy, setBusy } = props;
   const [flow, setFlow] = useState<FlowType>('shoppable');
+  const [naturalSource,setNaturalSource]=useState<ContentPost>();
   const [pubKind, setPubKind] = useState<'video' | 'photo'>('video');
   const [creatorId, setCreatorId] = useState('');
   const [productId, setProductId] = useState('');
@@ -310,7 +310,7 @@ function PublishTab(props: {
           product_id: productId,
           anchor_title: anchorTitle,
         });
-        setSuccess('图文任务已保存为草稿。图文真发布在 TikTok Accounts API（申请中），任务先在队列待命，不会假装已发布。');
+        setSuccess('带货图文草稿已保存。可在任务列表复制到流量发布，另行确认账号和可见范围。');
         setImageUrls('');
         setKindFilter('photo');
         await reload();
@@ -405,26 +405,18 @@ function PublishTab(props: {
     });
   }, [posts, kindFilter, acctScope, creatorId, statusFilter, dateFilter, search]);
 
+  if (flow==='traffic') return <div><div className="toolbar"><div className="seg-ctrl"><button onClick={()=>setFlow('shoppable')}>带货内容</button><button className="active">流量内容</button></div></div>
+    <BusinessContent mode="publish" source={naturalSource}/></div>;
+
   return (
     <div className="co-publish-grid">
       {/* left: create form */}
       <div className="card co-form">
         <div className="seg-ctrl" style={{ width: '100%' }}>
           <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货内容</button>
-          <button className={flow === 'traffic' ? 'active' : ''} onClick={() => setFlow('traffic')}>流量内容</button>
+          <button onClick={() => {setNaturalSource(undefined);setFlow('traffic');}}>流量内容</button>
         </div>
 
-        {flow === 'traffic' ? (
-          <div className="co-empty" style={{ marginTop: 16 }}>
-            <div className="co-empty-title">流量内容发布（不挂车）</div>
-            <p className="muted" style={{ lineHeight: 1.7, margin: 0 }}>
-              不挂商品链接的自然内容发布走 TikTok Accounts API（TikTok API for Business），
-              开发者注册与应用已在申请中；审核通过并完成账号授权后，这里会开放与带货内容相同的发布表单。
-              现阶段请先用「带货内容」发布。
-            </p>
-          </div>
-        ) : (
-          <>
             <div className="co-field">
               <label>选择账号</label>
               <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
@@ -499,15 +491,13 @@ function PublishTab(props: {
               <div className="co-field">
                 <label className="req">图片 URL（每行一个，1–35 张）</label>
                 <textarea className="input" rows={5} value={imageUrls} onChange={(e) => setImageUrls(e.target.value)} placeholder={'https://…'} style={{ width: '100%' }} />
-                <div className="muted" style={{ fontSize: 12 }}>图文真发布在 TikTok Accounts API（申请中），任务先存为草稿待命。</div>
+                <div className="muted" style={{ fontSize: 12 }}>带货图文在此保存为草稿。自然流量发布不携带商品锚点。</div>
               </div>
             )}
 
             <button className="btn teal co-submit" onClick={() => void createTask()} disabled={busy !== ''}>
               {busy === 'create' ? '提交中…' : '创建发布任务'}
             </button>
-          </>
-        )}
       </div>
 
       {/* right: task list */}
@@ -586,6 +576,7 @@ function PublishTab(props: {
                     <td>{formatTime(p.created_at)}</td>
                     <td>
                       <button className="btn small" onClick={() => setPreviewPost(p)}>手机预览</button>{' '}
+                      {p.kind==='photo' && !!p.payload?.image_urls?.length && <button className="btn small" onClick={()=>{setNaturalSource(p);setFlow('traffic');}}>复制到流量发布</button>}{' '}
                       {p.payload?.studio && p.status==='pending_publish' && (p.kind==='photo' ? <span className="muted">图文待人工发布</span> : <>
                         {p.payload.precheck && p.precheck_status!=='passed' ? <button className="btn small" disabled={!!busy || !(p.creator_id || assignees[p.id]) || p.precheck_status==='rejected'} onClick={()=>void operate(p,'precheck')}>
                           {p.precheck_status==='checking'?'查询预检':'发起预检'}</button> : <button className="btn small teal" disabled={!!busy || !(p.creator_id || assignees[p.id])} onClick={()=>void operate(p,'publish')}>确认发布</button>}
@@ -798,7 +789,7 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
           <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货内容</button>
           <button className={flow === 'traffic' ? 'active' : ''} onClick={() => setFlow('traffic')}>流量内容</button>
         </div>
-        <div className="seg-ctrl">
+        {flow==='shoppable' && <>        <div className="seg-ctrl">
           <button className={range === '7' ? 'active' : ''} onClick={() => setRange('7')}>近 7 天</button>
           <button className={range === '30' ? 'active' : ''} onClick={() => setRange('30')}>近 30 天</button>
           <button className={range === 'custom' ? 'active' : ''} onClick={() => setRange('custom')}>自定义</button>
@@ -809,16 +800,13 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
             <input type="date" className="input" value={end} onChange={(e) => setEnd(e.target.value)} />
           </>
         )}
-        <button className="btn" onClick={() => void load()} disabled={busy || !shopId || flow === 'traffic'}>⟳ 刷新</button>
+        <button className="btn" onClick={() => void load()} disabled={busy || !shopId}>⟳ 刷新</button>
         <span className="spacer" />
-        <button className="btn" disabled={busy || flow === 'traffic' || (extractRows(perf).length === 0 && rangePosts.length === 0)} onClick={exportExcel}>⭳ 导出 CSV</button>
+        <button className="btn" disabled={busy || (extractRows(perf).length === 0 && rangePosts.length === 0)} onClick={exportExcel}>⭳ 导出 CSV</button></>}
       </div>
 
       {flow === 'traffic' ? (
-        <div className="co-empty big">
-          <div className="co-empty-title">暂无数据</div>
-          <div className="muted">流量内容（自然流量作品）的数据来自 TikTok Accounts API，开发者应用审核通过并完成账号授权后自动接入。</div>
-        </div>
+        <BusinessContent mode="perf"/>
       ) : (
         <>
           <div className="opt-stats-grid" style={{ margin: '14px 0' }}>
@@ -856,105 +844,6 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
 
 /* ---------------- 评论互动 ---------------- */
 
-function CommentsTab(props: {
-  creators: Creator[];
-  posts: ContentPost[];
-  creatorById: Map<string, Creator>;
-  goAccounts: () => void;
-}) {
-  const { creators, posts, creatorById, goAccounts } = props;
-  const [acct, setAcct] = useState<string>(''); // '' = 全部账号
-  const [acctSearch, setAcctSearch] = useState('');
-  const [postId, setPostId] = useState<string>(''); // '' = 全部内容
-  const [sort, setSort] = useState<'desc' | 'asc'>('desc');
-
-  const acctList = useMemo(
-    () => creators.filter((c) => !acctSearch || creatorName(c).toLowerCase().includes(acctSearch.toLowerCase())),
-    [creators, acctSearch],
-  );
-  const contentList = useMemo(() => {
-    const list = posts.filter((p) => !acct || p.creator_id === acct);
-    return [...list].sort((a, b) => (sort === 'desc' ? b.created_at.localeCompare(a.created_at) : a.created_at.localeCompare(b.created_at)));
-  }, [posts, acct, sort]);
-  const selectedPost = postId ? posts.find((p) => p.id === postId) : undefined;
-
-  return (
-    <div className="co-cols3">
-      {/* 账号列表 */}
-      <div className="card co-col">
-        <div className="co-col-head">
-          <strong>账号列表</strong>
-          <a href="#" onClick={(e) => { e.preventDefault(); goAccounts(); }}>授权管理</a>
-        </div>
-        <input className="input" placeholder="搜索账号名称" value={acctSearch} onChange={(e) => setAcctSearch(e.target.value)} style={{ width: '100%' }} />
-        <div className={`acct-item${acct === '' ? ' active' : ''}`} onClick={() => { setAcct(''); setPostId(''); }}>
-          <span>全部账号</span>
-          {acct === '' && <span className="acct-check">✓</span>}
-        </div>
-        {acctList.map((c) => (
-          <div key={c.id} className={`acct-item${acct === c.id ? ' active' : ''}`} onClick={() => { setAcct(c.id); setPostId(''); }}>
-            <SafeImg src={c.avatar_url || undefined} style={{ width: 28, height: 28, borderRadius: '50%', objectFit: 'cover' }} />
-            <span>{creatorName(c)}</span>
-            {acct === c.id && <span className="acct-check">✓</span>}
-          </div>
-        ))}
-        {acctList.length === 0 && <div className="co-empty small"><div className="muted">暂无匹配账号</div></div>}
-      </div>
-
-      {/* 内容列表 */}
-      <div className="card co-col">
-        <div className="co-col-head">
-          <strong>内容列表</strong>
-          <select className="input" value={sort} onChange={(e) => setSort(e.target.value as 'desc' | 'asc')} style={{ width: 130 }}>
-            <option value="desc">最新发布</option>
-            <option value="asc">最早发布</option>
-          </select>
-        </div>
-        <div className={`acct-item${postId === '' ? ' active' : ''}`} onClick={() => setPostId('')}>
-          <span>全部内容<span className="muted" style={{ display: 'block', fontSize: 12 }}>查看所有内容的评论</span></span>
-          {postId === '' && <span className="acct-check">✓</span>}
-        </div>
-        {contentList.map((p) => (
-          <div key={p.id} className={`acct-item${postId === p.id ? ' active' : ''}`} onClick={() => setPostId(p.id)}>
-            <SafeImg src={p.kind === 'photo' ? p.payload?.image_urls?.[0] : p.cover_url ?? undefined} style={{ width: 30, height: 40, objectFit: 'cover', borderRadius: 4 }} />
-            <span style={{ minWidth: 0 }}>
-              <span className="co-ellipsis">{p.caption || p.anchor_title || '（无标题）'}</span>
-              <span className="muted" style={{ display: 'block', fontSize: 12 }}>{creatorName(creatorById.get(p.creator_id || ''))} · {formatTime(p.created_at)}</span>
-            </span>
-            {postId === p.id && <span className="acct-check">✓</span>}
-          </div>
-        ))}
-        {contentList.length === 0 && <div className="co-empty small"><div className="muted">暂无内容</div></div>}
-      </div>
-
-      {/* 评论管理 */}
-      <div className="card co-col">
-        <div className="co-col-head">
-          <strong>评论管理</strong>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <select className="input" style={{ width: 130 }} disabled>
-              <option>按最新时间</option>
-            </select>
-            <div className="seg-ctrl small">
-              <button className="active">所有评论</button>
-              <button disabled>我的评论</button>
-            </div>
-          </div>
-        </div>
-        <div className="muted">共 0 条评论{selectedPost ? `（内容：${selectedPost.caption || selectedPost.anchor_title || '（无标题）'}）` : ''}</div>
-        <div className="co-empty" style={{ marginTop: 16 }}>
-          <div className="co-empty-title">暂无评论</div>
-          <p className="muted" style={{ lineHeight: 1.7, margin: 0 }}>
-            当前范围内还没有可管理的评论。评论数据来自 TikTok Accounts API（TikTok API for Business）：
-            开发者注册与应用已提交，审核通过并完成 TikTok 账号授权后，这里会显示所选内容的真实评论，
-            并支持回复、点赞、隐藏。在此之前不展示任何模拟评论。
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /* ---------------- 账号管理 ---------------- */
 
 function AccountsTab(props: { creators: Creator[]; onPublish: (creatorId: string) => void }) {
@@ -967,8 +856,7 @@ function AccountsTab(props: { creators: Creator[]; onPublish: (creatorId: string
         <button className="btn teal" onClick={() => navigate('/creators')}>＋ 添加账号（去授权）</button>
       </div>
       <p className="muted" style={{ marginTop: 0 }}>
-        这些账号通过 TikTok Shop 达人授权接入，可用于带货内容发布。TikTok Accounts API 审核通过后，
-        账号持有人授权的 TikTok 账号也会出现在这里，用于流量内容发布与评论互动。
+        TikTok Shop 达人账号用于挂商品锚点的带货内容发布。
       </p>
       <div className="tbl-wrap">
         <table className="tbl">
