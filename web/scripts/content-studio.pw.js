@@ -7,20 +7,25 @@ async page => {
   const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
-  let submitted=0, published=0, tasks=[];
-  const clip = await page.evaluate(async()=>{
-    const canvas=document.createElement('canvas'); canvas.width=32;canvas.height=32;
-    const stream=canvas.captureStream(10), recorder=new MediaRecorder(stream,{mimeType:'video/webm'});
-    const chunk=new Promise(resolve=>{recorder.ondataavailable=e=>resolve(e.data);});
-    recorder.start();canvas.getContext('2d').fillRect(0,0,32,32);
-    await new Promise(resolve=>setTimeout(resolve,250));recorder.stop();
-    const blob=await chunk;stream.getTracks().forEach(t=>t.stop());
-    return Array.from(new Uint8Array(await blob.arrayBuffer()));
-  });
+  let submitted=0, published=0, tasks=[], remixInput;
+  const clipUrl=origin+'/reference.webm';
+  // A one-second 18x32 VP8 clip. Headless canvas recording can yield a header without frames.
+  const clip=Buffer.from(
+    'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJvEU2bdLtNu4tTq4QVSalmU6yB5U27jFO' +
+    'rhBZUrmtTrIIBCk27jFOrhBJUw2dTrIIBSk27jFOrhBxTu2tTrIICWewBAAAAAAAAnAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABVJqWagKtex' +
+    'gw9CQE2AhExhdmZXQYRMYXZmRImIQI9AAAAAAAAWVK5ru64BAAAAAAAAMteBAXPFgQGcgQAitZyDdW5khoVWX1ZQOIOBASP' +
+    'jg4QO5rKA4AEAAAAAAAAGsIESuoEgElTDZ/5zcwEAAAAAAAAwY8ABAAAAAAAABGPFgQFnyAEAAAAAAAAYRaOHRU5DT0RFUk' +
+    'SHi0xhdmMgbGlidnB4c3MBAAAAAAAAOmPAAQAAAAAAAARjxYEBZ8gBAAAAAAAAIkWjiERVUkFUSU9ORIeUMDA6MDA6MDEuM' +
+    'DAwMDAwMDAwAAAfQ7Z1QIbngQCjvIEAAIDQAgCdASoSACAAAEcIhYWIhYSIAgICdaoD+AIIISmecP77aJf/PTNeYP8nP/25' +
+    'H+3I/25H/7bCAKOVgQD6ALEBAAEQEAAYABhYL/QACHAAo5WBAfQAsQEAARAQABgAGFgv9AAIcACjlYEC7gCxAQABEBAAGAA' +
+    'YWC/0AAhwABxTu2uRu4+zgQC3iveBAfGCAc3wgQM=','base64');
   await page.addInitScript(origin=>{if(location.origin===origin)localStorage.setItem('kxx_token','test');},origin);
   let playerLoads=0;
   await page.route(product.main_image_url, route=>route.fulfill({contentType:'image/svg+xml',
     body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="teal"/></svg>'}));
+  await page.route(clipUrl, route=>route.fulfill({contentType:'video/webm',body:clip}));
   await page.route('https://www.tiktok.com/player/**', route=>{
     const message=++playerLoads===1 ? {type:'onPlayerError',value:{errorCode:1001}} : {type:'onPlayerReady'};
     return route.fulfill({contentType:'text/html',body:'<script>parent.postMessage('+JSON.stringify({...message,'x-tiktok-player':true})+','+JSON.stringify(origin)+')</script>'});
@@ -32,7 +37,12 @@ async page => {
     else if(path==='/api/creators')data=[creator];
     else if(path==='/api/products')data={total:2,items:[product,{...product,id:'no-cover',title:'Without cover',main_image_url:null}]};
     else if(path==='/api/products/product')data=product;
-    else if(path==='/api/content/posts' && req.method()==='GET')data=posts;
+    else if(path==='/api/content/posts' && req.method()==='GET'){
+      const id=new URL(req.url()).searchParams.get('tiktok_video_id');
+      data=id==='22345678901234567'?[{id:'original',kind:'video',tiktok_video_id:id,payload:{studio:true}}]:id?[]:posts;
+    }
+    else if(path==='/api/content/studio/original/media')return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
+    else if(path==='/api/ai/videos'){remixInput=req.postDataJSON();data={id:'remix-task'};}
     else if(path==='/api/ai/tasks')data={items:tasks};
     else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:muse.id};
     else if(path==='/api/ai/video-models')data={models:[muse,sora],source:'gateway'};
@@ -54,7 +64,11 @@ async page => {
         payload:{studio:true,precheck:true,catalog_id:'product'},precheck_status:'checking',created_at:new Date().toISOString()});
       data={id:'submitted',status:'pending_publish'};
     }else if(path.endsWith('/action')){published++;data={};}
-    else if(path==='/api/analytics/bestselling')data={videos:[{id:'12345678901234567',title:'Fixture reference'}]};
+    else if(path==='/api/analytics/bestselling')data={videos:[
+      {id:'12345678901234567',title:'Fixture reference',video_url:'https://www.tiktok.com/@shop/video/12345678901234567'},
+      {id:'22345678901234567',title:'Archived reference'},
+      {play_url:clipUrl,title:'Direct reference',remix_prompt:'以特写开场。'}
+    ]};
     else return route.fulfill({status:404});
     await route.fulfill({json:{code:0,data}});
   });
@@ -71,7 +85,7 @@ async page => {
   await candidate.click();
   await page.waitForURL(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作'});
-  const reference=page.getByRole('button',{name:/Fixture reference/});
+  const reference=page.getByRole('button',{name:'预览 Fixture reference'});
   const assertPortrait=async locator=>{
     const box=await locator.boundingBox();
     if(!box || Math.abs(box.height - box.width * 16 / 9)>1)throw Error('Reference media must use a 9:16 frame');
@@ -82,6 +96,8 @@ async page => {
     await page.setViewportSize({width,height:950});
     await assertPortrait(reference);
     await assertPortrait(player);
+    const box=await page.getByRole('dialog',{name:'参考视频预览'}).boundingBox();
+    if(!box || box.width>360 || box.x<0 || box.y<0 || box.y+box.height>951)throw Error('Preview dialog must fit the viewport at phone size');
     if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Studio overflows the viewport');
     const toggle=await page.getByRole('checkbox',{name:'提交后进行视频预检'}).boundingBox();
     if(!toggle || toggle.width<toggle.height*1.5)throw Error('Precheck switch track is clipped');
@@ -90,7 +106,55 @@ async page => {
   await page.getByText('TikTok 已无法提供此视频。').waitFor();
   await page.getByRole('button',{name:'重新加载',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-player-actions [role=status]')?.textContent==='');
-  await page.getByRole('button',{name:'收起预览'}).click();
+  await page.keyboard.press('Escape');
+  if(!await reference.evaluate(el=>el===document.activeElement))throw Error('Preview close must return focus to its card');
+  await page.getByRole('button',{name:'预览 Direct reference'}).click();
+  await page.waitForFunction(()=>document.querySelector('.studio-reference-view video')?.readyState>=2);
+  await page.getByRole('button',{name:'关闭预览'}).click();
+  const script=page.getByLabel('视频脚本'), modeChoice=page.getByLabel('生成方式');
+  const usage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
+  await usage.getByRole('img',{name:'图片 1/10'}).waitFor();
+  await usage.getByRole('img',{name:'音频 0/10'}).waitFor();
+  await script.fill('保留原有脚本');
+  await modeChoice.selectOption('text');
+  await reference.click();
+  await page.getByRole('dialog').getByRole('button',{name:'复刻',exact:true}).click();
+  const prefix=await script.inputValue();
+  if(!prefix.startsWith('参考《Fixture reference》') || !prefix.endsWith('\n\n保留原有脚本') || await modeChoice.inputValue()!=='reference')throw Error('Incorrect remix prompt or mode');
+  await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
+  if(await script.inputValue()!==prefix)throw Error('Duplicate remix prompt');
+  await usage.getByRole('img',{name:'视频 1/10'}).waitFor();
+  await page.getByRole('button',{name:'生成视频',exact:true}).click();
+  await page.getByText('请先补充参考视频原片，或移除该素材后生成。').waitFor();
+  if(remixInput)throw Error('A public player page reached the generation endpoint');
+  await page.getByRole('button',{name:'补充原片'}).click();
+  const original=page.getByRole('dialog',{name:'补充视频原片'});
+  await original.getByLabel('视频文件直链').fill('https://www.tiktok.com/@foo/video/12345678901234567');
+  await original.getByRole('button',{name:'使用直链'}).click();
+  await original.getByRole('alert').waitFor();
+  await original.getByLabel('视频文件直链').fill(clipUrl);
+  await original.getByRole('button',{name:'使用直链'}).click();
+  const generation=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
+  await page.getByRole('button',{name:'生成视频',exact:true}).click();
+  await generation;
+  if(remixInput.prompt!==prefix || remixInput.assets[1]?.url!==clipUrl)throw Error('Incorrect resolved remix payload');
+  await page.getByRole('button',{name:'复刻 Archived reference'}).click();
+  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
+  await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
+  await page.getByRole('button',{name:'补充原片'}).click();
+  await original.getByLabel('上传原片').setInputFiles({name:'original.webm',mimeType:'video/webm',buffer:Buffer.from(clip)});
+  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
+  await page.getByRole('button',{name:'复刻 Direct reference'}).click();
+  if(await script.inputValue()!=='以特写开场。\n\n保留原有脚本' || await page.locator('.studio-material-tile video').getAttribute('src')!==clipUrl)throw Error('Failed to replace remix source or prefix');
+  await page.getByRole('button',{name:'移除素材 2'}).click();
+  await usage.getByRole('img',{name:'视频 0/10'}).waitFor();
+  await page.getByLabel('视频模型').selectOption(sora.id);
+  await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
+  if(await usage.getByRole('img').count()!==1 || await page.locator('.material-video').count() || await script.inputValue()!==prefix)throw Error('Unsupported video model must only receive the prefix');
+  await script.fill('a'.repeat(4000));
+  await page.getByRole('button',{name:'复刻 Direct reference'}).click();
+  if((await script.inputValue()).length!==4000 || !(await script.inputValue()).startsWith('aaaa'))throw Error('Remix must preserve long scripts');
+  await page.getByLabel('视频模型').selectOption(muse.id);
   await history.getByText('历史图文 13',{exact:true}).click();
   await history.getByRole('button',{name:'返回列表'}).click();
   if(!await history.locator('.studio-phone-body').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History should scroll inside phone');

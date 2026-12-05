@@ -104,16 +104,22 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert submit({**manual,'request_id': str(uuid4()),'mode':'photo','images':['https://example.test/p.jpg']})['code'] == 0
         posts = request('/api/content/posts', token=token)[1]['data']
         assert any(p['id'] == manual['request_id'] and p['creator_id'] is None for p in posts)
+        platform_id = '7123456789012345678'
+        sql(f"UPDATE content_posts SET tiktok_video_id='{platform_id}' WHERE id='{meta['request_id']}'")
+        lookup = '/api/content/posts?kind=video&tiktok_video_id=' + platform_id
+        assert [p['id'] for p in request(lookup, token=token)[1]['data']] == [meta['request_id']]
+        assert not request(lookup, token=other_token)[1]['data']
         assert request(f'/api/content/posts?product_id={product}', token=token)[1]['data']
         assert not request(f'/api/content/posts?product_id={uuid4()}', token=token)[1]['data']
         assert request(f'/api/ai/tasks?product_id={product}&studio=true', token=token)[1]['data']['items'][0]['id'] == job
         assert not request('/api/ai/tasks?offset=100&studio=true', token=token)[1]['data']['items']
         custom = {**generation, 'request_id': str(uuid4()), 'model': 'sd-2-5', 'duration': 30, 'mode': 'reference',
-                  'assets': [{'kind': 'image', 'url': 'https://example.test/item.jpg'}, {'kind':'audio', 'url':'https://example.test/music.mp3'}]}
+                  'assets': [{'kind': 'image', 'url': 'https://example.test/item.jpg'}, {'kind':'audio', 'url':'https://example.test/music.mp3'},
+                             {'kind': 'video', 'url': 'https://example.test/reference.mp4'}]}
         assert request('/api/ai/videos', 'POST', custom, token)[0] == 200
         sent = json.loads(calls[-1][1])
         assert sent['model'] == 'sd-2-5' and sent['mode'] == 'reference_material' and sent['duration'] == 30
-        assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio']
+        assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio', 'reference_video']
         assert request('/api/ai/videos', 'POST', {**custom, 'model':'sora-2'}, token)[0] == 400
         assert request('/api/ai/settings', token=token)[1]['data']['video_model'] == 'ci-video'
         photo = bytes.fromhex('89504e470d0a1a0a') + b'ci'
