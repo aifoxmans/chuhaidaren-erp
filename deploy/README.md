@@ -72,3 +72,5 @@ Actions 页手动运行 workflow，在 `deploy_existing_sha` 填完整 commit SH
 平台管理员可在「平台管理」填写 Business 应用 ID、密钥和账号持有人授权网址。首次部署也支持仓库 Secret `TIKTOK_BUSINESS_APP_CONFIG`，其 JSON 字段为 `app_id`、`secret`、`authorize_url`。工作流通过 SSH 标准输入初始化数据库中缺失的配置。后续密钥轮换从平台管理保存。
 
 在开发者后台登记 `https://erp.kuaxixing.com/auth/tiktok-business/callback/`，保留结尾斜线。各租户在「内容运营 → 账号管理」发起连接，在同一浏览器登录目标 TikTok 账号并确认授权。Shop 达人和广告主授权分别使用各自的凭据。
+
+生产容器通过 `erp-egress:10809` 访问 TikTok Business API。`erp-egress` 解析至部署节点的 Docker 网关，TLS 在 ERP 和 TikTok 之间完成。迁移部署时，可用 `TIKTOK_BUSINESS_PROXY_URL` 指定该节点可达的代理，已确认直连可用时将此变量设为空字符串。开发环境默认使用现有网络设置。

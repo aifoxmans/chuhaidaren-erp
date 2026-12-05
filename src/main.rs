@@ -20,6 +20,7 @@ pub struct AppState {
     pub pool: sqlx::PgPool,
     pub config: Config,
     pub http: reqwest::Client,
+    pub business_http: reqwest::Client,
 }
 
 #[tokio::main]
@@ -37,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         pool,
         config: config.clone(),
         http: reqwest::Client::new(),
+        business_http: routes::business::http_client(std::env::var("TIKTOK_BUSINESS_PROXY_URL").ok().as_deref())?,
     };
     if std::env::args().nth(1).as_deref()==Some("--seed-business-app"){
         return routes::business::seed_from_stdin(&state).await;
