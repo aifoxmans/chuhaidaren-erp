@@ -15,6 +15,8 @@ def run(first, other, request, sql):
         return
     scope = 'user.info.basic,user.info.username,user.info.stats,user.insights,video.list,video.insights,comment.list,comment.list.manage,video.publish,video.upload'
     calls = []
+    proxied = []
+    local_proxy = {'mode':'custom','url':'http://127.0.0.1:18129'}
     callback = 'https://erp.kuaxixing.com/auth/tiktok-business/callback/'
     authorize = 'https://www.tiktok.com/v2/auth/authorize?' + urlencode(dict(client_key='public', response_type='code', scope=scope, redirect_uri=callback))
 
@@ -28,6 +30,9 @@ def run(first, other, request, sql):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length']))) if self.command == 'POST' else {}
             params = parse_qs(url.query)
             calls.append(name)
+            if url.scheme:
+                assert url.hostname=='127.0.0.1' and url.port==18129
+                proxied.append(name)
             if url.path in ('/api/v2/token/get','/authorization/202309/shops'):
                 if url.path.endswith('token/get'):
                     assert params['app_secret']==['ci-shop-secret']
@@ -133,7 +138,7 @@ def run(first, other, request, sql):
         status, created=request('/api/platform-apps','POST',shop_config,admin)
         assert status==200,created
         shop_app=created['data']['id']
-        assert request('/api/platform-apps/'+shop_app,'PUT',{**shop_config,'app_secret':'','proxy':{'mode':'direct'}},admin)[0]==200
+        assert request('/api/platform-apps/'+shop_app,'PUT',{**shop_config,'app_secret':'','proxy':local_proxy},admin)[0]==200
         assert 'ci-shop-secret' not in str(request('/api/platform-apps',token=admin)[1])
         def options(t,kind='seller'):
             return [a['id'] for a in request('/api/shops/tiktok/apps?kind='+kind,token=t)[1]['data']]
@@ -152,6 +157,7 @@ def run(first, other, request, sql):
             response.read()
             return response.getheader('Location')
         assert seller_callback()=='/shops?authorized=1'
+        assert 'api/v2/token/get' in proxied and 'authorization/202309/shops' in proxied
         assert seller_callback()=='/shops?authorized=0'
         seller.close()
         assert sql(f"SELECT shop_id_external FROM shops WHERE platform_app_id='{shop_app}'")=='allow'
@@ -172,6 +178,11 @@ def run(first, other, request, sql):
             response=browser.getresponse()
             response.read()
             return parse_qs(urlsplit(response.getheader('Location')).query)
+        state,cookie=start_flow()
+        restricted={**app,'secret':'','allowed_tenants':[other_tenant],'proxy':local_proxy}
+        assert request('/api/business/app','PUT',restricted,admin)[0]==200
+        assert visit(state,cookie)['reason']==['app_config']
+        assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant]},admin)[0]==200
         state,cookie=start_flow()
         second_state,second_cookie=start_flow()
         assert cookie.split('=')[0]!=second_cookie.split('=')[0]
@@ -203,7 +214,14 @@ def run(first, other, request, sql):
         sql(f"UPDATE business_accounts SET expires_at=now() WHERE id='{id}'")
         assert request(base+'/videos',token=token)[1]['data']['cursor']=='9007199254740997'
         assert calls.count('tt_user/oauth2/refresh_token')==1
+        assert {'tt_user/oauth2/token','tt_user/oauth2/refresh_token','business/video/list'}<=set(proxied)
+        assert request('/api/business/app','PUT',restricted,admin)[0]==200
+        assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
+        assert request(base+'/videos',token=token)[0]==404
+        assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant],'proxy':{'mode':'direct'}},admin)[0]==200
+        used=len(proxied)
         assert request(base+'/insights?days=7',token=token)[1]['data']['metrics'][0]['video_views']==12
+        assert len(proxied)==used
         assert request(base+'/comments?video_id=987',token=token)[1]['data']['comments'][0]['comment_id']=='321'
         assert request(base+'/comments?video_id=987&comment_id=321',token=token)[0]==200
         for action in ('create','reply','like','unlike','hide','unhide','delete'):

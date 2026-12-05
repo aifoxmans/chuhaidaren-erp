@@ -29,7 +29,7 @@ pub fn http_client(proxy: Option<&str>) -> anyhow::Result<reqwest::Client> {
         if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
             return Err(invalid());
         }
-        client = client.proxy(reqwest::Proxy::https(url).map_err(|_| invalid())?);
+        client = client.proxy(reqwest::Proxy::all(url).map_err(|_| invalid())?);
     } else if proxy.is_some() {
         client = client.no_proxy();
     }
