@@ -77,16 +77,16 @@ export function VideoParameters({v,models,defaultId,onModelChange}:{v:Draft;mode
   const p = v.profile;
   return <div className="studio-parameters" role="group" aria-labelledby="studio-parameters-title">
     <h3 id="studio-parameters-title">生成参数</h3>
-    <label className="studio-wide-param">视频模型<select className="input" value={v.id}
+    <label className="studio-wide-param">视频模型<select className="input" aria-label="视频模型" value={v.id}
       onChange={e=>{v.setModel(e.target.value === defaultId ? '' : e.target.value);onModelChange();}}>
       {!p && <option value={v.id}>{v.id || '正在读取模型…'}</option>}
       {models.map(m=><option key={m.id} value={m.id}>{m.id}{m.id===defaultId?'（默认）':''}</option>)}</select></label>
     {p && <>
-      <label className="studio-wide-param">生成方式<select className="input" value={v.mode} onChange={e=>v.setMode(e.target.value as VideoMode)}>
+      <label className="studio-wide-param">生成方式<select className="input" aria-label="生成方式" value={v.mode} onChange={e=>v.setMode(e.target.value as VideoMode)}>
         {p.modes.map(m=><option key={m} value={m}>{m==='frames' && p.frames===1 ? '首帧生成' : modeNames[m]}</option>)}</select></label>
-      <label>画面比例<select className="input" value={v.ratio} onChange={e=>v.setRatio(e.target.value)}>{p.ratios.map(x=><option key={x}>{x}</option>)}</select></label>
-      <label>分辨率<select className="input" value={v.resolution} onChange={e=>v.setResolution(e.target.value)}>{p.resolutions.map(x=><option key={x}>{x}</option>)}</select></label>
-      <label>时长<select className="input" value={v.duration} onChange={e=>v.setDuration(Number(e.target.value))}>{p.durations.map(x=><option key={x} value={x}>{x} 秒</option>)}</select></label>
+      <label>画面比例<select className="input" aria-label="画面比例" value={v.ratio} onChange={e=>v.setRatio(e.target.value)}>{p.ratios.map(x=><option key={x}>{x}</option>)}</select></label>
+      <label>分辨率<select className="input" aria-label="分辨率" value={v.resolution} onChange={e=>v.setResolution(e.target.value)}>{p.resolutions.map(x=><option key={x}>{x}</option>)}</select></label>
+      <label>时长<select className="input" aria-label="时长" value={v.duration} onChange={e=>v.setDuration(Number(e.target.value))}>{p.durations.map(x=><option key={x} value={x}>{x} 秒</option>)}</select></label>
     </>}
   </div>;
 }
@@ -105,7 +105,10 @@ export function VideoMaterials({v}:{v:Draft}) {
     if (!fits(next,v.limits)) {setError('已达到当前模型的素材数量或类型上限。');return;}
     v.setDraft(next);setError('');setRemote('');
   }
-  function choose(index?:number) {replaceIndex.current=index;picker.current?.click();}
+  function choose(index?:number) {
+    replaceIndex.current=index;
+    if (picker.current) {picker.current.multiple=index===undefined;picker.current.click();}
+  }
   return <div className="studio-asset-panel">
     <div className="studio-field-head"><strong>{v.mode==='frames'?'首尾帧素材':'参考素材'}</strong><small className="studio-count">{v.assets.length} / {v.limits.total}</small></div>
     <small className="muted">{v.mode==='frames' ? (v.limits.total===2?'第一张作为首帧，第二张作为尾帧。':'第一张作为首帧。') :
@@ -115,6 +118,9 @@ export function VideoMaterials({v}:{v:Draft}) {
         a.kind==='video'?<video src={a.url} controls playsInline preload="metadata"/>:<audio src={a.url} controls preload="metadata"/>}
       <small>{v.mode==='frames'?(i?'尾帧':'首帧'):(i+1)+' · '+kindNames[a.kind]}</small>
       <div><button type="button" aria-label={'替换素材 '+(i+1)} onClick={()=>choose(i)}>替换</button>
+        {v.assets.length>1 && <button type="button" aria-label={'前移素材 '+(i+1)} disabled={i===0} onClick={()=>{
+          const next=[...v.assets];[next[i],next[i-1]]=[next[i-1],next[i]];v.setDraft(next);
+        }}>前移</button>}
         <button type="button" aria-label={'移除素材 '+(i+1)} onClick={()=>{v.setDraft(v.assets.filter((_,j)=>i!==j));setError('');}}>移除</button></div>
     </li>)}</ol>}
     <input type="file" ref={picker} hidden multiple={true} accept={accept} aria-label="上传参考素材" onChange={e=>{
