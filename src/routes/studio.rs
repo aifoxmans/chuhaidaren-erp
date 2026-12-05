@@ -1,4 +1,5 @@
 use super::content::{load_creator_ctx, log_ctx};
+use super::video_models::{self, Asset};
 use crate::{
     ai,
     auth::AuthUser,
@@ -11,8 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Sha256;
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -47,6 +50,12 @@ pub struct Generation {
     duration: u8,
     first_frame: Option<String>,
     last_frame: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assets: Vec<Asset>,
 }
 
 pub async fn generate(
@@ -54,11 +63,187 @@ pub async fn generate(
     user: AuthUser,
     Json(input): Json<Generation>,
 ) -> ApiResult<Json<Value>> {
-    if input.prompt.trim().is_empty()
-        || input.prompt.chars().count() > 4000
+    generate_task(&state, user, input, Vec::new()).await
+}
+
+struct Upload {
+    slot: usize,
+    mime: String,
+    bytes: axum::body::Bytes,
+}
+
+fn valid_media_header(mime: &str, data: &[u8]) -> bool {
+    let iso = data.get(4..8) == Some(b"ftyp");
+    let riff = data.starts_with(b"RIFF");
+    match mime {
+        "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/webp" => riff && data.get(8..12) == Some(b"WEBP"),
+        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "image/avif" => {
+            iso && data
+                .get(8..32.min(data.len()))
+                .is_some_and(|b| b.windows(4).any(|v| v == b"avif" || v == b"avis"))
+        }
+        "video/mp4" | "video/quicktime" | "audio/mp4" => iso,
+        "video/webm" | "audio/webm" => data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "audio/mpeg" | "audio/aac" => {
+            data.starts_with(b"ID3")
+                || data
+                    .get(..2)
+                    .is_some_and(|v| v[0] == 0xff && v[1] & 0xe0 == 0xe0)
+        }
+        "audio/wav" | "audio/x-wav" => riff && data.get(8..12) == Some(b"WAVE"),
+        "audio/ogg" => data.starts_with(b"OggS"),
+        "audio/flac" => data.starts_with(b"fLaC"),
+        _ => false,
+    }
+}
+
+pub async fn generate_with_files(
+    State(state): State<AppState>,
+    user: AuthUser,
+    mut mp: Multipart,
+) -> ApiResult<Json<Value>> {
+    let mut input = None;
+    let mut uploads = Vec::new();
+    let mut total_bytes = 0;
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|_| ApiError::bad("无法读取素材，合计上限为 100 MB"))?
+    {
+        if field.name() == Some("metadata") && input.is_none() {
+            input = Some(
+                serde_json::from_str(
+                    &field
+                        .text()
+                        .await
+                        .map_err(|_| ApiError::bad("生成参数无效"))?,
+                )
+                .map_err(|_| ApiError::bad("生成参数无效"))?,
+            );
+            continue;
+        }
+        let slot = field
+            .name()
+            .and_then(|s| s.strip_prefix("file-"))
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(|| ApiError::bad("上传素材编号无效"))?;
+        let mime = field.content_type().unwrap_or_default().to_string();
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|_| ApiError::bad("无法读取素材文件"))?;
+        total_bytes += bytes.len();
+        if !valid_media_header(&mime, &bytes) {
+            return Err(ApiError::bad("素材文件格式与内容不匹配"));
+        }
+        if bytes.is_empty()
+            || bytes.len() > 40 * 1024 * 1024
+            || total_bytes > MAX_VIDEO
+            || uploads.len() >= 50
+        {
+            return Err(ApiError::bad(
+                "素材不能为空，单个上限 40 MB，合计上限 100 MB",
+            ));
+        }
+        uploads.push(Upload { slot, mime, bytes });
+    }
+    generate_task(
+        &state,
+        user,
+        input.ok_or_else(|| ApiError::bad("缺少生成参数"))?,
+        uploads,
+    )
+    .await
+}
+
+pub async fn asset_media(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> ApiResult<Response> {
+    let (mime, bytes): (String, Vec<u8>) =
+        sqlx::query_as("SELECT mime,media FROM studio_video_assets WHERE token=$1")
+            .bind(token)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| ApiError::not_found("素材不存在"))?;
+    let mut response = media_response(&mime, bytes);
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        "sandbox; default-src 'none'".parse().unwrap(),
+    );
+    Ok(response)
+}
+
+async fn generate_task(
+    state: &AppState,
+    user: AuthUser,
+    mut input: Generation,
+    uploads: Vec<Upload>,
+) -> ApiResult<Json<Value>> {
+    let settings = ai::load_settings(state, user.tenant_id).await?;
+    let model = input
+        .model
+        .as_deref()
+        .unwrap_or(&settings.video_model)
+        .trim()
+        .to_owned();
+    if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
+        return Err(ApiError::bad("请选择视频模型"));
+    }
+    let id = input.request_id;
+    let mut files = Vec::new();
+    for upload in uploads {
+        let asset = input
+            .assets
+            .get_mut(upload.slot)
+            .ok_or_else(|| ApiError::bad("素材编号不存在"))?;
+        if asset.url != format!("upload:{}", upload.slot)
+            || Some(asset.kind.as_str()) != upload.mime.split('/').next()
+        {
+            return Err(ApiError::bad("素材与上传文件不匹配"));
+        }
+        // A retry produces the same private capability URL for this exact file and task.
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(state.config.jwt_secret.as_bytes()).expect("HMAC key");
+        mac.update(user.tenant_id.as_bytes());
+        mac.update(id.as_bytes());
+        mac.update(&(upload.slot as u64).to_be_bytes());
+        mac.update(upload.mime.as_bytes());
+        mac.update(&upload.bytes);
+        let token = hex::encode(mac.finalize().into_bytes());
+        asset.url = format!(
+            "{}/api/ai/video-assets/{}",
+            state.config.public_base_url.trim_end_matches('/'),
+            token
+        );
+        files.push((token, upload));
+    }
+    if let Some(mode) = &input.mode {
+        video_models::profile(&model).check(
+            mode,
+            &input.ratio,
+            &input.resolution,
+            input.duration,
+            &input.assets,
+        )?;
+        if input.first_frame.is_some()
+            || input.last_frame.is_some()
+            || input.assets.iter().any(|a| !web_url(&a.url))
+        {
+            return Err(ApiError::bad("素材地址无效"));
+        }
+    } else if !input.assets.is_empty()
         || !matches!(input.ratio.as_str(), "9:16" | "16:9" | "1:1")
         || !matches!(input.resolution.as_str(), "720p" | "1080p")
         || !(4..=15).contains(&input.duration)
+    {
+        return Err(ApiError::bad("请检查视频参数"));
+    }
+    if input.prompt.trim().is_empty()
+        || input.prompt.chars().count() > 4000
         || input
             .first_frame
             .iter()
@@ -68,25 +253,22 @@ pub async fn generate(
     {
         return Err(ApiError::bad("请检查提示词、视频参数和首尾帧地址"));
     }
-    let settings = ai::load_settings(&state, user.tenant_id).await?;
-    if settings.video_model.trim().is_empty() {
-        return Err(ApiError::bad("请先在 AI 设置填写视频模型"));
-    }
-    let product = product_context(&state, user.tenant_id, input.product_id).await?;
-    let id = input.request_id;
+    let product = product_context(state, user.tenant_id, input.product_id).await?;
+    let mut tx = state.pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO ai_tasks (id,tenant_id,kind,model,input_ref,status,studio_input)
         VALUES ($1,$2,'video',$3,$4,'queued',$5) ON CONFLICT(id) DO NOTHING",
     )
     .bind(id)
     .bind(user.tenant_id)
-    .bind(&settings.video_model)
+    .bind(&model)
     .bind(input.product_id.to_string())
     .bind(json!(&input))
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if inserted == 0 {
+        tx.rollback().await?;
         let existing: Option<Value> = sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
             .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
         if existing.as_ref() != Some(&json!(&input)) {
@@ -94,7 +276,19 @@ pub async fn generate(
         }
         return Ok(ok(json!({"id":id})));
     }
-    let mut payload = json!({"model":settings.video_model,"prompt":format!("{}\n{}", product.title, input.prompt.trim()),
+    for (token, upload) in files {
+        sqlx::query(
+            "INSERT INTO studio_video_assets(token,task_id,mime,media) VALUES ($1,$2,$3,$4)",
+        )
+        .bind(token)
+        .bind(id)
+        .bind(upload.mime)
+        .bind(upload.bytes.as_ref())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    let mut payload = json!({"model":model,"prompt":format!("{}\n{}", product.title, input.prompt.trim()),
         "mode":if input.first_frame.is_some() {"i2v"} else {"t2v"}, "seconds":input.duration.to_string(),
         "duration":input.duration,"size":input.resolution,"resolution":input.resolution,"aspect_ratio":input.ratio,
         "parameters":{"duration":input.duration,"resolution":input.resolution,"ratio":input.ratio,"aspect_ratio":input.ratio}});
@@ -108,7 +302,10 @@ pub async fn generate(
             payload[key] = json!(last);
         }
     }
-    match ai::submit_task(&state, &settings, "video", payload).await {
+    if let Some(mode) = &input.mode {
+        video_models::apply_assets(&mut payload, &model, mode, &input.assets);
+    }
+    match ai::submit_task(state, &settings, "video", payload).await {
         Ok(remote) => {
             sqlx::query("UPDATE ai_tasks SET gateway_task_id=$2, updated_at=now() WHERE id=$1")
                 .bind(id)

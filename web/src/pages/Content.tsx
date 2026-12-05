@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, imgSrc } from '../api';
-import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop } from '../api';
+import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop, VideoProfile } from '../api';
 import { ErrorBox, SafeImg, StatusBadge } from '../components';
 import { HistoryPhone, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import { isHttpUrl } from '../validation';
 import '../studio.css';
 import { useStudioHistory } from '../useStudioHistory';
+import { useVideoDraft, VideoMaterials, VideoParameters } from '../StudioVideo';
 
 type Mode = 'ai' | 'upload' | 'photo';
 const modes: [Mode,string][] = [['ai','AI 视频'],['upload','上传视频'],['photo','图文编辑']];
@@ -60,6 +61,8 @@ export default function Content() {
   const [shops,setShops] = useState<Shop[]>([]);
   const [creators,setCreators] = useState<Creator[]>([]);
   const [model,setModel] = useState('');
+  const [models,setModels] = useState<VideoProfile[]>([]);
+  const [catalogSource,setCatalogSource] = useState('');
   const [configured,setConfigured] = useState(false);
   const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id);
   const [error,setError] = useState('');
@@ -69,7 +72,8 @@ export default function Content() {
     const onError = (e:unknown)=>{if(active)setError(errorMessage(e));};
     api.shops().then(s=>{if(active)setShops(s);}).catch(onError);
     api.creators().then(c=>{if(active)setCreators(c);}).catch(onError);
-    api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url && s.video_model));}}).catch(onError);
+    api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError);
+    api.videoModels().then(c=>{if(active){setModels(c.models);setCatalogSource(c.source);}}).catch(onError);
     return ()=>{active=false;};
   },[reload]);
   const [productError,setProductError] = useState('');
@@ -92,24 +96,20 @@ export default function Content() {
     </header>
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
-      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} configured={configured}
+      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured}
         posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
   </div>;
 }
 
 interface StudioProps {
-  product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
+  product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
 }
-function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({product,shops,creators,model,models,catalogSource,configured,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   const [prompt,setPrompt] = useState('');
-  const [ratio,setRatio] = useState('9:16');
-  const [resolution,setResolution] = useState('720p');
-  const [duration,setDuration] = useState(5);
-  const [first,setFirst] = useState('');
-  const [last,setLast] = useState('');
+  const video = useVideoDraft(product,model,models);
   const [taskId,setTaskId] = useState('');
   const [file,setFile] = useState<File>();
   const [images,setImages] = useState<string[]>([]);
@@ -128,17 +128,24 @@ function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,re
   const task = tasks.find(t=>t.id===taskId);
   const gallery = product?.images?.length ? product.images : product?.main_image_url ? [product.main_image_url] : [];
   const pickTask = (t:AiTask)=>{setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError(''); if(t.studio_input){
-    const g=t.studio_input;setPrompt(g.prompt);setRatio(g.ratio);setResolution(g.resolution);setDuration(g.duration);setFirst(g.first_frame || '');setLast(g.last_frame || '');
+    setPrompt(t.studio_input.prompt);video.restore(t);
   }};
   async function generate() {
     if(!product || !prompt.trim()){setMaterialError('请先选择商品并填写视频脚本。');return;}
-    if((first && !isHttpUrl(first)) || (last && (!first || !isHttpUrl(last)))){setMaterialError('请填写有效的首帧和尾帧图片地址，尾帧需要搭配首帧。');return;}
+    if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
+    if(video.mode!=='text' && !video.assets.length){setMaterialError('请添加当前生成方式所需的素材。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
-    const input = {product_id:product.id,prompt:prompt.trim(),ratio,resolution,duration,first_frame:first || undefined,last_frame:last || undefined};
-    const signature=JSON.stringify(input);
+    const input = {product_id:product.id,prompt:prompt.trim(),model:video.id,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
+      assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
+    const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
     if(genKey.current.payload!==signature) genKey.current={payload:signature,id:crypto.randomUUID()};
     try {
-      const r=await api.generateVideo({...input,request_id:genKey.current.id});setTaskId(r.id);await refresh();
+      const metadata={...input,request_id:genKey.current.id};
+      const form=new FormData();
+      video.assets.forEach((a,i)=>{if(a.file)form.append('file-'+i,a.file);});
+      form.append('metadata',JSON.stringify(metadata));
+      const r=video.assets.some(a=>a.file) ? await api.generateVideoWithFiles(form) : await api.generateVideo(metadata);
+      setTaskId(r.id);await refresh();
       genKey.current.payload='';
     } catch(e){setMaterialError(errorMessage(e));await refresh();} finally{setBusy('');}
   }
@@ -205,31 +212,16 @@ function Studio({product,shops,creators,model,configured,posts,tasks,onSelect,re
                 <textarea id="studio-prompt" className="input studio-script" maxLength={4000} value={prompt}
                   onChange={e => setPrompt(e.target.value)} placeholder="描述商品的使用场景、镜头动作和旁白…"/>
               </div>
-              <div className="studio-parameters" role="group" aria-labelledby="studio-parameters-title">
-                <h3 id="studio-parameters-title">生成参数</h3>
-                <label>画面比例<select className="input" value={ratio} onChange={e => setRatio(e.target.value)}>
-                  {['9:16','16:9','1:1'].map(r => <option key={r}>{r}</option>)}</select></label>
-                <label>分辨率<select className="input" value={resolution} onChange={e => setResolution(e.target.value)}>
-                  {['720p','1080p'].map(r => <option key={r}>{r}</option>)}</select></label>
-                <label>时长<select className="input" value={duration} onChange={e => setDuration(Number(e.target.value))}>
-                  {[4,5,6,8,10,12,15].map(n => <option value={n} key={n}>{n} 秒</option>)}</select></label>
-              </div>
+              <VideoParameters v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');}}/>
             </div>
-            <details className="studio-frames">
-              <summary>首尾帧参考图 <small>{first ? '已选择首帧' : '可选'}</small></summary>
-              <div className="studio-inputs">
-                <label>首帧图片 URL<input className="input" type="url" value={first} onChange={e => setFirst(e.target.value)}/></label>
-                <label>尾帧图片 URL<input className="input" type="url" value={last} onChange={e => setLast(e.target.value)}/></label>
-              </div>
-              {!!gallery.length && <button className="btn small" onClick={() => setFirst(gallery[0])}>用商品主图作首帧</button>}
-            </details>
+            {video.mode && video.mode!=='text' && <VideoMaterials key={video.id+video.mode} v={video}/>}
             <div className="studio-generation-bar">
-              <div className="studio-model"><small>视频模型</small><strong>{model || '未配置'}</strong></div>
+              {catalogSource==='presets' && configured && <small className="muted">网关模型目录暂不可用，当前显示预设模型。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
-              <button className="btn teal" disabled={!configured || !product || !prompt.trim() || generating}
+              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || generating}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
-            {!configured && <p className="studio-notice">请在 AI 设置中配置网关、API Key 和视频模型。</p>}
+            {!configured && <p className="studio-notice">请在 AI 设置中配置网关和 API Key。</p>}
             {task?.error && <ErrorBox message={task.error}/>}
             {task && finishedVideo(task) && <VideoPlayer task={task}/>}
           </>}
