@@ -805,7 +805,7 @@ export const api = {
     }
     return body.data;
   },
-  contentPosts: (params?: { status?: string; kind?: string; product_id?: string; offset?: number }) =>
+  contentPosts: (params?: { status?: string; kind?: string; product_id?: string; tiktok_video_id?: string; offset?: number }) =>
     request<ContentPost[]>(`/api/content/posts${qs(params ?? {})}`),
   studioSubmit: (form: FormData) => request<{ id: string; status: string; warning?: string }>('/api/content/studio', { method: 'POST', body: form }),
   studioAction: (id: string, action: 'publish' | 'precheck', creator_id?: string) =>

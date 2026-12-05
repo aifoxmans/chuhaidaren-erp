@@ -7,6 +7,7 @@ import { SafeImg } from './components';
 import { isHttpUrl } from './validation';
 import { useDialog } from './hooks';
 import { MaterialIcon, StudioMaterialTile } from './StudioMaterialTile';
+import { findShopOriginal, isTikTokPage, type StudioReference } from './studioReference';
 
 const modeNames = {reference:'参考素材生成',frames:'首尾帧生成',text:'文生视频'};
 const kindNames = {image:'图片',video:'视频',audio:'音频'};
@@ -15,7 +16,7 @@ const fileTypes = {
   video:'video/mp4,video/quicktime,video/webm',
   audio:'audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/aac',
 };
-type DraftAsset = VideoAsset & {key:string;file?:File};
+type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference};
 type Limits = Record<MediaKind,number> & {total:number};
 
 function fits(assets: DraftAsset[], limits: Limits) {
@@ -46,6 +47,22 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const initial:DraftAsset[] = gallery.slice(0,mode === 'frames' ? 1 : limits.image).map((url,i) => ({key:'product-'+i,url,kind:'image'}));
   const assets:DraftAsset[] = [];
   for (const a of draft ?? initial) { if (fits([...assets,a],limits)) assets.push(a); }
+  const pending = assets.find(a=>a.reference && !a.url);
+
+  // A ranking can identify a published clip even when it omits the media URL.
+  useEffect(()=>{
+    const videoId=pending?.reference?.videoId;
+    if (!pending || !videoId) return;
+    const key=pending.key, controller=new AbortController();
+    // The tile accepts a user-supplied original when the shop has no usable copy.
+    void findShopOriginal(videoId,controller.signal).then(source=>{
+      if (!source || controller.signal.aborted || (source instanceof File && source.size>40*1024*1024)) return;
+      const original=typeof source==='string' ? {url:source} : {url:URL.createObjectURL(source),file:source};
+      if (original.file) urls.current.add(original.url);
+      setDraft(items=>items?.map(a=>a.key===key && !a.url ? {...a,...original} : a) ?? null);
+    }).catch(()=>{});
+    return ()=>controller.abort();
+  },[pending?.key,pending?.reference?.videoId]);
 
   useEffect(() => {
     const active = new Set(draft?.map(a => a.url));
@@ -64,6 +81,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   function upload(files: File[], index?:number) {
     const next = [...assets];
     const added:DraftAsset[] = files.map(file => ({key:crypto.randomUUID(),kind:file.type.split('/')[0] as MediaKind,url:'',file}));
+    if (index!==undefined && assets[index]?.reference && added.length===1 && added[0].kind==='video') added[0].reference=assets[index].reference;
     next.splice(index ?? next.length,index === undefined ? 0 : 1,...added);
     if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || a.file!.size > 40*1024*1024)) {
       throw Error('请选择支持的素材格式，每个文件须介于 1 字节和 40 MB 之间。');
@@ -73,7 +91,30 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     for (const a of added) { a.url = URL.createObjectURL(a.file!); urls.current.add(a.url); }
     setDraft(next);
   }
-  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,setDraft,restore,upload,
+  function applyReference(ref:StudioReference) {
+    if (!profile?.modes.includes('reference') || !profile.videos) {
+      setDraft(items=>items?.filter(a=>!a.reference || a.reference.url===ref.url) ?? null);
+      return '当前模型不支持视频参考。';
+    }
+    setMode('reference');
+    const caps={image:profile.images,video:profile.videos,audio:profile.audio,total:profile.total};
+    const source=draft ?? gallery.slice(0,Math.min(caps.image,caps.total-1)).map((url,i):DraftAsset=>({key:'product-'+i,kind:'image',url}));
+    const next:DraftAsset[]=[], hidden:DraftAsset[]=[];
+    for(const a of source) {
+      if (fits([...next,a],caps)) next.push(a);
+      else hidden.push(a);
+    }
+    const existing=next.findIndex(a=>a.reference || (a.kind==='video' && a.url===ref.url));
+    const same=existing>=0 && (next[existing].reference?.url===ref.url || next[existing].url===ref.url);
+    if (!same) {
+      const item:DraftAsset={key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref};
+      next.splice(existing<0?next.length:existing,existing<0?0:1,item);
+      if (!fits(next,caps)) return '素材已满。移除一个素材后可再次复刻。';
+      setDraft([...next,...hidden.filter(a=>!a.reference)]);
+    }
+    return ref.embedded && !(same && next[existing].url) ? '已加入参考视频。若店铺没有保存原片，请在素材中补充。' : '已填入视频参考素材。';
+  }
+  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,setDraft,restore,upload,applyReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 
@@ -96,7 +137,7 @@ export function VideoParameters({v,models,defaultId,onModelChange}:{v:Draft;mode
   </div>;
 }
 
-type MaterialDialog = 'url' | 'gallery' | 'preview';
+type MaterialDialog = 'url' | 'gallery' | 'preview' | 'original';
 
 export function VideoMaterials({v}:{v:Draft}) {
   const [error,setError] = useState('');
@@ -104,7 +145,7 @@ export function VideoMaterials({v}:{v:Draft}) {
   const [kind,setKind] = useState<MediaKind>('image');
   const [dialog,setDialog] = useState<MaterialDialog|null>(null);
   const [selected,setSelected] = useState<string[]>([]);
-  const [preview,setPreview] = useState<VideoAsset|null>(null);
+  const [preview,setPreview] = useState<DraftAsset|null>(null);
   function closeDialog() {setError('');setDialog(null);}
   const panel = useDialog(dialog!==null,closeDialog);
   const picker = useRef<HTMLInputElement>(null);
@@ -132,15 +173,26 @@ export function VideoMaterials({v}:{v:Draft}) {
   }
   function addUrl() {
     if(!isHttpUrl(remote.trim())) {setError('请输入有效的素材网址。');return;}
+    if ((dialog==='original' || currentKind==='video') && isTikTokPage(remote.trim())) {setError('请填写视频文件直链，或上传原片。');return;}
+    if (dialog==='original') {
+      v.setDraft(v.assets.map(a=>a.key===preview?.key ? {...a,url:remote.trim()} : a));
+      setRemote('');closeDialog();return;
+    }
     add([{kind:currentKind,url:remote.trim()}]);
   }
-  const title = dialog==='url'?'使用素材网址':dialog==='gallery'?'添加商品图':preview?.kind==='audio'?'音频预览':'视频预览';
+  const title = dialog==='original'?'补充视频原片':dialog==='url'?'使用素材网址':dialog==='gallery'?'添加商品图':preview?.kind==='audio'?'音频预览':'视频预览';
   return <div className="studio-asset-panel">
     <div className="studio-material-heading">
       <strong>{v.mode==='frames'?'首尾帧素材':'参考素材'}</strong>
-      {v.assets.length>1 && <small className="studio-sort-hint"><span>拖动排序</span><span>长按拖动排序</span></small>}
-      <small className="studio-count" aria-label={'已用 '+v.assets.length+' 个素材位，共 '+v.limits.total+' 个'}
-        title={kinds.map(k=>kindNames[k]+'最多 '+v.limits[k]+' 个').join(' · ')}>{v.assets.length} / {v.limits.total}</small>
+      <div className="studio-material-usage" role="group" aria-label="当前模型支持的素材及用量" aria-live="polite">
+        <span>支持</span>
+        {(['image','audio','video'] as const).filter(k=>v.limits[k]>0).map(k=>{
+          const count=v.assets.filter(a=>a.kind===k).length, label=kindNames[k]+' '+count+'/'+v.limits[k];
+          return <span key={k} className="studio-usage-item" role="img" aria-label={label} title={label}>
+            <MaterialIcon name={({image:'gallery',audio:'sound',video:'film'} as const)[k]}/>{count}/{v.limits[k]}</span>;
+        })}
+        {kinds.reduce((sum,k)=>sum+v.limits[k],0)>v.limits.total && <span className="studio-usage-total">合计 {v.assets.length}/{v.limits.total}</span>}
+      </div>
     </div>
     <DndContext sensors={sensors} collisionDetection={closestCenter}
       accessibility={{screenReaderInstructions:{draggable:'按空格键开始排序，用方向键移动，再按空格键放下，或按 Escape 取消。'},
@@ -157,8 +209,9 @@ export function VideoMaterials({v}:{v:Draft}) {
       <SortableContext items={keys} strategy={rectSortingStrategy}>
         <ol className="studio-asset-grid" aria-label="创作素材">
           {v.assets.map((a,i)=><StudioMaterialTile key={a.key} id={a.key} asset={a} index={i} sortable={v.assets.length>1} frame={v.mode==='frames'}
+            pending={!!a.reference && !a.url} poster={a.reference?.image}
             replace={()=>choose(i)} remove={()=>{v.setDraft(v.assets.filter(item=>item.key!==a.key));setError('');}}
-            preview={()=>{setPreview(a);open('preview');}}/>)}
+            preview={()=>{setPreview(a);setRemote('');open(a.reference && !a.url?'original':'preview');}}/>)}
           <li className="studio-asset-sources">
             <button type="button" disabled={!room} onClick={()=>choose()}><MaterialIcon name="upload"/>上传素材</button>
             <button type="button" disabled={!room} onClick={()=>open('url')} aria-haspopup="dialog" aria-label="使用素材网址"><MaterialIcon name="link"/>素材网址</button>
@@ -177,6 +230,19 @@ export function VideoMaterials({v}:{v:Draft}) {
       <div ref={panel} className="modal studio-material-dialog" aria-label={title} onClick={e=>e.stopPropagation()}>
         <header><h3>{title}</h3><button type="button" className="studio-dialog-close" aria-label="关闭" onClick={closeDialog}><MaterialIcon name="close"/></button></header>
         {dialog==='preview' && preview && (preview.kind==='video'?<video src={preview.url} controls autoPlay playsInline/>:<audio src={preview.url} controls autoPlay/>)}
+        {dialog==='original' && preview?.reference && <>
+          <p className="studio-original-note">《{preview.reference.title}》的榜单仅提供播放页。可上传原片或填写视频文件直链。</p>
+          <label>视频文件直链<input type="url" className="input" placeholder="https://" value={remote} onChange={e=>setRemote(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addUrl();}}}/></label>
+          {error && <div className="alert error" role="alert">{error}</div>}
+          <footer><label className="btn studio-original-upload">上传原片<input type="file" accept={fileTypes.video} onChange={e=>{
+            const file=e.target.files?.[0];if(!file)return;
+            e.target.value='';
+            if(!fileTypes.video.split(',').includes(file.type)){setError('请选择 MP4、MOV 或 WebM 视频。');return;}
+            const index=v.assets.findIndex(a=>a.key===preview.key);
+            if(index<0){closeDialog();return;}
+            try {v.upload([file],index);closeDialog();}catch(err){setError((err as Error).message);}
+          }}/></label><button type="button" className="btn teal" onClick={addUrl}>使用直链</button></footer>
+        </>}
         {dialog==='url' && <>
           <label>素材类型<select className="input" value={currentKind} onChange={e=>setKind(e.target.value as MediaKind)}>{kinds.map(k=><option key={k} value={k}>{kindNames[k]}</option>)}</select></label>
           <label>素材网址<input className="input" type="url" value={remote} placeholder="https://" onChange={e=>setRemote(e.target.value)}
