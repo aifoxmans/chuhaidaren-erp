@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getStoredUser, imgSrc, request } from './api';
 import { ErrorBox, SafeImg } from './components';
 import './business.css';
+import { BusinessProxySettings } from './BusinessProxySettings';
 
 export interface BusinessAccount {
   id: string;
@@ -33,6 +34,7 @@ export function accountName(a: BusinessAccount) {
 }
 const groups = [['账号资料','user.info.basic'],['账号分析','user.insights'],['作品','video.list'],['作品分析','video.insights'],['评论','comment.list'],['评论管理','comment.list.manage'],['发布','video.publish'],['草稿','video.upload']];
 const callbackErrors: Record<string,string> = {
+  proxy_config: '无法读取 Business API 代理配置。请平台管理员在「平台配置」检查并测试连接。',
   missing_state: '授权返回时缺少有效的会话编号。请从本页点击「连接 TikTok 账号」发起授权。',
   missing_browser: '浏览器未带回本次授权的 ERP Cookie。请允许本站 Cookie，并在发起连接的浏览器中完成授权。',
   invalid_session: '授权会话已过期、已使用或与当前浏览器不匹配。请先检查下方账号列表，需要时重新连接。',
@@ -103,5 +105,6 @@ export function BusinessConfig() {
       <label>应用密钥<input className="input" type="password" autoComplete="new-password" value={secret} onChange={e=>setSecret(e.target.value)} required/></label>
       <label>账号持有人授权网址<input className="input" type="url" value={url} onChange={e=>setUrl(e.target.value)} required/></label>
       <button className="btn teal" disabled={busy}>保存配置</button></form></details>
-    <ErrorBox message={failure || reg.error || ''}/>{saved && <p role="status">应用配置已保存。</p>}</section>;
+    <ErrorBox message={failure || reg.error || ''}/>{saved && <p role="status">应用配置已保存。</p>}
+    <BusinessProxySettings/></section>;
 }

@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod business;
+pub mod business_proxy;
 pub mod business_content;
 pub mod menu;
 pub mod media;

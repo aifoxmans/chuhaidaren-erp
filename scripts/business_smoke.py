@@ -27,6 +27,11 @@ def run(first, other, request, sql):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length']))) if self.command == 'POST' else {}
             params = parse_qs(url.query)
             calls.append(name)
+            if self.command == 'GET' and name == 'tt_user/oauth2/token':
+                assert not self.headers.get('Access-Token')
+                self.send_response(405)
+                self.end_headers()
+                return
             if name.startswith('tt_user/oauth2/'):
                 assert payload['client_id'] == '12345' and payload['client_secret'] == 'ci-mock-secret'
                 if name.endswith('refresh_token'):
@@ -74,6 +79,26 @@ def run(first, other, request, sql):
     token, second = first['token'], other['token']
     app = {'app_id':'12345','secret':'ci-mock-secret','authorize_url':authorize}
     try:
+        path = '/api/business/proxy'
+        direct = {'mode':'direct'}
+        for method, suffix, body in [('GET','',None),('PUT','',direct),('POST','/test',direct)]:
+            assert request(path+suffix,method,body,token)[0] == 403
+        sql(f"UPDATE users SET is_platform_admin=true WHERE id='{other['user']['id']}'")
+        admin = request('/api/auth/login','POST',{'email':other['user']['email'],'password':'ci-only-password'})[1]['data']['token']
+        sql(f"UPDATE users SET is_platform_admin=false WHERE id='{other['user']['id']}'")
+        assert request(path,token=admin)[1]['data']['mode'] == 'default'
+        assert request(path+'/test','POST',direct,admin)[0] == 200
+        assert request(path,token=admin)[1]['data']['mode'] == 'default'
+        assert request(path,'PUT',{'mode':'custom','url':'file:///invalid'},admin)[0] == 400
+        custom = {'mode':'custom','url':'http://fixture-user:fixture-password@127.0.0.1:1234'}
+        status, body = request(path,'PUT',custom,admin)
+        assert status == 200 and body['data']['endpoint'] == 'http://127.0.0.1:1234' and 'fixture-' not in str(body)
+        encrypted = sql("SELECT url_enc FROM business_proxy")
+        assert len(encrypted) > 96 and 'fixture' not in encrypted
+        assert request(path,'PUT',{'mode':'custom'},admin)[1]['data'] == body['data']
+        assert request(path,'PUT',direct,admin)[1]['data']['mode'] == 'direct'
+        assert request(path,'PUT',{'mode':'custom'},admin)[0] == 400
+        assert request(path,'PUT',{'mode':'default'},admin)[1]['data']['mode'] == 'default'
         assert request('/api/business/app','PUT',app,token)[0] == 403
         subprocess.run(['target/debug/chuhaidaren-erp','--seed-business-app'],input=json.dumps(app),text=True,check=True)
         assert request('/api/business/accounts',token=token)[1]['data'] == {'configured':True,'accounts':[]}

@@ -21,6 +21,7 @@ pub struct AppState {
     pub config: Config,
     pub http: reqwest::Client,
     pub business_http: reqwest::Client,
+    pub business_proxy_cache: routes::business_proxy::ClientCache,
 }
 
 #[tokio::main]
@@ -33,9 +34,6 @@ async fn main() -> anyhow::Result<()> {
     let business_http = routes::business::http_client(
         std::env::var("TIKTOK_BUSINESS_PROXY_URL").ok().as_deref(),
     )?;
-    if std::env::args().nth(1).as_deref() == Some("--check-business-egress") {
-        return routes::business::check_egress(&business_http).await;
-    }
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&config.database_url)
@@ -45,7 +43,15 @@ async fn main() -> anyhow::Result<()> {
         config: config.clone(),
         http: reqwest::Client::new(),
         business_http,
+        business_proxy_cache: Default::default(),
     };
+    if std::env::args().nth(1).as_deref() == Some("--check-business-egress") {
+        let client = routes::business_proxy::active_client(&state).await
+            .map_err(|error| anyhow::anyhow!("{}", error.msg))?;
+        routes::business::check_egress(&client).await?;
+        println!("Business API TLS connection verified (HTTP 405 for GET).");
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref()==Some("--seed-business-app"){
         return routes::business::seed_from_stdin(&state).await;
     }
@@ -57,6 +63,8 @@ async fn main() -> anyhow::Result<()> {
 
     let api = Router::new()
         .route("/business/app", put(routes::business::configure))
+        .route("/business/proxy", get(routes::business_proxy::get).put(routes::business_proxy::save))
+        .route("/business/proxy/test", post(routes::business_proxy::test))
         .route("/business/accounts", get(routes::business::accounts))
         .route("/business/accounts/:id", delete(routes::business::disconnect))
         .route("/business/authorize", post(routes::business::start))

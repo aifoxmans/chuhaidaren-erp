@@ -38,10 +38,18 @@ pub fn http_client(proxy: Option<&str>) -> anyhow::Result<reqwest::Client> {
 
 const BASE: &str = "https://business-api.tiktok.com/open_api/v1.3/";
 
+fn api_base() -> &'static str {
+    #[cfg(debug_assertions)]
+    if std::env::var("ERP_BUSINESS_SMOKE").as_deref() == Ok("1") {
+        return "http://127.0.0.1:18129/open_api/v1.3/";
+    }
+    BASE
+}
+
 /// The token endpoint is POST-only. A GET verifies the TLS route without an account or credentials.
 pub async fn check_egress(client: &reqwest::Client) -> anyhow::Result<()> {
     let response = client
-        .get(format!("{BASE}tt_user/oauth2/token/"))
+        .get(format!("{}tt_user/oauth2/token/", api_base()))
         .timeout(Duration::from_secs(18))
         .send()
         .await
@@ -51,7 +59,6 @@ pub async fn check_egress(client: &reqwest::Client) -> anyhow::Result<()> {
         "Unexpected HTTP status {} from the Business token endpoint",
         response.status().as_u16()
     );
-    println!("Business API TLS connection verified (HTTP 405 for GET).");
     Ok(())
 }
 const COOKIE: &str = "__Host-erp_business";
@@ -195,7 +202,8 @@ pub async fn call(
     params: &[(&str, String)],
     body: Option<Value>,
 ) -> ApiResult<Value> {
-    business_request(s, path, token, params, body)
+    let client = super::business_proxy::active_client(s).await?;
+    business_request(&client, path, token, params, body)
         .await
         .map_err(Into::into)
 }
@@ -243,24 +251,17 @@ impl From<ProviderError> for ApiError {
 }
 
 async fn business_request(
-    s: &AppState,
+    client: &reqwest::Client,
     path: &str,
     token: Option<&str>,
     params: &[(&str, String)],
     body: Option<Value>,
 ) -> Result<Value, ProviderError> {
-    let base = BASE;
-    #[cfg(debug_assertions)]
-    let base = if std::env::var("ERP_BUSINESS_SMOKE").as_deref() == Ok("1") {
-        "http://127.0.0.1:18129/open_api/v1.3/"
-    } else {
-        base
-    };
-    let url = format!("{base}{path}/");
+    let url = format!("{}{path}/", api_base());
     let mut req = if let Some(body) = body {
-        s.business_http.post(url).json(&body)
+        client.post(url).json(&body)
     } else {
-        s.business_http.get(url).query(params)
+        client.get(url).query(params)
     };
     if let Some(t) = token {
         req = req.header("Access-Token", t);
@@ -314,14 +315,14 @@ struct Tokens {
     access_ttl: i64,
     refresh_ttl: i64,
 }
-async fn tokens(s: &AppState, app: &str, v: Value) -> ApiResult<Tokens> {
+async fn tokens(s: &AppState, client: &reqwest::Client, app: &str, v: Value) -> ApiResult<Tokens> {
     let access = required(&v, "access_token")?.to_string();
     let open = required(&v, "open_id")?.to_string();
     let scope = if let Some(scope) = v["scope"].as_str() {
         scope.to_owned()
     } else {
-        let info = call(
-            s,
+        let info = business_request(
+            client,
             "tt_user/token_info/get",
             None,
             &[],
@@ -367,6 +368,7 @@ enum CallbackError {
     Browser,
     Session,
     MissingCode,
+    Proxy,
     App,
     Storage,
     Token,
@@ -379,6 +381,7 @@ impl CallbackError {
             Self::Browser => "missing_browser",
             Self::Session => "invalid_session",
             Self::MissingCode => "missing_code",
+            Self::Proxy => "proxy_config",
             Self::App => "app_config",
             Self::Storage => "storage",
             Self::Token => "invalid_token",
@@ -440,8 +443,11 @@ async fn exchange(
         .fetch_optional(&s.pool)
         .await?
         .ok_or(CallbackError::App)?;
+    let client = super::business_proxy::active_client(s)
+        .await
+        .map_err(|_| CallbackError::Proxy)?;
     let v = business_request(
-        s,
+        &client,
         "tt_user/oauth2/token",
         None,
         &[],
@@ -452,7 +458,7 @@ async fn exchange(
     )
     .await
     .map_err(CallbackError::Provider)?;
-    let t = tokens(s, &app, v)
+    let t = tokens(s, &client, &app, v)
         .await
         .map_err(|error| match error.status {
             axum::http::StatusCode::SERVICE_UNAVAILABLE => {
@@ -520,7 +526,8 @@ impl Account {
 pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account> {
     let mut tx = s.pool.begin().await?;
     let r = sqlx::query(
-        "SELECT a.*,b.secret_enc FROM business_accounts a JOIN business_app b ON a.app_id=b.app_id
+        "SELECT a.*,b.secret_enc,(SELECT url_enc FROM business_proxy WHERE singleton) AS proxy_enc
+        FROM business_accounts a JOIN business_app b ON a.app_id=b.app_id
         WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF a",
     )
     .bind(tenant)
@@ -541,8 +548,9 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
         )
     } else {
         let app: String = r.get("app_id");
-        let v = call(
-            s,
+        let client = super::business_proxy::client_for(s, r.get::<Option<&str>, _>("proxy_enc"))?;
+        let v = business_request(
+            &client,
             "tt_user/oauth2/refresh_token",
             None,
             &[],
@@ -552,7 +560,7 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
             ),
         )
         .await?;
-        let t = tokens(s, &app, v).await?;
+        let t = tokens(s, &client, &app, v).await?;
         if t.open != open {
             return Err(ApiError::bad("续期账号不匹配，请重新授权"));
         }
