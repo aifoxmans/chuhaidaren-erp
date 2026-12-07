@@ -12,6 +12,7 @@ pub mod captions;
 pub mod copywriting;
 pub mod studio;
 pub mod playback;
+pub mod shop_video_file;
 pub mod video_models;
 pub mod finance;
 pub mod ops;

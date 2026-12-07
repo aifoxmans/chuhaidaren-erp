@@ -150,6 +150,10 @@ fn legacy_video(bytes: Vec<u8>, range: Option<&str>) -> Response {
 }
 
 pub(super) async fn upstream_media(request: reqwest::RequestBuilder, stored_mime: Option<&str>) -> ApiResult<(Response, String)> {
+    upstream_file(request, stored_mime, false).await
+}
+
+pub(super) async fn upstream_file(request: reqwest::RequestBuilder, stored_mime: Option<&str>, poster: bool) -> ApiResult<(Response, String)> {
     let upstream = tokio::time::timeout(Duration::from_secs(15), request.send())
         .await
         .map_err(|_| ApiError::bad("视频来源响应超时"))?
@@ -171,12 +175,13 @@ pub(super) async fn upstream_media(request: reqwest::RequestBuilder, stored_mime
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if status.is_success()
-        && !(stored_mime == Some(mime.as_str()) || mime.starts_with("video/")
-            || mime.is_empty()
-            || mime == "application/octet-stream"
-            || mime == "binary/octet-stream")
-    {
+    let supported = if poster {
+        matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp" | "image/avif" | "image/gif")
+    } else {
+        stored_mime == Some(mime.as_str()) || mime.starts_with("video/") || mime.is_empty()
+            || mime == "application/octet-stream" || mime == "binary/octet-stream"
+    };
+    if status.is_success() && !supported {
         return Err(ApiError::bad("视频来源没有返回可播放的文件"));
     }
     let mut builder = Response::builder().status(status);

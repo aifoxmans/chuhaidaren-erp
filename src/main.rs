@@ -134,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/analytics/shop-performance", get(routes::analytics::shop_performance))
         .route("/analytics/shop-products", get(routes::analytics::shop_products_performance))
         .route("/analytics/shop-video-overview", get(routes::analytics::shop_video_overview))
+        .route("/analytics/shop-video-file/:ticket", get(routes::shop_video_file::stream))
         .route("/analytics/shop-video-media", get(routes::analytics::shop_video_media))
         .route("/analytics/shop-videos", get(routes::analytics::shop_videos_performance))
         .route("/analytics/bestselling", get(routes::analytics::bestselling))
