@@ -383,6 +383,18 @@ pub async fn sync_products(
     enqueue_sync(&state, user.tenant_id, shop_id, "products").await
 }
 
+pub async fn order_sync_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((shop_id, job_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Value>> {
+    let (status, fetched): (String, i64) = sqlx::query_as(
+        "SELECT status, fetched_count FROM sync_jobs WHERE id=$1 AND shop_id=$2 AND tenant_id=$3 AND kind='orders'"
+    ).bind(job_id).bind(shop_id).bind(user.tenant_id).fetch_optional(&state.pool).await?
+        .ok_or_else(|| ApiError::not_found("未找到订单同步任务"))?;
+    Ok(ok(json!({"status": status, "fetched_count": fetched})))
+}
+
 pub async fn sync_orders(
     State(state): State<AppState>,
     user: AuthUser,

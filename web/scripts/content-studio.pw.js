@@ -99,6 +99,10 @@ async page => {
         payload:{studio:true,precheck:true,catalog_id:'product'},precheck_status:'checking',created_at:new Date().toISOString()});
       data={id:'submitted',status:'pending_publish'};
     }else if(path.endsWith('/action')){published++;data={};}
+    else if(path==='/api/analytics/shop-videos')data={videos:[
+      {id:'12345678901234560',title:'同商品视频',products:[{id:'12345'}]},
+      {id:'12345678901234561',title:'其他商品视频',products:[{id:'12346'}]}]};
+    else if(path==='/api/analytics/shop-video-media')data={};
     else if(path==='/api/analytics/bestselling')data={videos:[
       {id:'12345678901234567',title:'Fixture reference',video_url:'https://www.tiktok.com/@shop/video/12345678901234567'},
       {id:'22345678901234567',title:'Archived reference'},
@@ -142,6 +146,7 @@ async page => {
   await museUsage.getByRole('img',{name:'图片 3/3'}).waitFor();
   await page.getByText('已选用前 3 张商品图（共 5 张），可替换。').waitFor();
   if(await museUsage.getByRole('img').count()!==1 || !await page.getByRole('button',{name:'添加商品图'}).isDisabled())throw Error('Muse should show only its image allowance');
+  await page.getByRole('button',{name:'市场热榜',exact:true}).click();
   await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
   await page.getByText(/当前模型不支持视频参考/).waitFor();
   if(await page.locator('.material-video').count())throw Error('Muse cannot attach the remix video');
@@ -156,6 +161,9 @@ async page => {
   multiImageProduct=false;
   await page.reload({waitUntil:'domcontentloaded'});
   await museUsage.getByRole('img',{name:'图片 1/3'}).waitFor();
+  await page.getByRole('button',{name:'预览 同商品视频'}).waitFor();
+  if(await page.getByRole('button',{name:'预览 其他商品视频'}).count() || await page.getByRole('button',{name:'复刻 Fixture reference'}).count())throw Error('Unrelated video in product recommendations');
+  await page.getByRole('button',{name:'市场热榜',exact:true}).click();
   const reference=page.getByRole('button',{name:'预览 Fixture reference'});
   const assertPortrait=async locator=>{
     const box=await locator.boundingBox();

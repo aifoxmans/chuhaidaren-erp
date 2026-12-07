@@ -1,3 +1,5 @@
+import { rankingSourceUrl } from './ranking';
+import type { ShopVideo } from './shopVideoMetrics';
 import { isHttpUrl } from './validation';
 import { api, request, studioVideo } from './api';
 
@@ -8,6 +10,8 @@ export interface StudioReference {
   embedded: boolean;
   videoId?: string;
   author?: string;
+  shopId?: string;
+  shareUrl?: string;
   prompt?: string;
   productIds?: string[];
   alternatives?: string[];
@@ -35,7 +39,26 @@ export function remixPrefix(videoNumber:number, instructions='') {
   return instructions ? direction+'\n'+instructions : direction;
 }
 
-export async function findShopOriginal(videoId:string,signal:AbortSignal):Promise<File|string|undefined> {
+export function shopVideoReference(v: ShopVideo, shopId: string): StudioReference {
+  const author = v.creator?.user_name || v.username || '';
+  const handle = author.replace(/^@/, '');
+  return {...referenceSource('', rankingSourceUrl({video_id:v.id}, 'videos')), shopId,
+    title:v.title || '未命名视频', image:'', author:author ? '@' + handle : undefined,
+    shareUrl:/^[A-Za-z0-9_.]{1,24}$/.test(handle) ? 'https://www.tiktok.com/@' + handle + '/video/' + v.id : undefined};
+}
+
+export function shopVideoMedia(shop: string, ids: string[], signal: AbortSignal) {
+  const params = new URLSearchParams({shop_id: shop, video_ids: ids.join(',')});
+  return request<Record<string,{play_url?:string|null;thumbnail_url?:string|null}>>('/api/analytics/shop-video-media?' + params, {signal});
+}
+
+export async function findShopOriginal(videoId:string,signal:AbortSignal,shopId?:string):Promise<File|string|undefined> {
+  if (shopId) {
+    const media = await shopVideoMedia(shopId,[videoId],signal).catch(() => undefined);
+    if (signal.aborted) return;
+    const url = media?.[videoId]?.play_url;
+    if (url && isHttpUrl(url) && !isTikTokPage(url)) return url;
+  }
   const rows=await api.contentPosts({kind:'video',tiktok_video_id:videoId});
   if (signal.aborted) return;
   const matches=rows.filter(post=>post.tiktok_video_id===videoId);

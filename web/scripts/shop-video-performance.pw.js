@@ -19,10 +19,11 @@ async page => {
       if (shop === 'A') { firstStarted(); await release; }
       data = {performance:{intervals:[{start_date:date, video_views:shop === 'A' ? 77 : 999, product_clicks:0}]}};
     }
+    if (uri.pathname === '/api/analytics/shop-video-media') data = {};
     if (uri.pathname === '/api/analytics/shop-videos') {
       requests++;
       const more = q.get('page_token') === 'next+page=';
-      data = {total_count:2, next_page_token:more ? '' : 'next+page=', videos:[{id:more?'2':'1',title:'视频 '+shop+(more?' 第二页':' 第一页')}]};
+      data = {total_count:2, next_page_token:more ? '' : 'next+page=', videos:[{id:more?'12345678901234568':'12345678901234567',title:'视频 '+shop+(more?' 第二页':' 第一页')}]};
     }
     await route.fulfill({json:{code:0,data}}).catch(() => {});
   });
@@ -33,6 +34,13 @@ async page => {
   await page.getByRole('button',{name:'观看次数 999'}).click();
   releaseFirst();
   await page.getByTitle('视频 B 第一页').waitFor();
+  const watch = page.getByRole('button',{name:'手机预览 · 视频 B 第一页'});
+  await page.route('https://www.tiktok.com/player/**', r=>r.fulfill({contentType:'text/html',body:'<title>Player fixture</title>'}));
+  await watch.click();
+  const dialog = page.getByRole('dialog',{name:'视频手机预览'});
+  await dialog.locator('.phone-frame iframe').waitFor();
+  await page.keyboard.press('Escape');
+  if(!await watch.evaluate(b=>document.activeElement===b))throw Error('关闭视频后焦点未返回标题');
   await page.getByRole('button',{name:'下一页',exact:true}).click();
   await page.getByTitle('视频 B 第二页').waitFor();
   const rangeRequest = page.waitForRequest(r => new URL(r.url()).pathname === '/api/analytics/shop-video-overview');

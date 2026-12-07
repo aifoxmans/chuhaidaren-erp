@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { OrderSyncButton } from '../OrderSyncButton';
 import { api, formatDateTime, formatMoney, formatTime, imgSrc } from '../api';
 import type {
   OfficialOrderItem,
@@ -254,6 +255,7 @@ export default function Orders() {
         </select>
         <span className="muted">找到 {total} 个订单</span>
         <span className="spacer" />
+        <OrderSyncButton shops={shops} shopId={shopId} onComplete={() => void load()}/>
         <button className="btn" onClick={() => void load()}>
           刷新
         </button>

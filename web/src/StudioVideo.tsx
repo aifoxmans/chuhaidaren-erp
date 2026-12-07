@@ -74,7 +74,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!pending || !videoId) return;
     const key=pending.key, controller=new AbortController();
     // The tile accepts a user-supplied original when the shop has no usable copy.
-    void findShopOriginal(videoId,controller.signal).then(source=>{
+    void findShopOriginal(videoId,controller.signal,pending.reference?.shopId).then(source=>{
       if (!source || controller.signal.aborted || (source instanceof File && source.size>40*1024*1024)) return;
       const original=typeof source==='string' ? {url:source} : {url:URL.createObjectURL(source),file:source};
       if (original.file) urls.current.add(original.url);

@@ -1,3 +1,6 @@
+import { ReferencePreview } from './StudioMedia';
+import { shopVideoReference, type StudioReference } from './studioReference';
+import { MaterialIcon } from './StudioMaterialTile';
 import { useState } from 'react';
 import type { ContentPost, Shop } from './api';
 import { useRemote } from './BusinessAccounts';
@@ -64,22 +67,25 @@ function Overview({query, start, end}: {query: string; start: string; end: strin
   </section>;
 }
 
-function VideoDetails({video}: {video: ShopVideo}) {
+function VideoDetails({video, preview}: {video: ShopVideo; preview:()=>void}) {
   const creator = video.creator?.user_name || video.username || video.creator?.nick_name;
-  return <details className="sv-video"><summary>
-    <span><strong title={video.title}>{video.title || '未命名视频'}</strong>
-      <small>{[creator && '@' + creator.replace(/^@/, ''), video.video_post_time?.slice(0,10)].filter(Boolean).join(' · ')}</small></span>
-    </summary>
+  return <div className="sv-work">
+    <button type="button" className="sv-watch" aria-haspopup="dialog" aria-label={'手机预览 · ' + (video.title || video.id)} onClick={preview}>
+      <span className="sv-play"><MaterialIcon name="play"/></span><strong title={video.title}>{video.title || '未命名视频'}</strong>
+    </button>
+    <small>{[creator && '@' + creator.replace(/^@/, ''), video.video_post_time?.slice(0,10)].filter(Boolean).join(' · ')}</small>
+    <details className="sv-video"><summary>数据详情</summary>
     <div className="sv-expanded"><p>{video.title || video.id}</p>
       {video.products?.length ? <p><b>关联商品</b> {video.products.map(p => p.name || p.id).join('、')}</p> : null}
       <p>点赞 {displayMetric(video.likes)} · 评论 {displayMetric(video.comments)} · 分享 {displayMetric(video.shares)}</p>
       <p>商品点击率 {displayRate(video.click_through_rate)} · 完播率 {displayRate(video.video_finish_rate)}</p>
     </div>
-  </details>;
+  </details></div>;
 }
 
-function VideoList({query, filename}: {query: string; filename: string}) {
+function VideoList({query, shopId, filename}: {query: string; shopId:string; filename: string}) {
   const [tokens, setTokens] = useState(['']);
+  const [preview, setPreview] = useState<StudioReference | null>(null);
   const [revision, setRevision] = useState(0);
   const token = tokens[tokens.length-1];
   const page = useRemote<VideoPage>('/api/analytics/shop-videos?' + query + (token ? '&page_token=' + encodeURIComponent(token) : ''), revision);
@@ -92,11 +98,12 @@ function VideoList({query, filename}: {query: string; filename: string}) {
       !videos.length ? <p className="sv-empty">所选日期暂无带货视频明细。</p> :
       <div className="sv-table-scroll"><table className="sv-table">
         <thead><tr>{['视频 / 达人','归因成交额','观看次数','商品点击','SKU 订单','售出件数'].map(t => <th key={t} scope="col">{t}</th>)}</tr></thead>
-        <tbody>{videos.map(v => <tr key={v.id}><td><VideoDetails video={v}/></td>
+        <tbody>{videos.map(v => <tr key={v.id}><td><VideoDetails video={v} preview={() => setPreview(shopVideoReference(v, shopId))}/></td>
           <td>{displayMetric(v.attributed_gmv?.amount, v.attributed_gmv?.currency)}</td>
           <td>{displayMetric(v.views)}</td><td>{displayMetric(v.product_clicks)}</td><td>{displayMetric(v.sku_orders)}</td><td>{displayMetric(v.items_sold)}</td>
         </tr>)}</tbody>
       </table></div>}
+    {preview && <ReferencePreview key={preview.url} item={preview} onClose={()=>setPreview(null)}/>}
     {(tokens.length > 1 || next) && <footer className="sv-pagination"><span>第 {tokens.length} 页</span>
       <button className="btn small" disabled={tokens.length === 1} onClick={() => setTokens(tokens.slice(0,-1))}>上一页</button>
       <button className="btn small" disabled={!next || tokens.includes(next)} onClick={() => next && setTokens([...tokens, next])}>下一页</button></footer>}
@@ -136,7 +143,7 @@ export function ShopVideoPerformance({posts}: {posts: ContentPost[]}) {
       </div>
       {registry.error ? <LoadError message={registry.error} retry={() => setShopRevision(n => n + 1)}/> : !registry.data ? <Loading/> : !shop ? <div className="card sv-empty">暂无可查看的店铺，请先连接店铺。</div> : invalid ? <ErrorBox message={invalid}/> :
         <div className="sv-reports" key={query + '#' + revision}><Overview query={query} start={start} end={end}/>
-          <VideoList query={query} filename={shop.shop_name + '-带货视频-' + start + '-' + end}/></div>}
+          <VideoList query={query} shopId={shop.id} filename={shop.shop_name + '-带货视频-' + start + '-' + end}/></div>}
       {!invalid && <div className="sv-tasks"><div><b>ERP 发布任务</b><small>全部店铺 · 所选日期</small></div>
         <span>共 <b>{rangePosts.length}</b> 条</span><span>成功 <b>{counts(['success'])}</b></span>
         <span>进行中 <b>{counts(['posting','processing'])}</b></span><span>失败 <b>{counts(['failed'])}</b></span>

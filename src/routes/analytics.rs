@@ -116,6 +116,8 @@ pub struct VideoListQuery {
     #[serde(flatten)]
     range: RangeQuery,
     page_token: Option<String>,
+    page_size: Option<u32>,
+    product_id: Option<String>,
 }
 
 pub async fn shop_video_overview(
@@ -133,8 +135,71 @@ pub async fn shop_videos_performance(
     Query(q): Query<VideoListQuery>,
 ) -> ApiResult<Json<Value>> {
     let token = q.page_token.filter(|s| !s.is_empty());
-    let extra = token.map(|s| vec![("page_token".into(), s)]).unwrap_or_default();
-    shop_analytics(&state, &user, &q.range, "/analytics/202605/shop_videos/performance", extra).await
+    let mut extra = token.map(|s| vec![("page_token".into(), s)]).unwrap_or_default();
+    if let Some(size) = q.page_size {
+        if !(1..=100).contains(&size) { return Err(ApiError::bad("每页可查询 1 到 100 条视频")); }
+        extra.push(("page_size".into(), size.to_string()));
+    }
+    let Json(mut response) = shop_analytics(&state, &user, &q.range, "/analytics/202605/shop_videos/performance", extra).await?;
+    if let Some(product_id) = q.product_id {
+        if let Some(data) = response["data"].as_object_mut() {
+            if let Some(videos) = data.get_mut("videos").and_then(Value::as_array_mut) {
+                videos.retain(|v| video_has_product(v, &product_id));
+            }
+            data.remove("total_count"); // Platform count covers the whole shop.
+        }
+    }
+    Ok(Json(response))
+}
+
+fn video_has_product(video: &Value, product_id: &str) -> bool {
+    !product_id.is_empty() && video["products"].as_array().is_some_and(|products|
+        products.iter().any(|p| p["id"].as_str() == Some(product_id)))
+}
+
+#[derive(Deserialize)]
+pub struct VideoMediaQuery {
+    shop_id: Uuid,
+    video_ids: String,
+}
+
+pub async fn shop_video_media(
+    State(state): State<AppState>, user: AuthUser, Query(q): Query<VideoMediaQuery>,
+) -> ApiResult<Json<Value>> {
+    let ids: Vec<&str> = q.video_ids.split(',').collect();
+    if ids.len() > 16 || ids.iter().any(|id| !(15..=25).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(ApiError::bad("视频编号无效"));
+    }
+    let ctx = load_shop_ctx(&state, user.tenant_id, q.shop_id).await?;
+    let mut query = cipher_q(&ctx);
+    let until = chrono::Utc::now().date_naive();
+    query.extend([
+        ("video_ids".into(), q.video_ids.clone()),
+        ("start_date_ge".into(), (until - chrono::Duration::days(7)).to_string()),
+        ("end_date_lt".into(), until.to_string()),
+    ]);
+    // Playback URLs can be signed. Keep them out of the persisted analytics logs.
+    let data = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET",
+        "/analytics/202609/shop_videos/batch_performance", &query, None, None).await
+        .map_err(|err| {
+            let message = err.to_string();
+            let code = message.split_once(" code=").and_then(|(_, tail)| tail.split_whitespace().next())
+                .and_then(|s| s.parse::<i64>().ok());
+            ApiError::bad(code.map(|n| format!("TikTok Shop 暂未返回视频详情（代码 {n}）"))
+                .unwrap_or_else(|| "暂时无法从 TikTok Shop 读取视频详情".into()))
+        })?;
+    let mut media = serde_json::Map::new();
+    for row in data["videos"].as_array().into_iter().flatten() {
+        let video = &row["video"];
+        let id = [&video["id"], &row["video_id"]].into_iter().find_map(|v|
+            v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())));
+        if let Some(id) = id.filter(|id| ids.contains(&id.as_str())) {
+            media.insert(id, serde_json::json!({
+                "play_url":video["play_url"], "thumbnail_url":video["thumbnail_url"]
+            }));
+        }
+    }
+    Ok(ok(media))
 }
 
 #[derive(Deserialize)]
@@ -225,6 +290,15 @@ pub async fn live_room_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_references_match_an_exact_platform_product_even_in_a_multi_product_video() {
+        let v = serde_json::json!({"title":"similar product", "products":[{"id":"123"},{"id":"345"}]});
+        assert!(video_has_product(&v,"345"));
+        assert!(!video_has_product(&v,"12"));
+        assert!(!video_has_product(&v,"similar product"));
+        assert!(!video_has_product(&serde_json::json!({}),""));
+    }
 
     #[test]
     fn video_list_reads_the_same_dates_with_or_without_a_cursor() {

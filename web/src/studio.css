@@ -150,6 +150,9 @@
 .studio-play { position: absolute; z-index: 1; top: 43%; left: 50%; transform: translate(-50%,-50%); display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 1px solid #ffffffb8; background: #112831a8; }
 .studio-play::after, .studio-empty-film::after { content: ""; width: 0; height: 0; border-block: 5px solid transparent; border-left: 8px solid currentColor; margin-left: 2px; }
 .studio-reference:is(:hover,[aria-pressed=true]) .studio-play { background: #006e69; }
+.studio-reference-groups { margin-bottom: 10px; }
+.studio-reference-view .phone-frame { width: 100%; }
+.studio-reference-view .phone-frame .studio-player-actions { background: #fff; color: #354b4e; padding: 4px; }
 .studio-reference-view::backdrop { background: #0e202acf; }
 .modal.studio-reference-view { width: min(350px, calc(100% - 20px), max(215px, calc((100dvh - 216px) * .5625 + 20px))); max-height: calc(100dvh - 20px); margin: auto; border: 0; padding: 10px; background: #fff; color: var(--studio-ink); border-radius: 20px; box-shadow: 0 18px 55px #07172360; }
 .studio-reference-view header, .studio-reference-view footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
