@@ -20,13 +20,14 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
   const [draft,setDraft]=useState(canDraft),[kind,setKind]=useState(source?.kind==='photo'?'photo':'video');
   const [links,setLinks]=useState(source?.urls.join('\n')||''),[caption,setCaption]=useState(source?.caption||'');
   const [title,setTitle]=useState(''),[level,setLevel]=useState(''),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
-  const [ai,setAi]=useState(!!source?.ai_generated),[allow,setAllow]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [ai,setAi]=useState(!!source?.ai_generated),[allow,setAllow]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [revision,setRevision]=useState(0);
   const retryId=useRef<{key:string;id:string}>();
   const policy=useRemote<Privacy>(!draft && canPublish?path+'/privacy':'');
   const history=useRemote<Task[]>(path+'/posts',revision);
   const urls=links.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
   const photo=kind==='photo';
+  const commentsAvailable=policy.data?.comment_disabled===false;
   const sharePage=urls.some(isTikTokPage);
   const valid=urls.length>0 && urls.length<=(photo?35:1) && !sharePage && urls.every(isHttpUrl) &&
     (draft?canDraft:canPublish && !!policy.data?.privacy_level_options?.includes(photo?level:'PUBLIC_TO_EVERYONE'));
@@ -89,7 +90,7 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
       <div className="biz-checks"><label><input type="checkbox" checked={brand} onChange={e=>setBrand(e.target.checked)}/>推广自有品牌</label>
         <label><input type="checkbox" checked={branded} onChange={e=>setBranded(e.target.checked)}/>品牌合作</label>
         <label><input type="checkbox" checked={ai} onChange={e=>setAi(e.target.checked)}/>含 AI 生成内容</label>
-        <label><input type="checkbox" checked={allow&&!policy.data?.comment_disabled} disabled={!policy.data || policy.data.comment_disabled} onChange={e=>setAllow(e.target.checked)}/>允许评论</label></div></>}
+        <label><input type="checkbox" checked={allow && commentsAvailable} disabled={!commentsAvailable} onChange={e=>setAllow(e.target.checked)}/>允许评论</label></div></>}
     <ErrorBox message={policy.error||error}/>{notice && <p className="biz-note" role="status">{notice}</p>}
     <button className="btn teal" disabled={!!busy||!valid} onClick={()=>void submit()}>{busy==='submit'?'提交中…':draft?'发送到 TikTok 草稿箱':photo?'确认发布图文':'确认公开发布视频'}</button>
   </div><aside><header className="biz-heading"><h4>账号发布记录</h4><button className="btn small" onClick={()=>setRevision(n=>n+1)}>刷新列表</button></header>
