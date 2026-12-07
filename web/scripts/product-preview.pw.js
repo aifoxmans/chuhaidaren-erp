@@ -26,6 +26,12 @@ async page => {
     else if (path.endsWith('/context')) {
       await contextReady;
       data = { product, official: {} };
+    } else if (path === '/api/ai/copy/rewrite') {
+      const body = route.request().postDataJSON();
+      if (body.parts.join() !== 'Changed description' || body.context['优化标题'] !== 'Unsaved copy') {
+        throw Error('Rich text or adjacent title was not passed correctly');
+      }
+      data = { parts: ['Updated <copy>'] };
     } else if (path.endsWith('/records')) data = { items: [] };
     else if (path.endsWith('/generate')) data = { record_id: 'draft', after: copy };
     else return route.fulfill({ status: 404 });
@@ -47,9 +53,19 @@ async page => {
   await rail.getByText(copy.title, { exact: true }).waitFor();
   await page.getByLabel('优化标题', { exact: true }).fill('Unsaved copy');
   await rail.getByText('Unsaved copy', { exact: true }).waitFor();
-  await page.getByLabel('优化描述（HTML）', { exact: true }).fill('<p><strong>Changed description</strong></p>');
+  const description = page.getByLabel('优化描述（HTML）', { exact: true });
+  const html = '<p><strong>Changed description</strong><img src="' + backup + '"></p>';
+  await description.fill(html);
   await rail.getByRole('button', { name: '详情描述' }).click();
   await rail.getByText('Changed description', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'AI 优化 · 优化描述（HTML）' }).click();
+  const suggestion = page.getByRole('dialog', { name: 'AI 优化 · 优化描述（HTML）' });
+  await suggestion.getByText('Updated <copy>', { exact: true }).waitFor();
+  if (await description.inputValue() !== html) throw Error('Draft changed before adoption');
+  await suggestion.getByRole('button', { name: '采用建议' }).click();
+  if (await description.inputValue() !== html.replace('Changed description', 'Updated &lt;copy&gt;')) {
+    throw Error('Applying a suggestion changed markup, image or literal text');
+  }
   await page.getByLabel('优化标题', { exact: true }).fill('');
   if (await rail.locator('.pp-title').textContent() !== '') throw Error('Empty draft reverted to catalog title');
   return { previewUpdated: true };

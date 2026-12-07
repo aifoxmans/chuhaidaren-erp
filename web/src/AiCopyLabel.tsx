@@ -13,7 +13,8 @@ interface Props {
 export function visibleCopy(html: string) {
   const template = document.createElement('template');
   template.innerHTML = html;
-  return template.content.textContent || '';
+  template.content.querySelectorAll('p,div,li,br,h1,h2,h3,h4').forEach(el => el.after('\n'));
+  return (template.content.textContent || '').trim();
 }
 
 function prepare(value: string, html: boolean) {
@@ -43,7 +44,7 @@ export function AiCopyLabel({ id, label, value, onApply, context, limit = 24000,
   useEffect(() => { setSession(null); }, [snapshot]);
   return <span className="copy-field-label">
     <label htmlFor={id} className={required ? 'req' : undefined}>{label}</label>
-    <button type="button" className="copy-ai-icon" disabled={disabled} aria-label={'AI 优化' + label} title={'AI 优化' + label}
+    <button type="button" className="copy-ai-icon" disabled={disabled} aria-label={'AI 优化 · ' + label} title={'AI 优化 · ' + label}
       aria-haspopup="dialog" onClick={() => setSession(snapshot)}>
       <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M6 1.5 7.4 6l4.6 1.5-4.6 1.6L6 13.5 4.4 9.1 0 7.5 4.4 6zM12.8 0l.8 2.3 2.4.8-2.4.8-.8 2.4-.8-2.4-2.3-.8 2.3-.8z"/></svg>AI
     </button>
@@ -87,7 +88,7 @@ function CopySuggestion({ field, value, context, html, limit, onClose, onApply }
     const start = window.setTimeout(() => void run().finally(() => clearTimeout(timeout)), 0);
     return () => { clearTimeout(start); clearTimeout(timeout); controller.abort(); };
   }, [field, value, ctx, html, limit, attempt]);
-  return <dialog ref={dialog} className="copy-suggestion" aria-modal="true" role="dialog" aria-label={'AI 优化' + field}
+  return <dialog ref={dialog} className="copy-suggestion" aria-modal="true" role="dialog" aria-label={'AI 优化 · ' + field}
     onKeyDown={e => e.stopPropagation()} onCancel={e => {e.preventDefault(); onClose();}}>
     <header><h3>AI 优化 · {field}</h3><button type="button" className="btn small" onClick={onClose} aria-label="关闭建议">×</button></header>
     {value && <details><summary>查看原文</summary><p>{html ? visibleCopy(value) : value}</p></details>}
