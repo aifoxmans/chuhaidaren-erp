@@ -1,3 +1,4 @@
+import { CaptionAssist } from '../CaptionAssist';
 import { materialInfo } from '../MaterialActions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BusinessAccounts, useRemote } from '../BusinessAccounts';
@@ -215,6 +216,7 @@ function PublishTab(props: {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [localFile,setLocalFile]=useState<File>();
 
   // task list state
   const [view, setView] = useState<'list' | 'calendar'>('list');
@@ -251,6 +253,7 @@ function PublishTab(props: {
     setFileId('');
     setFileName('');
     setPickerError('');
+    setLocalFile(undefined);
     if (fileRef.current) fileRef.current.value = '';
   }, [creatorId, beginProducts, material]);
 
@@ -417,7 +420,7 @@ function PublishTab(props: {
       <div className="card co-form">
         <div className="seg-ctrl" style={{ width: '100%' }}>
           <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货视频</button>
-          <button onClick={() => {setNaturalSource(material);setFlow('traffic');}}>流量内容</button>
+          <button onClick={() => {setLocalFile(undefined);setFileId('');setFileName('');setNaturalSource(material);setFlow('traffic');}}>流量内容</button>
         </div>
 
             <div className="co-field">
@@ -456,18 +459,20 @@ function PublishTab(props: {
 
             <div className="co-field">
               <label>视频标题 / 文案</label>
-              <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
+              <textarea className="input" rows={3} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
+              <CaptionAssist source={{kind:'video',identity:productId,file:linkMode?undefined:localFile,urls:linkMode&&linkUrl.trim()?[linkUrl.trim()]:[]}}
+                context={[productName,anchorTitle,title].filter(Boolean).join('\n')} disabled={!!busy} onApply={setTitle}/>
             </div>
 
             <div className="co-field">
               <label className="req">选择视频</label>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button className={`sc-chip${!linkMode ? ' active' : ''}`} onClick={() => setLinkMode(false)}>本地上传</button>
-                <button className={`sc-chip${linkMode ? ' active' : ''}`} onClick={() => setLinkMode(true)}>链接发布</button>
+                <button className={`sc-chip${linkMode ? ' active' : ''}`} onClick={() => {setLocalFile(undefined);setFileId('');setFileName('');setLinkMode(true);}}>链接发布</button>
               </div>
               {!linkMode ? (
                 <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input ref={fileRef} type="file" aria-label="选择视频文件" accept="video/*" disabled={!!busy} onChange={() => { setFileId(''); setFileName(''); }} className="input" style={{ flex: 1, minWidth: 160 }} />
+                  <input ref={fileRef} type="file" aria-label="选择视频文件" accept="video/*" disabled={!!busy} onChange={e => {setLocalFile(e.target.files?.[0]);setFileId(''); setFileName(''); }} className="input" style={{ flex: 1, minWidth: 160 }} />
                   <button className="btn" onClick={() => void upload()} disabled={!creatorId || busy !== ''}>
                     {busy === 'upload' ? '上传中…' : '上传到 TikTok'}
                   </button>

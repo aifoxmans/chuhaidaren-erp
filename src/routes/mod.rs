@@ -8,6 +8,7 @@ pub mod media;
 pub mod catalog;
 pub mod analytics;
 pub mod content;
+pub mod captions;
 pub mod studio;
 pub mod playback;
 pub mod video_models;
