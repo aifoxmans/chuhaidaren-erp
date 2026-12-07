@@ -9,7 +9,7 @@ import { extractImageUrl, imgSrc, type ShowcaseProduct } from './api';
  * 调用方有真实指标时通过 props 传入）。
  */
 
-function PhoneFrame({ children, dark }: { children: React.ReactNode; dark?: boolean }) {
+export function PhoneFrame({ children, dark }: { children: React.ReactNode; dark?: boolean }) {
   return (
     <div className={`phone-frame${dark ? ' dark' : ''}`}>
       <div className="phone-notch" />

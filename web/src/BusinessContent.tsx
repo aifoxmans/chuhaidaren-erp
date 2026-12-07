@@ -1,3 +1,4 @@
+import { AiCopyLabel } from './AiCopyLabel';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { accountName, accountPath, message, post, useRemote } from './BusinessAccounts';
@@ -51,7 +52,7 @@ function AccountInsights({id}:{id:string}){
     <ErrorBox message={error||''}/>{data && (data.metrics?.length?<div className="tbl-wrap biz-metrics"><table className="tbl"><thead><tr>{['日期','播放','主页访问','点赞','评论','分享'].map(v=><th key={v}>{v}</th>)}</tr></thead>
     <tbody>{data.metrics.map(m=><tr key={m.date}><td>{m.date}</td>{[m.video_views,m.profile_views,m.likes,m.comments,m.shares].map((n,i)=><td key={i}>{views(n)}</td>)}</tr>)}</tbody></table></div>:<p className="muted">平台尚未返回所选期间的账号指标。</p>)}</section>;
 }
-function CommentList({id,video,parent,manage,onReplies}:{id:string;video:string;parent?:string;manage:boolean;onReplies:(id:string)=>void}){
+function CommentList({id,video,caption,parent,manage,onReplies}:{id:string;video:string;caption?:string;parent?:string;manage:boolean;onReplies:(id:string)=>void}){
   const [cursor,setCursor]=useState(''),[rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[reply,setReply]=useState(''),[draft,setDraft]=useState('');
   const path=accountPath(id)+'/comments';
   const page=useRemote<Page & {comments?:Comment[]}>(path+'?'+new URLSearchParams({video_id:video,...(parent?{comment_id:parent}:{}),...(cursor?{cursor}:{})}),rev);
@@ -63,7 +64,8 @@ function CommentList({id,video,parent,manage,onReplies}:{id:string;video:string;
   }
   return <section className="biz-comments"><header className="biz-heading"><h4>{parent?'评论回复':'作品评论'}</h4><button className="btn small" onClick={()=>setRev(v=>v+1)}>刷新评论</button></header>
     {manage && !parent && (reply==='new'?<form className="biz-inline" onSubmit={e=>{e.preventDefault();void act({comment_id:'new'},'create');}}>
-      <input className="input" aria-label="作品评论内容" autoFocus value={draft} onChange={e=>setDraft(e.target.value)}/>
+      <AiCopyLabel id="work-comment" label="作品评论内容" scope={video} value={draft} onApply={setDraft} context={{作品文案:caption}} disabled={!!busy}/>
+      <input id="work-comment" className="input" aria-label="作品评论内容" autoFocus value={draft} onChange={e=>setDraft(e.target.value)}/>
       <button className="btn small teal" disabled={!draft.trim()||!!busy}>发表评论</button><button type="button" className="btn small" onClick={()=>setReply('')}>取消</button>
     </form>:<button className="btn small" onClick={()=>{setReply('new');setDraft('');}}>写评论</button>)}
     <ErrorBox message={error||page.error||''}/>{!page.data && !page.error && <Loading/>}
@@ -77,7 +79,8 @@ function CommentList({id,video,parent,manage,onReplies}:{id:string;video:string;
         <button disabled={!!busy} onClick={()=>void act(c,c.status==='HIDDEN'?'unhide':'hide')}>{c.status==='HIDDEN'?'恢复显示':'隐藏'}</button>
         {c.owner && <button disabled={!!busy} onClick={()=>void act(c,'delete')}>删除</button>}</>}</div>
         {reply===c.comment_id && <form className="biz-inline" onSubmit={e=>{e.preventDefault();void act(c,'reply');}}>
-          <input className="input" aria-label="回复内容" value={draft} onChange={e=>setDraft(e.target.value)} autoFocus/>
+          <AiCopyLabel id={'comment-reply-'+c.comment_id} label="回复内容" scope={c.comment_id} value={draft} onApply={setDraft} context={{作品文案:caption,对方评论:c.text}} disabled={!!busy}/>
+          <input id={'comment-reply-'+c.comment_id} className="input" aria-label="回复内容" value={draft} onChange={e=>setDraft(e.target.value)} autoFocus/>
           <button className="btn teal small" disabled={!draft.trim()||!!busy}>发送回复</button><button type="button" className="btn small" onClick={()=>setReply('')}>取消</button></form>}
       </div></article>)}
     <Pages page={page.data} cursor={cursor} onChange={setCursor}/></section>;
@@ -103,7 +106,7 @@ function Videos({a,comments}:{a:BusinessAccount;comments:boolean}){
         <td>{views(v.shares)}</td>{a.scopes.includes('video.insights') && <td>{views(v.average_time_watched)}</td>}</tr>)}</tbody></table></div>}
     <Pages page={page.data} cursor={cursor} onChange={v=>{setCursor(v);setSelected('');setParent('');}}/>
     {comments && video && <>{parent && <button className="btn small" onClick={()=>setParent('')}>返回全部评论</button>}
-      <CommentList key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>}
+      <CommentList caption={rows.find(v=>v.item_id===video)?.caption} key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>}
     </>}</>;
 }
 export function BusinessContent({mode,source}:{mode:'publish'|'comments'|'perf';source?:PublishMaterial}){

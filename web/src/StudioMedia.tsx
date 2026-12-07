@@ -29,7 +29,7 @@ export async function generatedFile(task: AiTask, signal?: AbortSignal, archived
   }
 }
 
-function TikTokPlayer({ url,title,reference }:{url:string;title:string;reference?:StudioReference}) {
+export function TikTokPlayer({ url,title,reference }:{url:string;title:string;reference?:StudioReference}) {
   const frame=useRef<HTMLIFrameElement>(null);
   const loaded=useRef(false);
   const connecting='正在连接 TikTok 播放器…';

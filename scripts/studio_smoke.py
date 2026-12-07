@@ -28,6 +28,11 @@ def run(base, request, sql, tenant, token, other_token, product):
                 data=json.loads(body)
                 assert data['model']=='ci-text' and self.headers.get('Authorization')=='Bearer ci-only'
                 parts=data['messages'][1]['content']
+                if isinstance(parts, str):
+                    copy = json.loads(parts)
+                    assert copy['field'] == '商品标题' and copy['context'] == {'商品': 'CI product'}
+                    reply = json.dumps({'parts': ['New text' for _ in copy['parts']]})
+                    return self.reply({'choices': [{'message': {'content': reply}}]})
                 assert parts[0]['type']=='text' and 'CI' in parts[0]['text']
                 assert [p['type'] for p in parts[1:]]==['image_url']
                 assert parts[1]['image_url']['url'].startswith('data:image/jpeg;base64,/9j/')
@@ -130,6 +135,12 @@ def run(base, request, sql, tenant, token, other_token, product):
             assert request(path + page, token=token)[1]['data'] == {'products': [{'id': '21'}]}
         settings = {'base_url': gateway, 'api_key': 'ci-only', 'video_model': 'ci-video', 'image_model': 'ci-image', 'text_model': 'ci-text'}
         assert request('/api/ai/settings', 'PUT', settings, token)[0] == 200
+        copy = {'field': '商品标题', 'parts': ['Old text'], 'context': {'商品': 'CI product'}, 'limit': 30}
+        copy_path = '/api/ai/copy/rewrite'
+        assert request(copy_path, 'POST', copy)[0] == 401
+        assert request(copy_path, 'POST', copy, token)[1]['data']['parts'] == ['New text']
+        assert request(copy_path, 'POST', {**copy, 'limit': 3}, token)[0] == 400
+        assert request(copy_path, 'POST', {**copy, 'context': {}, 'parts':['']}, token)[0] == 400
         from pathlib import Path
         for proof in Path('web/public/tiktok-verification').glob('*.txt'):
             with urlopen(base+'/api/assets/files/'+proof.name,timeout=5) as res:
@@ -198,6 +209,12 @@ def run(base, request, sql, tenant, token, other_token, product):
         use_result_url.clear()
         assert material['ai_generated'] and material['expires_at'] and len(material['urls'])==1
         direct=base+urlsplit(material['urls'][0]).path
+        stored_only = str(uuid4())
+        sql(f"""INSERT INTO ai_tasks(id,tenant_id,kind,model,status,media_object_id)
+                SELECT '{stored_only}',tenant_id,kind,model,status,media_object_id FROM ai_tasks WHERE id='{job}'""")
+        stored_url, stored_cookie = preview_access('generation', stored_only)
+        with urlopen(Request(stored_url, headers={'Cookie':stored_cookie,'Range':'bytes=4-7'}), timeout=5) as resp:
+            assert resp.status == 206 and resp.read() == video[4:8]
         with urlopen(Request(direct,method='HEAD'),timeout=5) as resp:
             assert resp.status==200 and resp.headers['Content-Type']=='video/mp4'
             assert int(resp.headers['Content-Length'])==len(video)

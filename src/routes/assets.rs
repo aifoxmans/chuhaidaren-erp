@@ -33,7 +33,7 @@ pub struct WorkPage { #[serde(default)] offset: u32 }
 
 pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Query<WorkPage>) -> ApiResult<Json<Value>> {
     let rows: Vec<WorkRow> = sqlx::query_as(
-        "SELECT 'post' AS source,p.id,p.kind,p.caption AS title,p.tiktok_video_id AS url,p.cover_url,p.status,p.created_at,
+        "SELECT 'post' AS source,p.id,p.kind,p.caption AS title,COALESCE(NULLIF(p.tiktok_video_id,''),NULLIF(p.payload->>'source_url','')) AS url,p.cover_url,p.status,p.created_at,
                 (m.post_id IS NOT NULL OR (p.kind='photo' AND COALESCE(jsonb_typeof(p.payload->'image_urls')='array',false)
                  AND p.payload->'image_urls'->>0 IS NOT NULL)) AS publishable
            FROM content_posts p LEFT JOIN content_video_media m ON m.post_id=p.id WHERE p.tenant_id=$1

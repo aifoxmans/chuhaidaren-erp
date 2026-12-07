@@ -1,3 +1,4 @@
+import { AiCopyLabel, visibleCopy } from '../AiCopyLabel';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { productImageVariants } from '../imageSources';
@@ -185,6 +186,7 @@ function RichTextEditor({
         </button>
       </div>
       <div
+        id="edit-product-description" role="textbox" aria-label="描述" aria-multiline="true"
         className="rte-body"
         contentEditable
         suppressContentEditableWarning
@@ -297,6 +299,7 @@ export default function ProductEdit() {
   const ttStatus = strOf(raw?.status);
   const ttId = strOf(raw?.id);
   const isSite = product.status === 'site_product' || product.source === 'tiktok_sync';
+  const copyContext = {商品名称:title,商品描述:visibleCopy(descHtml),品牌:brandName(product),类目:categoryPath(product)};
   const sym = currencySymbol(product.currency);
 
   function skuEditOf(sku: ProductSku) {
@@ -465,9 +468,9 @@ export default function ProductEdit() {
             </div>
 
             <div className="form-row" style={{ marginTop: 16 }}>
-              <label className="req">商品名称</label>
+              <AiCopyLabel id="edit-product-name" label="商品名称" required scope={product.id} value={title} onApply={setTitle} context={copyContext} limit={255} disabled={!!busy}/>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input className="input" style={{ flex: 1 }} value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
+                <input id="edit-product-name" className="input" style={{ flex: 1 }} value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
                 <span className="char-count">{title.length}/255</span>
               </div>
             </div>
@@ -487,7 +490,7 @@ export default function ProductEdit() {
             </div>
 
             <div className="form-row">
-              <label className="req">描述</label>
+              <AiCopyLabel id="edit-product-description" label="描述" required scope={product.id} value={descHtml} onApply={setDescHtml} context={copyContext} html disabled={!!busy}/>
               <RichTextEditor value={descHtml} onChange={setDescHtml} />
               <div className="field-hint">富文本编辑（加粗/斜体/列表）；回写时以 HTML 提交，与官方编辑器一致。</div>
             </div>

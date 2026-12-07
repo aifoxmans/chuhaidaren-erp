@@ -1,3 +1,5 @@
+import { AiCopyLabel } from '../AiCopyLabel';
+import { WorkPreview, WorkPreviewButton } from '../WorkPreview';
 import { MaterialActions } from '../MaterialActions';
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatDateTime, formatTime, imgSrc } from '../api';
@@ -29,6 +31,7 @@ const EMPTY_BRAND: BrandBody = {
 
 export default function Assets() {
   const [tab, setTab] = useState<Tab>('works');
+  const [preview, setPreview] = useState<WorkAsset | null>(null);
   const [works, setWorks] = useState<WorkAsset[]>([]);
   const [moreWorks,setMoreWorks] = useState(false);
   const [brands, setBrands] = useState<BrandProfile[]>([]);
@@ -161,6 +164,8 @@ export default function Assets() {
     }
   }
 
+  const brandContext = {品牌:brandForm.name,视觉关键词:brandForm.visual_keywords,定位:brandForm.positioning,语气:brandForm.tone,受众:brandForm.audience,禁用词:brandForm.banned_words,备注:brandForm.notes};
+  const knowledgeContext = {商品:products.find(p => p.id===productId)?.title,卖点:knowledge?.selling_points,场景:knowledge?.scenarios,人群:knowledge?.audience,常见问题:knowledge?.faq,拍摄要点:knowledge?.materials};
   if (loading) return <Loading />;
 
   return (
@@ -168,6 +173,7 @@ export default function Assets() {
       <h1 className="page-title">资产资料</h1>
       <p className="page-desc">创作作品沉淀为资产；品牌资料集中管理视觉、定位与沟通表达（与 AI 风格档案共用）；商品知识档案供创作与优化引用。</p>
       <ErrorBox message={error} />
+      {preview && <WorkPreview key={preview.source + preview.id} work={preview} onClose={() => setPreview(null)}/>}
       {success && <div className="alert success">{success}</div>}
 
       <div className="tabs sc-tabs">
@@ -207,17 +213,7 @@ export default function Assets() {
                 <tr key={`${w.source}-${w.id}`}>
                   <td>{w.source === 'post' ? '内容发布' : w.source === 'upload' ? '上传素材' : 'AI 生成'}</td>
                   <td>
-                    <div className="cell-flex">
-                      {(w.cover_url || (w.url && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(w.url))) && (
-                        <SafeImg className="thumb" src={imgSrc(w.cover_url || w.url)} alt="" />
-                      )}
-                      {w.url && /\.(mp4|mov|webm)(\?|$)/i.test(w.url) && (
-                        <video src={w.url} controls preload="metadata" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 6 }} />
-                      )}
-                      <div className="truncate-line" title={w.title} style={{ maxWidth: 340 }}>
-                        {w.title || '（无标题）'}
-                      </div>
-                    </div>
+                    <WorkPreviewButton work={w} onOpen={setPreview}/>
                   </td>
                   <td>{w.kind==='video'?'视频':w.kind==='photo'?'图文':w.kind==='image'?'图片':w.kind}</td>
                   <td>
@@ -318,10 +314,10 @@ export default function Assets() {
           <div className="card">
             <h3>{editingBrand ? '编辑品牌资料' : '新建品牌资料'}</h3>
             <div className="form-grid">
-              <label>
-                品牌名称 *
-                <input className="input" value={brandForm.name} onChange={(e) => setBrandForm({ ...brandForm, name: e.target.value })} />
-              </label>
+              <div className="copy-field">
+                <AiCopyLabel id="brand-name" label="品牌名称" scope={editingBrand} value={brandForm.name} onApply={v => setBrandForm({ ...brandForm, name:v })} context={brandContext} disabled={!!busy} required/>
+                <input id="brand-name" className="input" value={brandForm.name} onChange={(e) => setBrandForm({ ...brandForm, name: e.target.value })} />
+              </div>
               <label>
                 关联店铺
                 <select
@@ -345,31 +341,31 @@ export default function Assets() {
                 品牌主色
                 <input className="input" placeholder="#009995" value={brandForm.primary_color ?? ''} onChange={(e) => setBrandForm({ ...brandForm, primary_color: e.target.value })} />
               </label>
-              <label>
-                视觉关键词
-                <input className="input" placeholder="如：极简、冷色调、留白" value={brandForm.visual_keywords ?? ''} onChange={(e) => setBrandForm({ ...brandForm, visual_keywords: e.target.value })} />
-              </label>
-              <label>
-                目标人群
-                <input className="input" value={brandForm.audience ?? ''} onChange={(e) => setBrandForm({ ...brandForm, audience: e.target.value })} />
-              </label>
+              <div className="copy-field">
+                <AiCopyLabel id="brand-visual_keywords" label="视觉关键词" scope={editingBrand} value={brandForm.visual_keywords ?? ''} onApply={v => setBrandForm({ ...brandForm, visual_keywords:v })} context={brandContext} disabled={!!busy}/>
+                <input id="brand-visual_keywords" className="input" placeholder="如：极简、冷色调、留白" value={brandForm.visual_keywords ?? ''} onChange={(e) => setBrandForm({ ...brandForm, visual_keywords: e.target.value })} />
+              </div>
+              <div className="copy-field">
+                <AiCopyLabel id="brand-audience" label="目标人群" scope={editingBrand} value={brandForm.audience ?? ''} onApply={v => setBrandForm({ ...brandForm, audience:v })} context={brandContext} disabled={!!busy}/>
+                <input id="brand-audience" className="input" value={brandForm.audience ?? ''} onChange={(e) => setBrandForm({ ...brandForm, audience: e.target.value })} />
+              </div>
             </div>
-            <label className="form-block">
-              品牌定位
-              <textarea className="input" rows={2} value={brandForm.positioning ?? ''} onChange={(e) => setBrandForm({ ...brandForm, positioning: e.target.value })} />
-            </label>
-            <label className="form-block">
-              沟通语气 / 表达风格
-              <textarea className="input" rows={2} value={brandForm.tone ?? ''} onChange={(e) => setBrandForm({ ...brandForm, tone: e.target.value })} />
-            </label>
-            <label className="form-block">
-              禁用词（逗号分隔）
-              <input className="input" value={brandForm.banned_words ?? ''} onChange={(e) => setBrandForm({ ...brandForm, banned_words: e.target.value })} />
-            </label>
-            <label className="form-block">
-              备注
-              <textarea className="input" rows={2} value={brandForm.notes ?? ''} onChange={(e) => setBrandForm({ ...brandForm, notes: e.target.value })} />
-            </label>
+            <div className="form-block copy-field">
+              <AiCopyLabel id="brand-positioning" label="品牌定位" scope={editingBrand} value={brandForm.positioning ?? ''} onApply={v => setBrandForm({ ...brandForm, positioning:v })} context={brandContext} disabled={!!busy}/>
+              <textarea id="brand-positioning" className="input" rows={2} value={brandForm.positioning ?? ''} onChange={(e) => setBrandForm({ ...brandForm, positioning: e.target.value })} />
+            </div>
+            <div className="form-block copy-field">
+              <AiCopyLabel id="brand-tone" label="沟通语气 / 表达风格" scope={editingBrand} value={brandForm.tone ?? ''} onApply={v => setBrandForm({ ...brandForm, tone:v })} context={brandContext} disabled={!!busy}/>
+              <textarea id="brand-tone" className="input" rows={2} value={brandForm.tone ?? ''} onChange={(e) => setBrandForm({ ...brandForm, tone: e.target.value })} />
+            </div>
+            <div className="form-block copy-field">
+              <AiCopyLabel id="brand-banned_words" label="禁用词（逗号分隔）" scope={editingBrand} value={brandForm.banned_words ?? ''} onApply={v => setBrandForm({ ...brandForm, banned_words:v })} context={brandContext} disabled={!!busy}/>
+              <input id="brand-banned_words" className="input" value={brandForm.banned_words ?? ''} onChange={(e) => setBrandForm({ ...brandForm, banned_words: e.target.value })} />
+            </div>
+            <div className="form-block copy-field">
+              <AiCopyLabel id="brand-notes" label="备注" scope={editingBrand} value={brandForm.notes ?? ''} onApply={v => setBrandForm({ ...brandForm, notes:v })} context={brandContext} disabled={!!busy}/>
+              <textarea id="brand-notes" className="input" rows={2} value={brandForm.notes ?? ''} onChange={(e) => setBrandForm({ ...brandForm, notes: e.target.value })} />
+            </div>
             <div className="toolbar" style={{ marginBottom: 0 }}>
               <button className="btn teal" onClick={() => void saveBrand()} disabled={busy !== ''}>
                 {busy === 'brand' ? '保存中…' : editingBrand ? '保存修改' : '创建品牌资料'}
@@ -409,26 +405,26 @@ export default function Assets() {
           {knowledgeLoading && <Loading />}
           {knowledge && !knowledgeLoading && knowledge.product_id === productId && (
             <>
-              <label className="form-block">
-                核心卖点
-                <textarea className="input" rows={3} value={knowledge.selling_points} onChange={(e) => setKnowledge({ ...knowledge, selling_points: e.target.value })} />
-              </label>
-              <label className="form-block">
-                使用场景
-                <textarea className="input" rows={3} value={knowledge.scenarios} onChange={(e) => setKnowledge({ ...knowledge, scenarios: e.target.value })} />
-              </label>
-              <label className="form-block">
-                适合人群
-                <textarea className="input" rows={2} value={knowledge.audience} onChange={(e) => setKnowledge({ ...knowledge, audience: e.target.value })} />
-              </label>
-              <label className="form-block">
-                常见问题（FAQ)
-                <textarea className="input" rows={3} value={knowledge.faq} onChange={(e) => setKnowledge({ ...knowledge, faq: e.target.value })} />
-              </label>
-              <label className="form-block">
-                素材与拍摄要点
-                <textarea className="input" rows={3} value={knowledge.materials} onChange={(e) => setKnowledge({ ...knowledge, materials: e.target.value })} />
-              </label>
+              <div className="form-block copy-field">
+                <AiCopyLabel id="knowledge-selling_points" label="核心卖点" scope={productId} value={knowledge.selling_points} onApply={v => setKnowledge({ ...knowledge, selling_points:v })} context={knowledgeContext} disabled={!!busy}/>
+                <textarea id="knowledge-selling_points" className="input" rows={3} value={knowledge.selling_points} onChange={(e) => setKnowledge({ ...knowledge, selling_points: e.target.value })} />
+              </div>
+              <div className="form-block copy-field">
+                <AiCopyLabel id="knowledge-scenarios" label="使用场景" scope={productId} value={knowledge.scenarios} onApply={v => setKnowledge({ ...knowledge, scenarios:v })} context={knowledgeContext} disabled={!!busy}/>
+                <textarea id="knowledge-scenarios" className="input" rows={3} value={knowledge.scenarios} onChange={(e) => setKnowledge({ ...knowledge, scenarios: e.target.value })} />
+              </div>
+              <div className="form-block copy-field">
+                <AiCopyLabel id="knowledge-audience" label="适合人群" scope={productId} value={knowledge.audience} onApply={v => setKnowledge({ ...knowledge, audience:v })} context={knowledgeContext} disabled={!!busy}/>
+                <textarea id="knowledge-audience" className="input" rows={2} value={knowledge.audience} onChange={(e) => setKnowledge({ ...knowledge, audience: e.target.value })} />
+              </div>
+              <div className="form-block copy-field">
+                <AiCopyLabel id="knowledge-faq" label="常见问题（FAQ)" scope={productId} value={knowledge.faq} onApply={v => setKnowledge({ ...knowledge, faq:v })} context={knowledgeContext} disabled={!!busy}/>
+                <textarea id="knowledge-faq" className="input" rows={3} value={knowledge.faq} onChange={(e) => setKnowledge({ ...knowledge, faq: e.target.value })} />
+              </div>
+              <div className="form-block copy-field">
+                <AiCopyLabel id="knowledge-materials" label="素材与拍摄要点" scope={productId} value={knowledge.materials} onApply={v => setKnowledge({ ...knowledge, materials:v })} context={knowledgeContext} disabled={!!busy}/>
+                <textarea id="knowledge-materials" className="input" rows={3} value={knowledge.materials} onChange={(e) => setKnowledge({ ...knowledge, materials: e.target.value })} />
+              </div>
               <button className="btn teal" onClick={() => void saveKnowledge()} disabled={busy !== ''}>
                 {busy === 'knowledge' ? '保存中…' : '保存知识档案'}
               </button>

@@ -1,10 +1,11 @@
-import { CaptionAssist } from '../CaptionAssist';
+import { AiCopyLabel } from '../AiCopyLabel';
+import { useCaptionAssist } from '../CaptionAssist';
 import { materialInfo } from '../MaterialActions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BusinessAccounts, useRemote } from '../BusinessAccounts';
 import { BusinessContent } from '../BusinessContent';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { api, formatTime } from '../api';
+import { api, extractImageUrl, formatTime, imgSrc } from '../api';
 import type { ContentPost, Creator, Shop, PublishMaterial } from '../api';
 import { ErrorBox, GenericData, Loading, SafeImg, StatusBadge } from '../components';
 import { ContentPhonePreview } from '../PhonePreview';
@@ -30,7 +31,7 @@ function creatorName(c?: Creator | null): string {
   return c.nickname || c.username || '未命名达人';
 }
 
-interface ShopProduct {
+interface ShopProduct extends Record<string, unknown> {
   id?: string;
   product_id?: string;
   title?: string;
@@ -38,6 +39,17 @@ interface ShopProduct {
 }
 const spId = (p: ShopProduct) => String(p.product_id ?? p.id ?? '');
 const spTitle = (p: ShopProduct) => p.title ?? p.name ?? spId(p);
+
+function ProductThumb({product,enlarge}:{product:ShopProduct;enlarge:(p:ShopProduct)=>void}) {
+  const url = extractImageUrl(product);
+  return url ? <button type="button" className="co-product-thumb" aria-label={'放大商品图片 · ' + spTitle(product)} onClick={() => enlarge(product)}>
+    <SafeImg src={imgSrc(url)} alt="" loading="lazy"/></button> : <span className="co-product-thumb" aria-label="暂无商品图">无图</span>;
+}
+
+function ProductName({product}:{product:ShopProduct}) {
+  return <span className="co-product-copy"><strong title={spTitle(product)}>{spTitle(product)}</strong>
+    {spTitle(product) !== spId(product) && <small>{spId(product)}</small>}</span>;
+}
 
 /** Mirror GenericData's heuristic: first array of objects within depth 2. */
 function extractRows(data: unknown): Record<string, unknown>[] {
@@ -203,8 +215,21 @@ function PublishTab(props: {
   const archive = useRemote<ContentPost[]>(flow === 'traffic' ? '/api/content/posts?kind=photo' : '');
   const [naturalSource,setNaturalSource]=useState<PublishMaterial | undefined>(material);
   const [creatorId, setCreatorId] = useState('');
-  const [productId, setProductId] = useState('');
-  const [productName, setProductName] = useState('');
+  const [selectedProduct, setSelectedProduct] = useState<ShopProduct | null>(null);
+  const [manualId, setManualId] = useState('');
+  const [zoom, setZoom] = useState<ShopProduct | null>(null);
+  const zoomRef = useDialog(!!zoom, () => setZoom(null));
+  const productId = selectedProduct ? spId(selectedProduct) : '';
+  const productName = selectedProduct?.title || selectedProduct?.name || '';
+  useEffect(() => {
+    if (!productId || productName) return;
+    let current = true;
+    api.productsOfficial({ q: productId, page_size: 10 }).then(({items}) => {
+      const item = items.find(p => p.tiktok_product_id === productId);
+      if (current && item) setSelectedProduct({ id: productId, title: item.title, main_image_url: item.main_image_url });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [productId, productName]);
   const [anchorTitle, setAnchorTitle] = useState('');
   const [title, setTitle] = useState(material?.caption || '');
   const [fileId, setFileId] = useState('');
@@ -218,6 +243,10 @@ function PublishTab(props: {
   const [productCursor, setProductCursor] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const [localFile,setLocalFile]=useState<File>();
+
+  const copyContext = {商品:productName,商品锚点:anchorTitle,视频标题:title,素材文案:material?.caption};
+  const assist = useCaptionAssist({source:{kind:'video',identity:productId,file:linkMode?undefined:localFile,urls:linkMode&&linkUrl.trim()?[linkUrl.trim()]:[]},
+    context:[productName,anchorTitle,title].filter(Boolean).join('\n'),disabled:!!busy,onApply:setTitle});
 
   // task list state
   const [view, setView] = useState<'list' | 'calendar'>('list');
@@ -249,8 +278,9 @@ function PublishTab(props: {
     setProductCursor('');
     const usePreset = !!creatorId && !usedProductPreset.current && !!material;
     if(creatorId) usedProductPreset.current = true;
-    setProductId(usePreset ? material.product_id || '' : '');
-    setProductName('');
+    setSelectedProduct(usePreset && material.product_id ? { id: material.product_id } : null);
+    setManualId('');
+    setZoom(null);
     setAnchorTitle(usePreset ? material.anchor || '' : '');
     setFileId('');
     setFileName('');
@@ -451,29 +481,32 @@ function PublishTab(props: {
 
             <div className="co-field">
               <label className="req">选择商品</label>
-              <button className="co-picker-btn" disabled={!creatorId || !!busy} onClick={() => { setPickerOpen(true); void loadShopProducts(); }}>
-                {productId ? `${productName || ''}（${productId}）` : '＋ 选择商品'}
-              </button>
+              <div className="co-picked-product">
+                {selectedProduct && <ProductThumb product={selectedProduct} enlarge={setZoom}/>}
+                <button type="button" className="co-picker-btn" disabled={!creatorId || !!busy}
+                  onClick={() => { setManualId(productId); setPickerOpen(true); void loadShopProducts(); }}>
+                  {selectedProduct ? <ProductName product={selectedProduct}/> : '＋ 选择商品'}
+                </button>
+              </div>
               {productId && (
-                <button className="btn small" style={{ marginTop: 6 }} onClick={() => { setProductId(''); setProductName(''); }}>
+                <button className="btn small" style={{ marginTop: 6 }} onClick={() => setSelectedProduct(null)}>
                   清除
                 </button>
               )}
             </div>
 
             <div className="co-field">
-              <label className="req">商品标题（锚点，≤30 字）</label>
+              <AiCopyLabel id="post-anchor" label="商品标题（锚点，≤30 字）" required scope={creatorId+productId} value={anchorTitle} onApply={setAnchorTitle} context={copyContext} limit={30} disabled={!!busy}/>
               <div className="co-count-wrap">
-                <input className="input" value={anchorTitle} maxLength={30} onChange={(e) => setAnchorTitle(e.target.value)} placeholder="请输入商品标题" style={{ width: '100%' }} />
+                <input id="post-anchor" className="input" value={anchorTitle} maxLength={30} onChange={(e) => setAnchorTitle(e.target.value)} placeholder="请输入商品标题" style={{ width: '100%' }} />
                 <span className="co-count">{anchorTitle.length} / 30</span>
               </div>
             </div>
 
             <div className="co-field">
-              <label>视频标题 / 文案</label>
-              <textarea className="input" rows={3} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
-              <CaptionAssist source={{kind:'video',identity:productId,file:linkMode?undefined:localFile,urls:linkMode&&linkUrl.trim()?[linkUrl.trim()]:[]}}
-                context={[productName,anchorTitle,title].filter(Boolean).join('\n')} disabled={!!busy} onApply={setTitle}/>
+              <AiCopyLabel id="post-caption" label="视频标题 / 文案" scope={creatorId+productId} value={title} onApply={setTitle} context={copyContext} limit={2200} disabled={!!busy} extra={assist.trigger}/>
+              <textarea id="post-caption" className="input" rows={3} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
+              {assist.feedback}
             </div>
 
             <div className="co-field">
@@ -609,24 +642,22 @@ function PublishTab(props: {
                 <input
                   className="input"
                   placeholder="手动填商品 ID"
-                  value={productId}
-                  onChange={(e) => { setProductId(e.target.value); setProductName(''); }}
+                  value={manualId}
+                  onChange={(e) => setManualId(e.target.value)}
                   style={{ flex: 1 }}
                 />
-                <button className="btn teal" disabled={!productId.trim()} onClick={() => { setProductId(productId.trim()); setPickerOpen(false); }}>确定</button>
+                <button className="btn teal" disabled={!manualId.trim()} onClick={() => { const id = manualId.trim(); setSelectedProduct(shopProducts.find(p => spId(p) === id) || (id === productId ? selectedProduct : { id })); setPickerOpen(false); }}>确定</button>
               </div>
               <p className="muted">以下为该账号绑定店铺的商品（来自平台接口），点选即填入：</p>
               {busy === 'products' && <div className="muted">拉取中…</div>}
               {shopProducts.length === 0 && !productCursor && !pickerError && busy !== 'products' && <div className="empty">该账号暂无可绑定的店铺商品，可手动填商品 ID</div>}
               {shopProducts.map((p) => (
-                <button type="button"
-                  key={spId(p)}
-                  className="co-pick-row"
-                  onClick={() => { setProductId(spId(p)); setProductName(spTitle(p)); setPickerOpen(false); }}
-                >
-                  <span>{spTitle(p)}</span>
-                  <span className="mono muted">{spId(p)}</span>
-                </button>
+                <div key={spId(p)} className="co-product-option">
+                  <ProductThumb product={p} enlarge={setZoom}/>
+                  <button type="button" className="co-pick-row" onClick={() => { setSelectedProduct(p); setPickerOpen(false); }}>
+                    <ProductName product={p}/>
+                  </button>
+                </div>
               ))}
               {(productCursor || pickerError) && <button className="btn small" disabled={!!busy}
                 onClick={() => void loadShopProducts(productCursor)}>{pickerError ? '重新加载' : '加载更多商品'}</button>}
@@ -635,6 +666,12 @@ function PublishTab(props: {
         </>
       )}
 
+      {zoom && <><div className="modal-mask" onClick={() => setZoom(null)}/>
+        <div ref={zoomRef} className="modal product-preview-modal" aria-label="商品图片预览">
+          <header className="workspace-section-heading"><h2>商品图片</h2><button className="btn" onClick={() => setZoom(null)}>关闭</button></header>
+          <SafeImg className="product-zoom" src={imgSrc(extractImageUrl(zoom))} alt={spTitle(zoom)}/>
+          <p className="co-zoom-title">{spTitle(zoom)}</p>
+        </div></>}
       {/* phone preview drawer */}
       {previewPost && (
         <>
