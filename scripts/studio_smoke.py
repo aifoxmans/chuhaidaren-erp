@@ -53,9 +53,13 @@ def run(base, request, sql, tenant, token, other_token, product):
             path = urlsplit(self.path).path
             if path == '/v1/models':
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'ci-text']]})
-            elif path == '/affiliate_creator/202405/showcases/products':
+            elif path in ('/affiliate_creator/202405/showcases/products', '/affiliate_creator/202509/shop_products'):
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                assert query['page_size'] == ['20'] and query['origin'] == ['SHOWCASE']
+                assert query['page_size'] == ['20']
+                if path.endswith('/shop_products'):
+                    assert query['title_keyword'] == ['CI product'] and 'origin' not in query
+                else:
+                    assert query['origin'] == ['SHOWCASE']
                 if 'page_token' in query:
                     assert query['page_token'] == [showcase_token]
                     data = {'products': [{'id': '21'}]}
@@ -117,12 +121,13 @@ def run(base, request, sql, tenant, token, other_token, product):
         return json.loads(subprocess.check_output(cmd + [base + '/api/content/studio'], input=video))
 
     try:
-        showcase_path = f'/api/creators/{creator}/showcase'
-        assert request(showcase_path, token=other_token)[0] == 404
-        first = request(showcase_path, token=token)[1]['data']
-        assert len(first['products']) == 20
-        second = request(showcase_path + '?' + urlencode({'page_token': first['next_page_token']}), token=token)[1]['data']
-        assert second == {'products': [{'id': '21'}]}
+        for endpoint, filters in [('showcase', {}), ('shop-products', {'q': 'CI product'})]:
+            path = f'/api/creators/{creator}/{endpoint}?'
+            assert request(path + urlencode(filters), token=other_token)[0] == 404
+            first = request(path + urlencode(filters), token=token)[1]['data']
+            assert len(first['products']) == 20
+            page = urlencode({**filters, 'page_token': first['next_page_token']})
+            assert request(path + page, token=token)[1]['data'] == {'products': [{'id': '21'}]}
         settings = {'base_url': gateway, 'api_key': 'ci-only', 'video_model': 'ci-video', 'image_model': 'ci-image', 'text_model': 'ci-text'}
         assert request('/api/ai/settings', 'PUT', settings, token)[0] == 200
         from pathlib import Path

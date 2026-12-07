@@ -818,8 +818,8 @@ export const api = {
 
   creatorShowcase: (id: string, pageToken?: string) =>
     request<{ products?: ShowcaseProduct[]; next_page_token?: string }>(`/api/creators/${id}/showcase${qs({ page_token: pageToken })}`),
-  creatorShopProducts: (id: string, q = '') =>
-    request<unknown>(`/api/creators/${id}/shop-products${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  creatorShopProducts: (id: string, q = '', pageToken?: string) =>
+    request<unknown>(`/api/creators/${id}/shop-products${qs({ q, page_token: pageToken })}`),
   uploadContentVideo: async (creatorId: string, file: File) => {
     const fd = new FormData();
     fd.append('creator_id', creatorId);

@@ -498,6 +498,7 @@ pub async fn creator_showcase(
 #[derive(Deserialize)]
 pub struct ShopProductsQuery {
     pub q: Option<String>,
+    pub page_token: Option<String>,
 }
 
 pub async fn creator_shop_products(
@@ -509,7 +510,7 @@ pub async fn creator_shop_products(
     let ctx = load_creator_ctx(&state, user.tenant_id, creator_id).await?;
     let log = log_ctx(&state, user.tenant_id, ctx.app_id);
     let v = tiktok::get_creator_shop_products(
-        &state.http, &ctx.app, &ctx.token, q.q.as_deref().unwrap_or(""), Some(&log),
+        &state.http, &ctx.app, &ctx.token, q.q.as_deref().unwrap_or(""), q.page_token.as_deref(), Some(&log),
     )
     .await
     .map_err(|e| ApiError::bad(e.to_string()))?;

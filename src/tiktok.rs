@@ -769,6 +769,14 @@ pub async fn create_video_precheck(
     api_call(http, app, access_token, "POST", "/affiliate_creator/202511/videos/precheck_task", &[], Some(body), log).await
 }
 
+fn creator_product_page(page_token: Option<&str>) -> Vec<(String, String)> {
+    let mut query = vec![("page_size".into(), "20".into())];
+    if let Some(token) = page_token.filter(|t| !t.is_empty()) {
+        query.push(("page_token".into(), token.to_owned()));
+    }
+    query
+}
+
 /// Creator showcase products (GET /affiliate_creator/202405/showcases/products).
 pub async fn get_showcase_products(
     http: &reqwest::Client,
@@ -777,10 +785,8 @@ pub async fn get_showcase_products(
     page_token: Option<&str>,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
-    let mut q = vec![("page_size".into(), "20".into()), ("origin".into(), "SHOWCASE".into())];
-    if let Some(token) = page_token.filter(|t| !t.is_empty()) {
-        q.push(("page_token".into(), token.to_owned()));
-    }
+    let mut q = creator_product_page(page_token);
+    q.push(("origin".into(), "SHOWCASE".into()));
     api_call(http, app, access_token, "GET", "/affiliate_creator/202405/showcases/products", &q, None, log).await
 }
 
@@ -792,9 +798,10 @@ pub async fn get_creator_shop_products(
     app: &TikTokApp,
     access_token: &str,
     keyword: &str,
+    page_token: Option<&str>,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
-    let mut q = vec![("page_size".to_string(), "50".to_string())];
+    let mut q = creator_product_page(page_token);
     if !keyword.is_empty() {
         q.push(("title_keyword".to_string(), keyword.to_string()));
     }

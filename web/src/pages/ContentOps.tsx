@@ -215,6 +215,7 @@ function PublishTab(props: {
   const [precheck, setPrecheck] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
+  const [productCursor, setProductCursor] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const [localFile,setLocalFile]=useState<File>();
 
@@ -245,6 +246,8 @@ function PublishTab(props: {
   useEffect(() => {
     beginProducts();
     setShopProducts([]);
+    setProductCursor('');
+    setBusy(previous => previous === 'products' ? '' : previous);
     const usePreset = !!creatorId && !usedProductPreset.current && !!material;
     if(creatorId) usedProductPreset.current = true;
     setProductId(usePreset ? material.product_id || '' : '');
@@ -267,24 +270,33 @@ function PublishTab(props: {
     }
   }, [creators]);
 
-  async function loadShopProducts() {
+  async function loadShopProducts(cursor = '') {
     if (!creatorId) return;
     const isCurrent = beginProducts();
+    if (!cursor) {
+      setShopProducts([]);
+      setProductCursor('');
+    }
     setBusy('products');
     setPickerError('');
     try {
-      const data = await api.creatorShopProducts(creatorId);
+      const data = await api.creatorShopProducts(creatorId, '', cursor);
       const list =
         (data as { products?: ShopProduct[] })?.products ??
         (data as { list?: ShopProduct[] })?.list ??
         (Array.isArray(data) ? (data as ShopProduct[]) : []);
       if (!isCurrent()) return;
-      setShopProducts(list);
-      if (list.length === 0) setPickerError('该账号暂无可绑定的店铺商品，可手动填商品 ID');
+      setShopProducts(previous => {
+        const byId = new Map(previous.map(product => [spId(product), product]));
+        for (const product of list) byId.set(spId(product), product);
+        return Array.from(byId.values());
+      });
+      const next = (data as { next_page_token?: string })?.next_page_token;
+      setProductCursor(next && next !== cursor ? next : '');
     } catch (err) {
       if (isCurrent()) setPickerError(err instanceof Error ? err.message : '拉取绑定店铺商品失败');
     } finally {
-      setBusy('');
+      if (isCurrent()) setBusy('');
     }
   }
 
@@ -605,7 +617,7 @@ function PublishTab(props: {
               </div>
               <p className="muted">以下为该账号绑定店铺的商品（来自平台接口），点选即填入：</p>
               {busy === 'products' && <div className="muted">拉取中…</div>}
-              {shopProducts.length === 0 && busy !== 'products' && <div className="empty">暂无商品（先确认账号已授权且店铺有商品）</div>}
+              {shopProducts.length === 0 && !productCursor && !pickerError && busy !== 'products' && <div className="empty">该账号暂无可绑定的店铺商品，可手动填商品 ID</div>}
               {shopProducts.map((p) => (
                 <button type="button"
                   key={spId(p)}
@@ -616,6 +628,8 @@ function PublishTab(props: {
                   <span className="mono muted">{spId(p)}</span>
                 </button>
               ))}
+              {(productCursor || pickerError) && <button className="btn small" disabled={!!busy}
+                onClick={() => void loadShopProducts(productCursor)}>{pickerError ? '重新加载' : '加载更多商品'}</button>}
             </div>
           </div>
         </>
