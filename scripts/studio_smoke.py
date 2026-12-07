@@ -25,6 +25,9 @@ def run(base, request, sql, tenant, token, other_token, product):
                     return self.reply({'code': 'invalid_json', 'message': 'images must contain URL strings'}, 400)
                 if video_request['prompt'].endswith('CI gateway rejection'):
                     return self.reply({'code': 'invalid_request', 'message': 'Unsupported video parameter'}, 400)
+                if video_request['prompt'].endswith('CI nested Muse rejection'):
+                    nested = {'error': {'message': json.dumps({'detail': 'muse-video accepts at most three image references'}), 'code':'400'}}
+                    return self.reply({'message': json.dumps(nested)}, 400)
                 return self.reply({'id': 'ai-123'})
             replies = {
                 '/affiliate_creator/202505/videos/video_files': {'video_file': {'id': 'ci-file'}},
@@ -48,6 +51,8 @@ def run(base, request, sql, tenant, token, other_token, product):
 
         def reply(self, data, status=200):
             self.send_response(status)
+            if status == 400:
+                self.send_header('X-Request-Id', 'fixture-request')
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
@@ -78,7 +83,10 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert catalog['source'] == 'gateway'
         profiles = {m['id']: m for m in catalog['models']}
         assert 'ci-text' not in profiles and profiles['sora-2']['durations'] == [4, 8, 12]
-        assert profiles['sd-2-5']['images'] == 30 and profiles['muse-video']['total'] == 10
+        assert profiles['sd-2-5']['images'] == 30
+        profile = profiles['muse-video']
+        assert (profile['images'], profile['videos'], profile['audio'], profile['total']) == (3, 0, 0, 3)
+        assert profile['durations'] == list(range(5, 31))
         job = str(uuid4())
         generation = {'request_id': job, 'product_id': product, 'prompt': 'Product demo', 'ratio': '9:16', 'duration': 5, 'resolution': '720p'}
         assert request('/api/ai/videos', 'POST', generation, token)[1]['data']['id'] == job
@@ -129,9 +137,18 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio', 'reference_video']
         assert request('/api/ai/videos', 'POST', {**custom, 'model':'sora-2'}, token)[0] == 400
         assert request('/api/ai/settings', token=token)[1]['data']['video_model'] == 'ci-video'
-        muse = {**custom, 'model':'muse-video', 'request_id':str(uuid4())}
+        pictures = [{'kind':'image','url':f'https://example.test/{i}.jpg'} for i in range(4)]
+        muse = {**custom, 'model':'muse-video', 'assets':pictures[:3], 'request_id':str(uuid4())}
         assert request('/api/ai/videos', 'POST', muse, token)[0] == 200
-        assert json.loads(calls[-1][1])['images'] == [asset['url'] for asset in custom['assets']]
+        assert json.loads(calls[-1][1])['images'] == [asset['url'] for asset in pictures[:3]]
+        before = len(calls)
+        for invalid in [pictures, [custom['assets'][1]], [custom['assets'][2]]]:
+            status, error = request('/api/ai/videos', 'POST', {**muse,'request_id':str(uuid4()),'assets':invalid}, token)
+            assert status == 400 and '1 至 3 张图片' in error['msg'], error
+        assert request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'duration':4},token)[0] == 400
+        assert len(calls) == before, 'Invalid Muse requests reached the gateway'
+        status, error = request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'prompt':'CI nested Muse rejection'},token)
+        assert status == 400 and '最多支持 3 张参考图片' in error['msg'] and 'fixture-request' in error['msg'] and '{' not in error['msg'], error
         rejected = {**muse, 'request_id':str(uuid4()), 'prompt':'CI gateway rejection'}
         status, error = request('/api/ai/videos', 'POST', rejected, token)
         assert status == 400 and 'Unsupported video parameter' in error['msg'], error

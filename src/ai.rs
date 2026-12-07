@@ -145,15 +145,30 @@ fn gateway_base(s: &AiSettings) -> Result<String, ApiError> {
     Ok(b)
 }
 
-/// new-api task errors use top-level message/code; providers may also return
-/// an OpenAI error or a FastAPI detail. Never include the request body.
-pub fn gateway_message(body: &Value, api_key: &str) -> Option<String> {
+fn error_detail(body: &Value) -> Option<&str> {
     let paths = [
         "/error/message", "/data/error/message", "/error", "/message", "/detail", "/detail/0/msg",
         "/data/message", "/msg", "/error/code", "/code",
     ];
-    let message = paths.iter().filter_map(|path| body.pointer(path)?.as_str())
-        .map(str::trim).find(|s| !s.is_empty())?;
+    body.as_str().into_iter().chain(paths.iter().filter_map(|path| body.pointer(path)?.as_str()))
+        .map(str::trim).find(|s| !s.is_empty())
+}
+
+/// Gateways can serialize a provider's JSON error inside their own message.
+/// Follow only recognized error fields, never echoed request bodies.
+pub fn gateway_message(body: &Value, api_key: &str) -> Option<String> {
+    let mut detail = error_detail(body)?.to_owned();
+    for _ in 0..4 {
+        if !detail.starts_with('{') { break; }
+        if detail.len() > 65536 { return None; }
+        let nested: Value = serde_json::from_str(&detail).ok()?;
+        detail = error_detail(&nested)?.to_owned();
+    }
+    if detail.starts_with('{') { return None; }
+    let message = match detail.as_str() {
+        "muse-video accepts at most three image references" => "muse-video 最多支持 3 张参考图片，请移除多余图片后重试。",
+        other => other,
+    };
     let message = if api_key.is_empty() {
         message.to_owned()
     } else {
@@ -353,6 +368,15 @@ pub fn is_terminal(status: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_muse_limit_inside_serialized_provider_errors() {
+        let inner = json!({"detail":"muse-video accepts at most three image references"}).to_string();
+        let outer = json!({"error":{"message":inner,"type":null,"param":null,"code":"400"}}).to_string();
+        assert_eq!(gateway_message(&json!({"message":outer}), "").as_deref(),
+            Some("muse-video 最多支持 3 张参考图片，请移除多余图片后重试。"));
+        assert!(gateway_message(&json!({"message":"{\"input\":\"private\"}"}), "").is_none());
+    }
 
     #[test]
     fn gateway_validation_errors_explain_the_failure_without_echoing_credentials() {

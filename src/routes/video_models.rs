@@ -54,9 +54,9 @@ pub fn profile(id: &str) -> Profile {
     let name = id.to_lowercase();
     let extended =
         name.contains("sd-2-5") || name.contains("seedance-2-5") || name.contains("seedance-2.5");
-    // Frame slots and reference limits follow the video adapters in new-website.
+    // Muse uses the gateway's public model contract, including its strict image limit.
     let (durations, frames, images, videos, audio, total) = if name.contains("muse-video") {
-        ((4..=30).collect(), 1, 10, 10, 10, 10)
+        ((5..=30).collect(), 1, 3, 0, 0, 3)
     } else if extended {
         ((5..=30).collect(), 2, 30, 10, 10, 50)
     } else if seedance(&name) {
@@ -212,6 +212,12 @@ impl Profile {
             _ => false,
         };
         if !valid {
+            if mode == "reference" && self.audio == 0 && self.videos == 0 {
+                return Err(ApiError::bad(format!(
+                    "{} 仅支持图片参考，请选择 1 至 {} 张图片。",
+                    self.id, self.images.min(self.total)
+                )));
+            }
             return Err(ApiError::bad("素材类型或数量与所选生成方式不符"));
         }
         Ok(())
@@ -251,7 +257,7 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
             }
             payload["content"] = json!(content);
         } else if id.contains("muse-video") {
-            // The gateway decodes images as []string; Muse accepts mixed media in this order.
+            // The gateway decodes Muse reference images as ordered URL strings.
             payload["images"] = json!(assets.iter().map(|asset| &asset.url).collect::<Vec<_>>());
         } else {
             for (kind, plural, alias) in [
