@@ -113,6 +113,8 @@ def run(first, other, request, sql):
         encrypted = sql("SELECT url_enc FROM business_proxy")
         assert len(encrypted) > 96 and 'fixture' not in encrypted
         assert request(path,'PUT',{'mode':'custom'},admin)[1]['data'] == body['data']
+        status, failure = request(path+'/test','POST',{'mode':'custom'},admin)
+        assert status == 502 and '连接被拒绝' in failure['msg'] and 'fixture-' not in str(failure)
         assert request(path,'PUT',direct,admin)[1]['data']['mode'] == 'direct'
         assert request(path,'PUT',{'mode':'custom'},admin)[0] == 400
         assert request(path,'PUT',{'mode':'default'},admin)[1]['data']['mode'] == 'default'

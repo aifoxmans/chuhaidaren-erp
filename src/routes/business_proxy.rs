@@ -1,4 +1,4 @@
-use super::business::{check_egress, http_client, Output};
+use super::business::{check_egress, deployment_proxy_url, http_client, Output};
 use crate::{
     ai::{decrypt_key, encrypt_key},
     auth::AuthUser,
@@ -43,7 +43,7 @@ pub fn client_for(s: &AppState, encrypted: Option<&str>) -> ApiResult<Client> {
     if let Some((_, client)) = cache.iter().find(|(cached_key, _)| cached_key == key) {
         return Ok(client.clone());
     }
-    let client = http_client(Some(&decode(s, key)?))?;
+    let client = http_client(&decode(s, key)?)?;
     if cache.len() >= 32 {
         cache.pop_front();
     }
@@ -83,13 +83,12 @@ pub(super) fn proxy_url(input: &str) -> ApiResult<Url> {
 
 // Only an origin is ever returned, including when the deployment URL has credentials.
 fn view(s: &AppState, encrypted: Option<&str>) -> ApiResult<Value> {
-    let default_endpoint = match std::env::var("TIKTOK_BUSINESS_PROXY_URL") {
-        Ok(value) if value.trim().is_empty() => "直连".to_owned(),
-        Ok(value) => Url::parse(value.trim())
+    let default_endpoint = match deployment_proxy_url().trim() {
+        "" => "直连".to_owned(),
+        value => Url::parse(value)
             .ok()
             .map(|u| u.origin().ascii_serialization())
             .unwrap_or_else(|| "部署代理".to_owned()),
-        Err(_) => "服务器网络设置".to_owned(),
     };
     let (mode, endpoint) = match encrypted {
         Some("") => ("direct", "直连".to_owned()),
@@ -168,16 +167,12 @@ pub async fn save(State(s): State<AppState>, user: AuthUser, Json(update): Json<
 pub async fn test(State(s): State<AppState>, user: AuthUser, Json(update): Json<Update>) -> Output {
     user.require_platform_admin()?;
     let client = match update.candidate(&s).await? {
-        Some(key) => http_client(Some(&decode(&s, &key)?))?,
+        Some(key) => http_client(&decode(&s, &key)?)?,
         None => s.business_http.clone(),
     };
     let start = Instant::now();
-    check_egress(&client).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "未能通过所选线路连接 TikTok Business API，请检查代理地址、认证信息及服务器网络",
-        )
-    })?;
+    check_egress(&client).await
+        .map_err(|err| ApiError::new(StatusCode::BAD_GATEWAY, err.to_string()))?;
     Ok(ok(
         json!({ "elapsed_ms": start.elapsed().as_millis() as u64 }),
     ))

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, request } from './api';
 import type { AdminShop, AdminTenant, AppProxy, Platform, PlatformApp, ShopRule } from './api';
 import { ErrorBox } from './components';
-import { BusinessProxySettings } from './BusinessProxySettings';
+import { BusinessProxySettings, hostProxy } from './BusinessProxySettings';
 import './business.css';
 
 interface BusinessApp {
@@ -21,7 +21,7 @@ function initial(kind:'shop'|'business', platforms:Platform[], shop?:PlatformApp
     tenantLimit:!!(shop?.allowed_tenants.length || business?.allowed_tenants.length),
     tenants:shop?.allowed_tenants || business?.allowed_tenants || [],
     shopLimit:!!shop?.allowed_shops.length, shops:shop?.allowed_shops || [] as ShopRule[],
-    proxy:(shop?.proxy || business?.proxy || {mode:'default'}) as AppProxy, proxyUrl:'',
+    proxy:(shop?.proxy || business?.proxy || {mode:'default'}) as AppProxy, proxyUrl:undefined as string | undefined,
     previousProxy:shop?.proxy || business?.proxy,
   };
 }
@@ -49,7 +49,8 @@ export function PlatformAppManager({platforms}:{platforms:Platform[]}) {
     const d=draft;setError('');setNotice('');
     if(d.tenantLimit && !d.tenants.length){setError('请选择至少一个允许使用的租户');return;}
     if(d.shopLimit && !d.shops.length){setError('请添加至少一家允许使用的店铺');return;}
-    const common={name:d.name,allowed_tenants:d.tenantLimit?d.tenants:[],proxy:{mode:d.proxy.mode,url:d.proxy.mode==='custom'?d.proxyUrl.trim():''}};
+    const proxyUrl = d.proxyUrl ?? (d.previousProxy?.mode === 'custom' ? '' : hostProxy);
+    const common={name:d.name,allowed_tenants:d.tenantLimit?d.tenants:[],proxy:{mode:d.proxy.mode,url:d.proxy.mode==='custom'?proxyUrl.trim():''}};
     setBusy(true);
     try{
       if(d.kind==='business'){
@@ -95,12 +96,13 @@ export function PlatformAppManager({platforms}:{platforms:Platform[]}) {
             {input('区域','region')}{input('Service ID','service',false)}
             {input('API 地址','apiBase')}{input('令牌接口地址','authBase')}{input('授权回调地址','redirect')}</>}
           <label>应用状态<select className="input" value={draft.enabled?'active':'disabled'} onChange={e=>change({enabled:e.target.value==='active'})}><option value="active">启用</option><option value="disabled">停用</option></select></label>
-          <label>应用代理<select className="input" value={draft.proxy.mode} onChange={e=>change({proxy:{mode:e.target.value as AppProxy['mode']},proxyUrl:''})}>
+          <label>应用代理<select className="input" value={draft.proxy.mode} onChange={e=>change({proxy:{mode:e.target.value as AppProxy['mode']}})}>
             <option value="default">{draft.kind==='business'?'沿用 Business API 出站代理':'服务器默认线路'}</option><option value="direct">直连</option><option value="custom">指定代理</option>
           </select></label>
-          {draft.proxy.mode==='custom' && <label>代理地址<input type="password" className="input" autoComplete="new-password" value={draft.proxyUrl}
-            required={draft.previousProxy?.mode!=='custom'} placeholder={draft.previousProxy?.endpoint?'留空沿用 '+draft.previousProxy.endpoint:'http://proxy.example:10809'}
-            onChange={e=>change({proxyUrl:e.target.value})}/></label>}
+          {draft.proxy.mode==='custom' && <label>代理地址<input type="text" className="input" autoComplete="off" spellCheck={false}
+            value={draft.proxyUrl ?? (draft.previousProxy?.mode==='custom' ? draft.previousProxy.endpoint ?? '' : hostProxy)}
+            required maxLength={2048} placeholder={hostProxy}
+            onChange={e=>change({proxyUrl:e.target.value})}/><small>更换需要认证的代理时，请输入包含用户名和密码的完整地址。</small></label>}
         </div>
         <h4>授权范围</h4>
         <label className="app-check"><input type="checkbox" checked={draft.tenantLimit} onChange={e=>change({tenantLimit:e.target.checked})}/>限制可用租户</label>

@@ -193,6 +193,7 @@ jobs:
               if curl -fsS http://127.0.0.1:8999/health >/dev/null 2>&1; then
                 echo "chuhaidaren-erp is healthy (image: $IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME:$IMAGE_TAG)"
                 docker compose ps
+                docker compose exec -T api /app/chuhaidaren-erp --check-business-egress || echo "::warning::TikTok Business API egress check failed"
                 exit 0
               fi
               echo "Waiting for chuhaidaren-erp (attempt ${attempt}/30)"

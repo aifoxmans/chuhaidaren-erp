@@ -33,9 +33,7 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let config = Config::from_env();
-    let business_http = routes::business::http_client(
-        std::env::var("TIKTOK_BUSINESS_PROXY_URL").ok().as_deref(),
-    )?;
+    let business_http = routes::business::http_client(&routes::business::deployment_proxy_url())?;
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&config.database_url)

@@ -73,7 +73,7 @@ Actions 页手动运行 workflow，在 `deploy_existing_sha` 填完整 commit SH
 
 在开发者后台登记 `https://erp.kuaxixing.com/auth/tiktok-business/callback/`，保留结尾斜线。各租户在「内容运营 → 账号管理」发起连接，在同一浏览器登录目标 TikTok 账号并确认授权。Shop 达人和广告主授权分别使用各自的凭据。
 
-生产容器通过 `erp-egress:10809` 访问 TikTok Business API。`erp-egress` 解析至部署节点的 Docker 网关，TLS 在 ERP 和 TikTok 之间完成。迁移部署时，可用 `TIKTOK_BUSINESS_PROXY_URL` 指定该节点可达的代理，已确认直连可用时将此变量设为空字符串。开发环境默认使用现有网络设置。
+TikTok Business API 默认通过 `http://host.docker.internal:10809` 连接。Compose 将该主机名映射到部署节点的 Docker 网关，生产环境也兼容旧地址 `erp-egress`。宿主机代理需接受来自 ERP 容器的连接。可用 `TIKTOK_BUSINESS_PROXY_URL` 覆盖部署默认值，显式设置为空字符串可启用直连。在容器外运行 ERP 时，请按本机网络设置此变量。
 
 平台管理员可在「平台配置 → TikTok Business 开发者应用 → Business API 出站代理」选择部署默认、指定代理或直连。测试连接通过所选线路请求 TikTok 固定端点，保存后对各租户后续授权、续期和内容请求生效。指定代理的认证信息加密存储，页面仅回显主机与端口。
 

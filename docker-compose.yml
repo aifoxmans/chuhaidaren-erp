@@ -22,6 +22,9 @@ services:
       TIKTOK_APP_SECRET: ${TIKTOK_APP_SECRET:-}
       TIKTOK_SERVICE_ID: ${TIKTOK_SERVICE_ID:-7711180497556752129}
       PUBLIC_BASE_URL: https://erp.kuaxixing.com
+      TIKTOK_BUSINESS_PROXY_URL: ${TIKTOK_BUSINESS_PROXY_URL-http://host.docker.internal:10809}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - postgres
     ports:
