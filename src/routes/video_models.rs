@@ -251,10 +251,8 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
             }
             payload["content"] = json!(content);
         } else if id.contains("muse-video") {
-            payload["images"] = json!(assets
-                .iter()
-                .map(|a| json!({"url":a.url}))
-                .collect::<Vec<_>>());
+            // The gateway decodes images as []string; Muse accepts mixed media in this order.
+            payload["images"] = json!(assets.iter().map(|asset| &asset.url).collect::<Vec<_>>());
         } else {
             for (kind, plural, alias) in [
                 ("image", "image_urls", "reference_images"),

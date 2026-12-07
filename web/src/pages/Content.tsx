@@ -164,7 +164,8 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
     const input = {product_id:product.id,prompt:prompt.trim(),model:video.id,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
       assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
     const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
-    if(genKey.current.payload!==signature) genKey.current={payload:signature,id:crypto.randomUUID()};
+    const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
+    if(genKey.current.payload!==signature || lastAttemptFailed) genKey.current={payload:signature,id:crypto.randomUUID()};
     try {
       const metadata={...input,request_id:genKey.current.id};
       const form=new FormData();

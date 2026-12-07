@@ -701,12 +701,8 @@ pub fn spawn(state: AppState) {
                         if crate::ai::is_terminal(&status) {
                             let url = crate::ai::extract_result_url(&v);
                             let err = if status == "failed" {
-                                Some(
-                                    v.pointer("/error/message")
-                                        .and_then(|m| m.as_str())
-                                        .unwrap_or("gateway task failed")
-                                        .to_string(),
-                                )
+                                Some(crate::ai::gateway_message(&v, &settings.api_key)
+                                    .unwrap_or_else(|| "网关任务失败，未提供具体原因".into()))
                             } else {
                                 None
                             };

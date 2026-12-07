@@ -8,6 +8,7 @@ async page => {
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
   let submitted=0, published=0, tasks=[], remixInput;
+  const retryIds=[];
   const clipUrl=origin+'/reference.webm';
   // A one-second 18x32 VP8 clip. Headless canvas recording can yield a header without frames.
   const clip=Buffer.from(
@@ -44,7 +45,18 @@ async page => {
       data=id==='22345678901234567'?[{id:'original',kind:'video',tiktok_video_id:id,payload:{studio:true}}]:id?[]:posts;
     }
     else if(path==='/api/content/studio/original/media')return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
-    else if(path==='/api/ai/videos'){remixInput=req.postDataJSON();data={id:'remix-task'};}
+    else if(path==='/api/ai/videos'){
+      const input=req.postDataJSON();
+      if(input.prompt==='Retry the same Muse video'){
+        retryIds.push(input.request_id);
+        if(retryIds.length===1)return route.abort('failed');
+        if(retryIds.length===2){
+          tasks=[{id:input.request_id,kind:'video',input_ref:product.id,model:muse.id,status:'failed',studio_input:input,created_at:new Date().toISOString()}];
+          return route.fulfill({status:400,json:{code:400,msg:'AI 网关返回 400 Bad Request：Unsupported video parameter'}});
+        }
+      }else remixInput=input;
+      data={id:input.request_id};
+    }
     else if(path==='/api/ai/tasks')data={items:tasks};
     else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:muse.id};
     else if(path==='/api/ai/video-models')data={models:[muse,sora],source:'gateway'};
@@ -86,7 +98,17 @@ async page => {
   if(!(await placeholder.getAttribute('src')).startsWith('data:image/'))throw Error('Missing product cover should show a placeholder');
   await candidate.click();
   await page.waitForURL(origin+'/content?product=product');
-  const history=page.getByRole('complementary',{name:'历史创作'});
+  const history=page.getByRole('complementary',{name:'历史创作素材'});
+  const retryButton=page.getByRole('button',{name:'生成视频',exact:true});
+  await page.getByLabel('视频脚本').fill('Retry the same Muse video');
+  for(let i=0;i<3;i++){
+    const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/tasks');
+    await retryButton.click();
+    await refreshed;
+    if(i===1)await page.getByRole('alert').filter({hasText:'Unsupported video parameter'}).waitFor();
+  }
+  if(retryIds.length!==3 || retryIds[0]!==retryIds[1] || retryIds[1]===retryIds[2])throw Error('Retry must reuse an unconfirmed request ID and replace a confirmed failed ID');
+  await page.getByLabel('视频脚本').fill('');
   const reference=page.getByRole('button',{name:'预览 Fixture reference'});
   const assertPortrait=async locator=>{
     const box=await locator.boundingBox();
@@ -203,8 +225,8 @@ async page => {
   if((await script.inputValue()).length!==4000 || !(await script.inputValue()).startsWith('aaaa'))throw Error('Remix must preserve long scripts');
   await page.getByLabel('视频模型').selectOption(muse.id);
   await history.getByText('历史图文 13',{exact:true}).click();
-  await history.getByRole('button',{name:'返回列表'}).click();
-  if(!await history.locator('.studio-phone-body').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History should scroll inside phone');
+  await history.getByRole('button',{name:'返回素材列表'}).click();
+  if(!await history.locator('.studio-history-scroll').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History list should scroll');
   await page.getByRole('button',{name:'图文编辑',exact:true}).click();
   await page.getByRole('button',{name:'添加图片'}).click();
   await page.locator('.studio-editor').getByRole('alert').filter({hasText:'有效的图片网址'}).waitFor();
