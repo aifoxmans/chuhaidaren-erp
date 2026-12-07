@@ -150,7 +150,7 @@ async page => {
   await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
   await page.getByText(/当前模型不支持视频参考/).waitFor();
   if(await page.locator('.material-video').count())throw Error('Muse cannot attach the remix video');
-  await page.getByLabel('视频脚本').fill('Retry the same Muse video');
+  await page.getByRole('textbox',{name:'视频脚本',exact:true}).fill('Retry the same Muse video');
   for(let i=0;i<3;i++){
     const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/tasks');
     await retryButton.click();
@@ -193,7 +193,7 @@ async page => {
   await page.getByRole('button',{name:'预览 Direct reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-reference-view video')?.readyState>=2);
   await page.getByRole('button',{name:'关闭预览'}).click();
-  const script=page.getByLabel('视频脚本'), modeChoice=page.getByLabel('生成方式');
+  const script=page.getByRole('textbox',{name:'视频脚本',exact:true}), modeChoice=page.getByLabel('生成方式');
   const usage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
   await page.getByLabel('视频模型').selectOption(seedance.id);
   await usage.getByRole('img',{name:'图片 1/30'}).waitFor();
@@ -335,11 +335,11 @@ async page => {
   const chooser=page.waitForEvent('filechooser');
   await page.getByRole('button',{name:'替换素材 1'}).click();
   await (await chooser).setFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9lEAAAAASUVORK5CYII=','base64')});
-  await page.getByLabel('视频脚本').fill('Demonstrate the product');
+  await page.getByRole('textbox',{name:'视频脚本',exact:true}).fill('Demonstrate the product');
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await history.getByText('Demonstrate the product',{exact:true}).waitFor();
   await page.getByLabel('发布账号',{exact:true}).selectOption('creator');
-  await page.getByLabel('发布标题 / 文案').fill('Fixture caption');
+  await page.getByRole('textbox',{name:'发布标题 / 文案',exact:true}).fill('Fixture caption');
   await page.getByRole('button',{name:'提交运营',exact:true}).click();
   await page.getByText('已提交运营，任务已进入待发布列表。').waitFor();
   if(submitted!==1 || published!==0)throw Error('Submission must only enqueue');
@@ -353,7 +353,7 @@ async page => {
   await page.getByLabel(/图片网址/).waitFor();
   const drafts=page.getByLabel(/历史图文草稿/);
   await drafts.selectOption('old-13');
-  if(await page.getByLabel('作品文案').inputValue()!=='历史图文 13' || await page.getByLabel(/图片网址/).inputValue()!==product.main_image_url)throw Error('Legacy photo materials must transfer into an organic photo post');
-  if(await page.getByLabel(/商品锚点/).count())throw Error('Organic photo form must omit product anchors');
+  if(await page.getByRole('textbox',{name:'作品文案',exact:true}).inputValue()!=='历史图文 13' || await page.getByLabel(/图片网址/).inputValue()!==product.main_image_url)throw Error('Legacy photo materials must transfer into an organic photo post');
+  if(await page.getByRole('textbox',{name:'商品锚点',exact:true}).count())throw Error('Organic photo form must omit product anchors');
   return {scrollableHistory:true,aiDraftSubmitted:true,pendingOperations:true};
 }
