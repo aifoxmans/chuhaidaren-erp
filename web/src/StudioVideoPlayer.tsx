@@ -5,7 +5,7 @@ import { isHttpUrl } from './validation';
 export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?:AiTask}) {
   const element = useRef<HTMLVideoElement>(null);
   const [attempt,setAttempt] = useState(0);
-  const [loading,setLoading] = useState(true);
+  const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
   const taskId=task?.id, resultUrl=task?.result_url, postId=post?.id;
   const sourceUrl=post?.payload?.source_url;
@@ -19,7 +19,7 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
     let objectUrl='';
     let resume=false;
     let stopSource=()=>{};
-    setError('');setLoading(true);
+    setError('');setNotice('正在加载视频预览…');
 
     // The browser requests metadata and byte ranges itself. A source stays
     // active until it fails or the user closes/switches this preview.
@@ -40,16 +40,19 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
           window.clearTimeout(timer);
           timer=window.setTimeout(()=>finish('视频来源响应超时，请重试。'),20000);
         };
-        const ready=()=>{window.clearTimeout(timer);setLoading(false);};
+        const ready=()=>{window.clearTimeout(timer);setNotice('');};
         const options={signal:events.signal};
         player.addEventListener('loadedmetadata',ready,options);
         player.addEventListener('playing',ready,options);
         player.addEventListener('play',()=>{resume=true;},options);
         player.addEventListener('waiting',()=>{if(!player.paused)arm();},options);
-        player.addEventListener('pause',()=>{if(player.readyState>=1)window.clearTimeout(timer);},options);
+        player.addEventListener('pause',()=>{
+          resume=false;
+          if(player.readyState>=1)window.clearTimeout(timer);
+        },options);
         player.addEventListener('error',()=>finish('视频来源已失效或浏览器无法解码，请重试。'),options);
         stopSource=()=>finish();
-        setLoading(true);arm();
+        setNotice(tried.size>1?'正在尝试备用视频来源…':'正在加载视频预览…');arm();
         player.src=url;
         player.load();
         if(resume)void player.play().catch(()=>{});
@@ -81,9 +84,9 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
       if(sourceUrl && isHttpUrl(sourceUrl))await trySource(sourceUrl);
       if(resultUrl && isHttpUrl(resultUrl))await trySource(resultUrl);
       if(taskId)await protectedSource('generation',taskId);
-      if(!lifecycle.signal.aborted){setLoading(false);setError(lastError);}
+      if(!lifecycle.signal.aborted){setNotice('');setError(lastError);}
     }
-    void load().catch(()=>{if(!lifecycle.signal.aborted){setLoading(false);setError('视频预览失败，请重试。');}});
+    void load().catch(()=>{if(!lifecycle.signal.aborted){setNotice('');setError('视频预览失败，请重试。');}});
     return ()=>{
       lifecycle.abort();stopSource();
       if(objectUrl)URL.revokeObjectURL(objectUrl);
@@ -92,7 +95,7 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
 
   return <>
     <video ref={element} className="studio-video" controls playsInline preload="metadata" hidden={!!error} aria-label="视频预览"/>
-    {loading && <p className="muted" role="status">正在加载视频预览…</p>}
+    {notice && <p className="muted" role="status">{notice}</p>}
     {error && <div className="studio-notice" role="status">{error} <button className="btn small" onClick={()=>setAttempt(n=>n+1)}>重试</button></div>}
   </>;
 }

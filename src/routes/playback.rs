@@ -240,10 +240,26 @@ pub async fn play(
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, mime.parse().unwrap());
     h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    h.insert("x-accel-buffering", "no".parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         "sandbox; default-src 'none'".parse().unwrap(),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_range;
+
+    #[test]
+    fn legacy_video_supports_seeking_and_suffix_requests() {
+        assert_eq!(byte_range("bytes=4-7", 16), Some(4..8));
+        assert_eq!(byte_range("bytes=8-", 16), Some(8..16));
+        assert_eq!(byte_range("bytes=-5", 16), Some(11..16));
+        assert_eq!(byte_range("bytes=4-99", 16), Some(4..16));
+        assert_eq!(byte_range("bytes=16-", 16), None);
+        assert_eq!(byte_range("bytes=0-1,3-4", 16), None);
+    }
 }
