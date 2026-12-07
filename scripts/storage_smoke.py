@@ -66,7 +66,14 @@ def storage(request, sql, user, tenant_token):
             self.reply(200)
 
         def do_GET(self):
-            self.reply(200,bodies[self.assert_upstream()])
+            body=bodies[self.assert_upstream()]
+            if self.headers.get('Range')=='bytes=4-7':
+                self.send_response(206)
+                self.send_header('Content-Range',f'bytes 4-7/{len(body)}')
+                self.send_header('Content-Length','4')
+                self.end_headers()
+                self.wfile.write(body[4:8])
+            else: self.reply(200,body)
 
         def do_HEAD(self):
             self.reply(200 if self.assert_upstream() in bodies else 404)

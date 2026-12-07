@@ -4,12 +4,15 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 from uuid import uuid4
 
 
 def run(base, request, sql, tenant, token, other_token, product):
     calls = []
     video = b'\x00\x00\x00\x18ftypisomCI-video'
+    allow_tail = threading.Event()
 
     class Platform(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -41,6 +44,17 @@ def run(base, request, sql, tenant, token, other_token, product):
             if path == '/v1/models':
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'ci-text']]})
             elif path == '/v1/videos/ai-123/content':
+                if self.headers.get('Range') == 'bytes=0-':
+                    assert self.headers.get('Authorization') == 'Bearer ci-only'
+                    self.send_response(206)
+                    self.send_header('Content-Type', 'video/mp4')
+                    self.send_header('Content-Length', str(len(video)))
+                    self.send_header('Content-Range', f'bytes 0-{len(video)-1}/{len(video)}')
+                    self.end_headers()
+                    self.wfile.write(video[:8])
+                    self.wfile.flush()
+                    if allow_tail.wait(timeout=8): self.wfile.write(video[8:])
+                    return
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(video)
@@ -97,6 +111,27 @@ def run(base, request, sql, tenant, token, other_token, product):
         sql(f"UPDATE ai_tasks SET status='completed' WHERE id='{job}'")
         assert request(f'/api/ai/videos/{job}/media', token=other_token)[0] == 404
         assert request(f'/api/ai/videos/{job}/media', token=token)[1].encode() == video
+        def preview_access(kind, item):
+            path = '/api/studio/play/' + kind + '/' + item
+            assert request(path,'POST',{},other_token)[0] == 404
+            assert request(path)[0] == 401
+            with urlopen(Request(base+path, data=b'', headers={'Authorization':'Bearer '+token}), timeout=5) as resp:
+                cookie = resp.headers['Set-Cookie']
+                assert 'Path='+path+';' in cookie and 'HttpOnly' in cookie and token not in cookie
+                assert json.load(resp)['data']['url'] == path
+            return base+path, cookie.split(';',1)[0]
+        target, cookie = preview_access('generation', job)
+        try:
+            with urlopen(Request(target,headers={'Cookie':cookie,'Range':'bytes=0-'}),timeout=4) as resp:
+                assert resp.status == 206 and resp.headers['Content-Range'].endswith('/'+str(len(video)))
+                assert resp.read(8) == video[:8], 'Preview buffered the entire upstream video'
+                allow_tail.set()
+                assert resp.read() == video[8:]
+        finally: allow_tail.set()
+        try:
+            urlopen(Request(target.replace(job,str(uuid4())),headers={'Cookie':cookie}), timeout=5)
+        except HTTPError as e: assert e.code==401
+        else: raise AssertionError('A preview cookie authorized a different video')
         meta = {'request_id': str(uuid4()), 'product_id': product, 'creator_id': creator, 'mode': 'ai', 'ai_task_id': job,
                 'title': 'CI video', 'anchor': 'CI anchor', 'precheck': True}
         assert submit(meta, other_token)['code'] == 404
@@ -107,6 +142,10 @@ def run(base, request, sql, tenant, token, other_token, product):
         path = '/api/content/studio/' + meta['request_id']
         assert request(path + '/media', token=token)[1].encode() == video
         assert request(path + '/media', token=other_token)[0] == 404
+        archive, archived_cookie = preview_access('archive', meta['request_id'])
+        with urlopen(Request(archive, headers={'Cookie':archived_cookie,'Range':'bytes=4-7'}),timeout=5) as resp:
+            assert resp.status==206 and resp.read()==video[4:8]
+            assert resp.headers['Content-Range']==f'bytes 4-7/{len(video)}'
         assert request(path + '/action', 'POST', {'action': 'publish'}, token)[0] == 400
         assert request(path + '/action', 'POST', {'action': 'precheck'}, token)[0] == 200
         assert request(path + '/action', 'POST', {'action': 'publish'}, token)[0] == 200

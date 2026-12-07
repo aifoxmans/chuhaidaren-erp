@@ -381,19 +381,8 @@ pub async fn generation_media(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    let remote: String = sqlx::query_scalar("SELECT gateway_task_id FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status IN ('succeeded','completed') AND gateway_task_id IS NOT NULL")
-        .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("视频尚未生成"))?;
-    let settings = ai::load_settings(&state, user.tenant_id).await?;
-    let mut url =
-        reqwest::Url::parse(&settings.base_url).map_err(|_| ApiError::bad("AI 网关地址无效"))?;
-    url.path_segments_mut()
-        .map_err(|_| ApiError::bad("AI 网关地址无效"))?
-        .pop_if_empty()
-        .extend(["v1", "videos", &remote, "content"]);
-    let mut r = state
-        .http
-        .get(url)
-        .bearer_auth(settings.api_key)
+    let mut r = gateway_video_request(&state, user.tenant_id, id).await?
+        .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
         .map_err(|_| ApiError::bad("无法读取网关视频"))?;
@@ -415,6 +404,19 @@ pub async fn generation_media(
         bytes.extend_from_slice(&chunk);
     }
     Ok(media_response(video_type(&bytes)?, bytes))
+}
+
+pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<reqwest::RequestBuilder> {
+    let remote: String = sqlx::query_scalar("SELECT gateway_task_id FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status IN ('succeeded','completed') AND gateway_task_id IS NOT NULL")
+        .bind(id).bind(tenant).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::not_found("视频尚未生成"))?;
+    let settings = ai::load_settings(state, tenant).await?;
+    let mut url =
+        reqwest::Url::parse(&settings.base_url).map_err(|_| ApiError::bad("AI 网关地址无效"))?;
+    url.path_segments_mut()
+        .map_err(|_| ApiError::bad("AI 网关地址无效"))?
+        .pop_if_empty()
+        .extend(["v1", "videos", &remote, "content"]);
+    Ok(state.http.get(url).bearer_auth(settings.api_key))
 }
 
 #[derive(Deserialize)]

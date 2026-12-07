@@ -10,7 +10,10 @@ async page => {
   const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
-  let submitted=0, published=0, tasks=[], remixInput;
+  posts.unshift({id:'archive-preview',kind:'video',caption:'归档视频样本',status:'pending_publish',created_at:'2026-01-02T00:00:00Z',payload:{studio:true,catalog_id:'product'}});
+  let submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
+    created_at:'2026-01-02T00:00:00Z',studio_input:{prompt:'生成视频样本'},result_url:origin+'/expired-result.webm'}], remixInput;
+  let stallPreview=false, stalledRoute;
   const retryIds=[];
   const clipUrl=origin+'/reference.webm';
   // A one-second 18x32 VP8 clip. Headless canvas recording can yield a header without frames.
@@ -30,6 +33,7 @@ async page => {
   await page.route(product.main_image_url, route=>route.fulfill({contentType:'image/svg+xml',
     body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="teal"/></svg>'}));
   await page.route(clipUrl+'*', route=>route.fulfill({contentType:'video/webm',body:clip}));
+  await page.route(origin+'/expired-result.webm', route=>route.fulfill({status:403}));
   await page.route('https://www.tiktok.com/player/**', route=>{
     const message={type:'onPlayerError',value:{errorCode:1001},'x-tiktok-player':true};
     // Some playable embeds display their controls without sending onPlayerReady.
@@ -48,6 +52,16 @@ async page => {
       data=id==='22345678901234567'?[{id:'original',kind:'video',tiktok_video_id:id,payload:{studio:true}}]:id?[]:posts;
     }
     else if(path==='/api/content/studio/original/media')return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
+    else if(path.startsWith('/api/studio/play/')){
+      if(req.method()==='POST'){
+        if(!req.headers().authorization)throw Error('Playback authorization must use the active session');
+        data={url:path,result_url:null};
+      }else{
+        if(req.resourceType()!=='media' || req.headers().authorization)throw Error('Expected a native media request without the ERP login token');
+        if(stallPreview){stalledRoute=route;return;}
+        return route.fulfill({contentType:'video/webm',body:clip});
+      }
+    }
     else if(path==='/api/ai/videos'){
       const input=req.postDataJSON();
       if(input.prompt==='Retry the same Muse video'){
@@ -103,6 +117,23 @@ async page => {
   await candidate.click();
   await page.waitForURL(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作素材'});
+  const detailVideo=history.getByLabel('视频预览');
+  for(const [title,source] of [['归档视频样本','archive/archive-preview'],['生成视频样本','generation/history-ai']]){
+    await history.getByRole('button',{name:new RegExp(title)}).click();
+    await page.waitForFunction(()=>document.querySelector('.studio-history-detail video')?.videoWidth>0);
+    if(!((await detailVideo.getAttribute('src')) || '').endsWith('/api/studio/play/'+source))throw Error('Wrong history video source');
+    await detailVideo.evaluate(async video=>{video.muted=true;await video.play();});
+    await page.waitForFunction(()=>document.querySelector('.studio-history-detail video')?.currentTime>0);
+    await history.getByRole('button',{name:'返回素材列表'}).click();
+  }
+  stallPreview=true;
+  await history.getByRole('button',{name:/归档视频样本/}).click();
+  await history.getByText('视频来源响应超时，请重试。').waitFor({timeout:30000});
+  stallPreview=false;
+  if(stalledRoute)await stalledRoute.abort().catch(()=>{});
+  await history.getByRole('button',{name:'重试'}).click();
+  await page.waitForFunction(()=>document.querySelector('.studio-history-detail video')?.videoWidth>0);
+  await history.getByRole('button',{name:'返回素材列表'}).click();
   const retryButton=page.getByRole('button',{name:'生成视频',exact:true});
   const museUsage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
   await museUsage.getByRole('img',{name:'图片 3/3'}).waitFor();

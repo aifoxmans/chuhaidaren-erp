@@ -7,6 +7,8 @@ import { imageVariants } from './imageSources';
 import { ownedMedia } from './businessMedia';
 import { MaterialIcon } from './StudioMaterialTile';
 import { findShopOriginal, isTikTokPage, referenceSource, type StudioReference } from './studioReference';
+import { VideoPlayer } from './StudioVideoPlayer';
+export { VideoPlayer };
 
 export const finishedVideo = (task?: AiTask) => !!task && ['completed','succeeded'].includes(task.status);
 export const errorMessage = (e: unknown) => e instanceof Error ? e.message : '请求失败，请重试';
@@ -23,33 +25,6 @@ export async function generatedFile(task: AiTask, signal?: AbortSignal, archived
     if (!r.ok) throw error;
     return r.blob();
   }
-}
-
-export function VideoPlayer({ file, post, task }: { file?: File; post?: ContentPost; task?: AiTask }) {
-  const [url, setUrl] = useState('');
-  const [error, setError] = useState('');
-  const direct = post?.payload?.stored_media ? undefined : post?.payload?.source_url;
-  const [attempt,setAttempt] = useState(0);
-  const taskId = task?.id, resultUrl = task?.result_url, postId = post?.id;
-  useEffect(() => {
-    setUrl(''); setError('');
-    const abort = new AbortController();
-    let objectUrl = '';
-    async function load() {
-      if (direct) { setUrl(direct); return; }
-      let blob: Blob;
-      if (file) blob = file;
-      else if (task) blob = await generatedFile(task, abort.signal, postId);
-      else if (postId) blob = await studioVideo(postId,false,abort.signal);
-      else return;
-      if (!abort.signal.aborted) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); }
-    }
-    load().catch(e => { if (!abort.signal.aborted) setError(errorMessage(e)); });
-    return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [file,postId,taskId,resultUrl,direct,attempt]);
-  return error ? <div className="studio-notice" role="status">{error} <button className="btn small" onClick={()=>setAttempt(n=>n+1)}>重试</button></div>
-    : url ? <video className="studio-video" controls playsInline preload="metadata" src={url} onError={()=>setError('浏览器无法播放此视频')} />
-    : <p className="muted" role="status">正在读取视频…</p>;
 }
 
 function TikTokPlayer({ url,title,reference }:{url:string;title:string;reference?:StudioReference}) {

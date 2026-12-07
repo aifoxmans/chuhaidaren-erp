@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod analytics;
 pub mod content;
 pub mod studio;
+pub mod playback;
 pub mod video_models;
 pub mod finance;
 pub mod ops;

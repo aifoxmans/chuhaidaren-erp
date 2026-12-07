@@ -546,6 +546,22 @@ pub async fn read(s: &AppState, id: Uuid) -> ApiResult<Vec<u8>> {
         .await?;
     download(&s.media_http, &c, &o).await
 }
+
+pub async fn preview_request(s: &AppState, tenant: Uuid, id: Uuid, range: Option<&reqwest::header::HeaderValue>) -> ApiResult<reqwest::RequestBuilder> {
+    let mut c = settings(s).await?;
+    c.validate()?;
+    let object: Object = sqlx::query_as("SELECT * FROM media_objects WHERE id=$1 AND tenant_id=$2 AND committed")
+        .bind(id).bind(tenant).fetch_optional(&s.pool).await?
+        .ok_or_else(|| ApiError::not_found("找不到视频素材"))?;
+    let signed = grant(&s.media_http, &c, &object, "GET").await?;
+    let mut request = signed.request(&s.media_http, Method::GET)?;
+    if let Some(range) = range {
+        if !signed.headers.keys().any(|name| name.eq_ignore_ascii_case("range")) {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+    }
+    Ok(request)
+}
 pub async fn test(State(s): State<AppState>, u: AuthUser, Json(p): Json<Settings>) -> Output {
     u.require_platform_admin()?;
     let c = candidate(&s, p).await?;
