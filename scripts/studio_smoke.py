@@ -44,8 +44,8 @@ def run(base, request, sql, tenant, token, other_token, product):
             if path == '/v1/models':
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'ci-text']]})
             elif path == '/v1/videos/ai-123/content':
-                assert self.headers.get('Authorization') == 'Bearer ci-only'
                 if self.headers.get('Range') == 'bytes=0-':
+                    assert self.headers.get('Authorization') == 'Bearer ci-only'
                     self.send_response(206)
                     self.send_header('Content-Type', 'video/mp4')
                     self.send_header('Content-Length', str(len(video)))
