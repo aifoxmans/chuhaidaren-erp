@@ -1,9 +1,10 @@
+import { materialInfo } from '../MaterialActions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BusinessAccounts, useRemote } from '../BusinessAccounts';
 import { BusinessContent } from '../BusinessContent';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, formatTime } from '../api';
-import type { ContentPost, Creator, Shop } from '../api';
+import type { ContentPost, Creator, Shop, PublishMaterial } from '../api';
 import { ErrorBox, GenericData, Loading, SafeImg, StatusBadge } from '../components';
 import { ContentPhonePreview } from '../PhonePreview';
 import { PostMedia, errorMessage } from '../StudioMedia';
@@ -77,6 +78,22 @@ const STATUS_OPTIONS: [string, string][] = [
 
 export default function ContentOps() {
   const navigate = useNavigate();
+  const search = useLocation().search;
+  const params = new URLSearchParams(search);
+  const source = params.get('source') || '';
+  const id = params.get('material') || '';
+  const [material,setMaterial] = useState<PublishMaterial>();
+  const [materialError,setMaterialError] = useState('');
+  const [attempt,setAttempt] = useState(0);
+  useEffect(()=>{
+    const controller = new AbortController();
+    setMaterial(undefined);setMaterialError('');
+    if(id && !source)setMaterialError('素材来源缺失，请返回素材库重新选择');
+    if(source && id) api.material(source,id,controller.signal).then(m=>{
+      if(!controller.signal.aborted)setMaterial(m);
+    }).catch(e=>{if(!controller.signal.aborted)setMaterialError(errorMessage(e));});
+    return ()=>controller.abort();
+  },[source,id,attempt]);
   const [tab, setTab] = useState<Tab>(()=>location.hash==='#accounts'?'accounts':'publish');
   useEffect(()=>{ const sync=()=>{if(location.hash==='#accounts')setTab('accounts');}; window.addEventListener('hashchange',sync);return ()=>window.removeEventListener('hashchange',sync); },[]);
   useEffect(() => { setError(''); }, [tab]);
@@ -133,8 +150,9 @@ export default function ContentOps() {
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}
 
-      {tab === 'publish' && (
-        <PublishTab
+      {tab === 'publish' && id && !material && (materialError ? <div className="card"><ErrorBox message={materialError}/><button className="btn" onClick={()=>setAttempt(v=>v+1)}>重试</button> <Link to="/assets">返回素材库</Link></div> : <Loading/>)}
+      {tab === 'publish' && (!id || material?.id===id) && (
+        <PublishTab key={search} material={material}
           creators={creators}
           posts={posts}
           creatorById={creatorById}
@@ -166,6 +184,7 @@ export default function ContentOps() {
 /* ---------------- 内容发布 ---------------- */
 
 function PublishTab(props: {
+  material?: PublishMaterial;
   creators: Creator[];
   posts: ContentPost[];
   creatorById: Map<string, Creator>;
@@ -177,18 +196,21 @@ function PublishTab(props: {
   goAccounts: () => void;
 }) {
   const { creators, posts, creatorById, reload, setError, setSuccess, busy, setBusy } = props;
-  const [flow, setFlow] = useState<FlowType>(() => new URLSearchParams(location.search).get('kind') === 'photo' ? 'traffic' : 'shoppable');
+  const { material } = props;
+  const params = new URLSearchParams(location.search);
+  const [flow, setFlow] = useState<FlowType>(() => params.get('kind') === 'photo' || params.get('flow') === 'traffic' || material?.kind==='photo' ? 'traffic' : 'shoppable');
   const archive = useRemote<ContentPost[]>(flow === 'traffic' ? '/api/content/posts?kind=photo' : '');
-  const [naturalSource,setNaturalSource]=useState<ContentPost>();
+  const [naturalSource,setNaturalSource]=useState<PublishMaterial | undefined>(material);
   const [creatorId, setCreatorId] = useState('');
   const [productId, setProductId] = useState('');
   const [productName, setProductName] = useState('');
   const [anchorTitle, setAnchorTitle] = useState('');
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(material?.caption || '');
   const [fileId, setFileId] = useState('');
   const [fileName, setFileName] = useState('');
-  const [linkMode, setLinkMode] = useState(false);
-  const [linkUrl, setLinkUrl] = useState('');
+  const [linkMode, setLinkMode] = useState(material?.kind==='video');
+  const [linkUrl, setLinkUrl] = useState(material?.kind==='video' ? material.urls[0] : '');
+  const usedProductPreset = useRef(false);
   const [precheck, setPrecheck] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
@@ -221,14 +243,16 @@ function PublishTab(props: {
   useEffect(() => {
     beginProducts();
     setShopProducts([]);
-    setProductId('');
+    const usePreset = !!creatorId && !usedProductPreset.current && !!material;
+    if(creatorId) usedProductPreset.current = true;
+    setProductId(usePreset ? material.product_id || '' : '');
     setProductName('');
-    setAnchorTitle('');
+    setAnchorTitle(usePreset ? material.anchor || '' : '');
     setFileId('');
     setFileName('');
     setPickerError('');
     if (fileRef.current) fileRef.current.value = '';
-  }, [creatorId, beginProducts]);
+  }, [creatorId, beginProducts, material]);
 
   useEffect(() => {
     const preset = sessionStorage.getItem('co_preset_creator');
@@ -374,8 +398,11 @@ function PublishTab(props: {
   if (flow === 'traffic') return <div>
     <div className="toolbar">
       <div className="seg-ctrl"><button onClick={() => setFlow('shoppable')}>带货视频</button><button className="active">流量内容</button></div>
-      {!!archive.data?.length && <label>历史图文草稿 <select className="input" value={naturalSource?.id || ''}
-        onChange={e => setNaturalSource(archive.data?.find(p => p.id === e.target.value))}>
+      {!!archive.data?.length && <label>历史图文草稿 <select className="input" value={archive.data?.some(p=>p.id===naturalSource?.id)?naturalSource?.id:''}
+        onChange={e => {
+          const p=archive.data?.find(p => p.id === e.target.value);
+          setNaturalSource(p ? {id:p.id,kind:'photo',caption:p.caption,urls:p.payload?.image_urls || [],expires_at:null} : material);
+        }}>
         <option value="">选择草稿带入图片和文案</option>
         {archive.data.map(p => <option key={p.id} value={p.id}>{p.caption || '无标题'} · {formatTime(p.created_at)}</option>)}
       </select></label>}
@@ -390,7 +417,7 @@ function PublishTab(props: {
       <div className="card co-form">
         <div className="seg-ctrl" style={{ width: '100%' }}>
           <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货视频</button>
-          <button onClick={() => {setNaturalSource(undefined);setFlow('traffic');}}>流量内容</button>
+          <button onClick={() => {setNaturalSource(material);setFlow('traffic');}}>流量内容</button>
         </div>
 
             <div className="co-field">
@@ -447,7 +474,8 @@ function PublishTab(props: {
                   {fileId && <span className="muted">已上传：{fileName}</span>}
                 </div>
               ) : (
-                <input className="input" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="视频文件链接 https://…（≤100MB）" style={{ width: '100%', marginTop: 8 }} />
+                <><small className="muted">ERP 读取原片后上传到 TikTok Shop，再关联所选商品。{material && materialInfo(material)}</small>
+                <input className="input" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="视频文件链接 https://…（≤100MB）" style={{ width: '100%', marginTop: 8 }} /></>
               )}
               <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 8 }}>
                 <input type="checkbox" checked={precheck} onChange={(e) => setPrecheck(e.target.checked)} />

@@ -147,7 +147,7 @@ fn legacy_video(bytes: Vec<u8>, range: Option<&str>) -> Response {
         .unwrap()
 }
 
-async fn upstream_video(request: reqwest::RequestBuilder) -> ApiResult<(Response, String)> {
+pub(super) async fn upstream_media(request: reqwest::RequestBuilder, stored_mime: Option<&str>) -> ApiResult<(Response, String)> {
     let upstream = tokio::time::timeout(Duration::from_secs(15), request.send())
         .await
         .map_err(|_| ApiError::bad("视频来源响应超时"))?
@@ -170,7 +170,7 @@ async fn upstream_video(request: reqwest::RequestBuilder) -> ApiResult<(Response
         .trim()
         .to_ascii_lowercase();
     if status.is_success()
-        && !(mime.starts_with("video/")
+        && !(stored_mime == Some(mime.as_str()) || mime.starts_with("video/")
             || mime.is_empty()
             || mime == "application/octet-stream"
             || mime == "binary/octet-stream")
@@ -212,7 +212,7 @@ pub async fn play(
                 "SELECT m.mime,m.object_id,m.media FROM content_video_media m JOIN content_posts p ON p.id=m.post_id WHERE p.id=$1 AND p.tenant_id=$2"
             ).bind(id).bind(tenant).fetch_optional(&s.pool).await?.ok_or_else(|| ApiError::not_found("该记录没有归档视频"))?;
             let response = if let Some(object) = object {
-                upstream_video(media_store::preview_request(&s, tenant, object, range).await?)
+                upstream_media(media_store::preview_request(&s, tenant, object, range).await?, Some(&mime))
                     .await?
                     .0
             } else {
@@ -224,11 +224,15 @@ pub async fn play(
             (response, mime)
         }
         "generation" => {
-            let mut request = super::studio::gateway_video_request(&s, tenant, id).await?;
-            if let Some(range) = range {
-                request = request.header(header::RANGE, range);
-            }
-            upstream_video(request).await?
+            let stored = super::materials::generation_object(&s, tenant, id).await?;
+            let request = if let Some(object) = stored {
+                media_store::preview_request(&s, tenant, object, range).await?
+            } else {
+                let mut req = super::studio::gateway_video_request(&s, tenant, id).await?;
+                if let Some(range) = range { req = req.header(header::RANGE, range); }
+                req
+            };
+            upstream_media(request, None).await?
         }
         _ => return Err(ApiError::not_found("无效的视频来源")),
     };

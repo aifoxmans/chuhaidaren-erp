@@ -152,9 +152,14 @@ async fn run_video_post(
     payload: Option<Value>,
 ) -> ApiResult<Json<Value>> {
     let log = log_ctx(state, user.tenant_id, ctx.app_id);
-    let mut tx=state.pool.begin().await?;
+
     let object:Option<(Uuid,String)>=sqlx::query_as("SELECT o.id,o.mime FROM creator_uploaded_files f JOIN media_objects o ON o.id=f.object_id
-        WHERE f.tenant_id=$1 AND f.creator_id=$2 AND f.file_id=$3 AND o.committed").bind(user.tenant_id).bind(creator_id).bind(file_id).fetch_optional(&mut *tx).await?;
+        WHERE f.tenant_id=$1 AND f.creator_id=$2 AND f.file_id=$3 AND o.committed").bind(user.tenant_id).bind(creator_id).bind(file_id).fetch_optional(&state.pool).await?;
+    let ai_generated = match object.as_ref() {
+        Some((id,_)) => super::materials::is_ai_video(state,user.tenant_id,*id).await?,
+        None => false
+    };
+    let mut tx=state.pool.begin().await?;
     let mut payload=payload;
     if object.is_some(){payload.get_or_insert_with(||json!({}))["stored_media"]=json!(true);}
     let post_id: Uuid = sqlx::query_scalar(
@@ -202,7 +207,7 @@ async fn run_video_post(
     }
 
     match tiktok::post_shoppable_video(
-        &state.http, &ctx.app, &ctx.token, file_id, title, product_id, anchor_title, false, Some(&log),
+        &state.http, &ctx.app, &ctx.token, file_id, title, product_id, anchor_title, ai_generated, Some(&log),
     )
     .await
     {
@@ -246,6 +251,35 @@ pub struct CreateFromLinkReq {
     pub precheck: Option<bool>,
 }
 
+async fn download_link(http: &reqwest::Client, url: &str) -> ApiResult<Vec<u8>> {
+    let mut resp = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| ApiError::bad("无法读取视频原片，请检查网址和有效期"))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::bad(&format!(
+            "download failed: HTTP {}",
+            resp.status()
+        )));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| ApiError::bad("无法读取视频原片，请检查网址和有效期"))?
+    {
+        if bytes.len() + chunk.len() > 100 * 1024 * 1024 {
+            return Err(ApiError::bad("file exceeds 100MB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(ApiError::bad("downloaded file is empty"));
+    }
+    Ok(bytes)
+}
+
 /// Publish a shoppable video from a remote video URL: the server downloads
 /// the file (http/https only, 100MB cap), uploads it through the normal
 /// creator upload, then runs the standard post pipeline.
@@ -267,32 +301,10 @@ pub async fn create_post_from_link(
     let ctx = load_creator_ctx(&state, user.tenant_id, req.creator_id).await?;
     let log = log_ctx(&state, user.tenant_id, ctx.app_id);
 
-    let mut resp = state
-        .http
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| ApiError::bad(&format!("download failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(ApiError::bad(&format!(
-            "download failed: HTTP {}",
-            resp.status()
-        )));
-    }
-    let mut bytes: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| ApiError::bad(&format!("download failed: {e}")))?
-    {
-        if bytes.len() + chunk.len() > 100 * 1024 * 1024 {
-            return Err(ApiError::bad("file exceeds 100MB"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() {
-        return Err(ApiError::bad("downloaded file is empty"));
-    }
+    let bytes = match super::materials::linked_video(&state,user.tenant_id,&url,chrono::Utc::now().timestamp()).await? {
+        Some(object) => crate::media_store::read(&state,object).await?,
+        None => download_link(&state.http,&url).await?,
+    };
     let file_name = url
         .split('?')
         .next()

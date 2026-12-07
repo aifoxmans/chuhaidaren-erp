@@ -6,7 +6,7 @@ import { ErrorBox, Loading, SafeImg } from './components';
 import { imgSrc } from './api';
 import { csvText } from './validation';
 import { BusinessPublish } from './BusinessPublish';
-import type { ContentPost } from './api';
+import type { PublishMaterial } from './api';
 
 interface Video {item_id:string; caption?:string; thumbnail_url?:string; share_url?:string; video_views?:number; likes?:number; comments?:number; shares?:number; average_time_watched?:number; full_video_watched_rate?:number}
 interface Comment {comment_id:string; text?:string; display_name?:string; username?:string; profile_image?:string; liked?:boolean; owner?:boolean; status?:string; replies?:number; likes?:number; image_url?:string}
@@ -106,7 +106,7 @@ function Videos({a,comments}:{a:BusinessAccount;comments:boolean}){
       <CommentList key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>}
     </>}</>;
 }
-export function BusinessContent({mode,source}:{mode:'publish'|'comments'|'perf';source?:ContentPost}){
+export function BusinessContent({mode,source}:{mode:'publish'|'comments'|'perf';source?:PublishMaterial}){
   const [chosen,setChosen]=useState('');
   const reg=useRemote<Registry>('/api/business/accounts');
   const a=reg.data?.accounts.find(a=>a.id===chosen)||reg.data?.accounts.find(a=>a.ready)||reg.data?.accounts[0];

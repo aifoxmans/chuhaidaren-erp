@@ -1,8 +1,10 @@
+import { materialInfo } from './MaterialActions';
+import { Link } from 'react-router-dom';
 import { useRef, useState } from 'react';
 import { accountName, accountPath, message, post, useRemote } from './BusinessAccounts';
 import type { BusinessAccount } from './BusinessAccounts';
-import type { ContentPost } from './api';
-import { formatTime } from './api';
+import type { PublishMaterial } from './api';
+import { api, formatTime } from './api';
 import { ErrorBox } from './components';
 import { isHttpUrl } from './validation';
 import { isTikTokPage } from './studioReference';
@@ -11,13 +13,13 @@ type Privacy = {privacy_level_options?:string[]; comment_disabled?:boolean; max_
 type Task = {id:string;caption:string;kind:string;status:string;reason:string;created_at:string;trackable:boolean;draft:boolean};
 const visibility:Record<string,string>={PUBLIC_TO_EVERYONE:'所有人',MUTUAL_FOLLOW_FRIENDS:'互关好友',FOLLOWER_OF_CREATOR:'关注者',SELF_ONLY:'仅自己'};
 const labels:Record<string,string>={SUBMITTING:'正在提交，勿重复发送',PROCESSING:'平台处理中',PROCESSING_DOWNLOAD:'平台正在下载素材',PROCESSING_UPLOAD:'平台正在上传',PUBLISH_COMPLETE:'已发布',SEND_TO_USER_INBOX:'已送达 TikTok 草稿箱',FAILED:'发布失败',UNKNOWN:'提交结果待核实'};
-export function BusinessPublish({account:a,source}:{account:BusinessAccount;source?:ContentPost}){
+export function BusinessPublish({account:a,source}:{account:BusinessAccount;source?:PublishMaterial}){
   const path=accountPath(a.id);
   const canPublish=a.scopes.includes('video.publish'),canDraft=a.scopes.includes('video.upload');
   const [draft,setDraft]=useState(canDraft),[kind,setKind]=useState(source?.kind==='photo'?'photo':'video');
-  const [links,setLinks]=useState(source?.payload?.image_urls?.join('\n')||''),[caption,setCaption]=useState(source?.caption||'');
+  const [links,setLinks]=useState(source?.urls.join('\n')||''),[caption,setCaption]=useState(source?.caption||'');
   const [title,setTitle]=useState(''),[level,setLevel]=useState(''),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
-  const [ai,setAi]=useState(false),[allow,setAllow]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [ai,setAi]=useState(!!source?.ai_generated),[allow,setAllow]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [revision,setRevision]=useState(0);
   const retryId=useRef<{key:string;id:string}>();
   const policy=useRemote<Privacy>(!draft && canPublish?path+'/privacy':'');
@@ -27,6 +29,23 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
   const sharePage=urls.some(isTikTokPage);
   const valid=urls.length>0 && urls.length<=(photo?35:1) && !sharePage && urls.every(isHttpUrl) &&
     (draft?canDraft:canPublish && !!policy.data?.privacy_level_options?.includes(photo?level:'PUBLIC_TO_EVERYONE'));
+  async function upload(files: File[]) {
+    if (!files.length || busy) return;
+    if (photo && urls.length+files.length>35) {setError('每篇图文最多使用 35 张图片');return;}
+    setBusy('upload');setError('');setNotice('');
+    let count=0;
+    try {
+      for (const file of files) {
+        if (file.size>(photo?20:100)*1024*1024) throw new Error(photo?'每张图片最多 20 MB':'视频最多 100 MB');
+        const m=await api.uploadMaterial(file);
+        if (m.kind!==kind) throw new Error('文件类型与当前发布类型不符，请重新选择');
+        setLinks(prev=>photo?[prev.trim(),...m.urls].filter(Boolean).join('\n'):m.urls[0]);
+        count++;
+      }
+      setNotice(`已存入素材库并带入 ${count} 个文件。`);
+    } catch(e) {setError((count?`已带入 ${count} 张图片。`:'')+message(e));}
+    finally {setBusy('');}
+  }
   async function submit(){
     if (!valid || busy) return;
     const target=draft?'发送到 TikTok 草稿箱':photo?'发布图文（'+visibility[level]+'）':'公开发布视频';
@@ -48,14 +67,17 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
     catch(e){setError(message(e));}finally{setBusy('');}
   }
   return <div className="biz-publish-grid"><div className="biz-form">
-    {source && <div className="biz-note">已带入历史草稿的图片和文案，将作为自然流量图文发布。</div>}
-    <div className="seg-ctrl"><button className={!photo?'active':''} onClick={()=>{if(photo){setKind('video');setLinks('');}}}>视频</button>
-      <button className={photo?'active':''} onClick={()=>{if(!photo){setKind('photo');setLinks('');}}}>图文</button></div>
+    {source && <div className="biz-note">已带入{source.kind==='photo'?'图片':'视频原片'}。{materialInfo(source)}</div>}
+    <div className="seg-ctrl"><button disabled={!!busy} className={!photo?'active':''} onClick={()=>{if(photo){setKind('video');setLinks('');}}}>视频</button>
+      <button disabled={!!busy} className={photo?'active':''} onClick={()=>{if(!photo){setKind('photo');setLinks('');}}}>图文</button></div>
     <label>发布方式<select className="input" value={draft?'draft':'publish'} onChange={e=>setDraft(e.target.value==='draft')}>
       {canDraft && <option value="draft">发送到 TikTok 草稿箱</option>}{canPublish && <option value="publish">{photo?'直接发布图文':'直接公开发布视频'}</option>}</select></label>
     {!canDraft && !canPublish && <p className="biz-note">请重新授权发布或草稿权限。</p>}
     <label>{photo?'图片网址（每行一张，最多 35 张）':'视频原片网址'}<textarea className="input" rows={photo?4:2} value={links} onChange={e=>setLinks(e.target.value)} placeholder={photo?'https://…/photo.jpg':'https://…/video.mp4'}/></label>
-    <small className="muted">请使用已在 TikTok Business 开发者后台验证归属的素材域名。{photo?'支持 JPG、JPEG、WebP 图片。':'支持 MP4、MOV 或 WebM 原片。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
+    <div><label className="btn small">{busy==='upload'?'正在上传…':'上传至素材库并填入'}<input type="file" hidden disabled={!!busy} multiple={photo}
+      accept={photo?'image/jpeg,image/webp':'video/mp4,video/quicktime,video/webm'} onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';void upload(files);}}/></label>
+      {' '}<Link to="/assets">打开创作素材库</Link></div>
+    <small className="muted">TikTok 会直接读取文件。请在 Business 应用验证素材域名或网址前缀。{photo?'支持 JPG、JPEG、WebP 图片。':'支持 MP4、MOV 或 WebM 原片。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
     {sharePage && <ErrorBox message="检测到 TikTok 分享或播放页面，请填写素材文件的直接网址。"/>}
     {photo && <label>图文标题<input className="input" maxLength={90} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
     {(!draft||photo) && <label>作品文案<textarea className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></label>}

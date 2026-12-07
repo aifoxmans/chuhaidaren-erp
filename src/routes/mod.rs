@@ -18,6 +18,7 @@ pub mod ai_settings;
 pub mod optimize;
 pub mod opportunities;
 pub mod assets;
+pub mod materials;
 pub mod creators;
 pub mod shops;
 pub mod webhooks;

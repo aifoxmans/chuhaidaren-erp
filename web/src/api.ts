@@ -188,7 +188,19 @@ export interface OppKeyword {
   products: { id: string; title: string; image: string }[];
 }
 
+export interface PublishMaterial {
+  id: string;
+  kind: 'video' | 'photo';
+  caption: string;
+  urls: string[];
+  product_id?: string | null;
+  anchor?: string | null;
+  expires_at: number | null;
+  ai_generated?: boolean;
+}
+
 export interface WorkAsset {
+  publishable: boolean;
   source: string;
   id: string;
   kind: string;
@@ -1016,7 +1028,14 @@ export const api = {
     request<{ keywords: OppKeyword[]; products_checked?: number; note?: string }>(
       `/api/opportunities/keywords${qs({ shop_id: shopId })}`,
     ),
-  assetWorks: () => request<{ items: WorkAsset[] }>('/api/assets/works'),
+  assetWorks: (offset = 0) => request<{ items: WorkAsset[]; more: boolean }>(`/api/assets/works?offset=${offset}`),
+  material: (source: string, id: string, signal?: AbortSignal) =>
+    request<PublishMaterial>(`/api/assets/materials/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {method:'POST',signal}),
+  uploadMaterial: (file: File) => {
+    const body = new FormData();
+    body.set('file', file);
+    return request<PublishMaterial>('/api/assets/upload', {method:'POST',body});
+  },
   brands: () => request<{ items: BrandProfile[] }>('/api/assets/brands'),
   brandCreate: (body: BrandBody) =>
     api.post<{ id: string }>('/api/assets/brands', body),

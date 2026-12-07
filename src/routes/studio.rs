@@ -72,7 +72,7 @@ struct Upload {
     bytes: axum::body::Bytes,
 }
 
-fn valid_media_header(mime: &str, data: &[u8]) -> bool {
+pub(super) fn valid_media_header(mime: &str, data: &[u8]) -> bool {
     let iso = data.get(4..8) == Some(b"ftyp");
     let riff = data.starts_with(b"RIFF");
     match mime {
@@ -381,7 +381,16 @@ pub async fn generation_media(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    let mut r = gateway_video_request(&state, user.tenant_id, id).await?
+    if let Some(object) = super::materials::generation_object(&state, user.tenant_id, id).await? {
+        let bytes = crate::media_store::read(&state, object).await?;
+        return Ok(media_response(video_type(&bytes)?, bytes));
+    }
+    let bytes = download_generation(&state, user.tenant_id, id).await?;
+    Ok(media_response(video_type(&bytes)?, bytes))
+}
+
+pub(super) async fn download_generation(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Vec<u8>> {
+    let mut r = gateway_video_request(state, tenant, id).await?
         .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
@@ -403,7 +412,7 @@ pub async fn generation_media(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(media_response(video_type(&bytes)?, bytes))
+    Ok(bytes)
 }
 
 pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<reqwest::RequestBuilder> {

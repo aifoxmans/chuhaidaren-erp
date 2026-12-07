@@ -1,3 +1,5 @@
+import { MaterialActions } from './MaterialActions';
+import { Link as MaterialLink } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { api, extractImageUrl, formatTime, imgSrc, studioVideo } from './api';
 import type { AiTask, ContentPost, ProductDetail } from './api';
@@ -243,7 +245,7 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
   }
   const entries=[...byMaterial.values()].sort((a,b)=>b.at.localeCompare(a.at));
   const entry = entries.find(e=>e.id===selected);
-  return <aside className="studio-history" aria-label="历史创作素材"><div className="studio-section-head"><h2>历史创作素材</h2><button className="btn small" onClick={onRefresh}>刷新</button></div>
+  return <aside className="studio-history" aria-label="历史创作素材"><div className="studio-section-head"><h2>历史创作素材</h2><MaterialLink to="/assets">素材库</MaterialLink><button className="btn small" onClick={onRefresh}>刷新</button></div>
     <div className="studio-history-toolbar">{entry ? <button className="btn small" onClick={()=>setSelected('')}>返回素材列表</button>
       : <label>素材范围<select className="input" value={all || !product?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product" disabled={!product}>当前商品</option><option value="all">全部商品</option></select></label>}</div>
     <div className="studio-history-scroll">
@@ -254,6 +256,8 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
         {entry.task && <p>视频模型 · {entry.task.model}</p>}
         {entry.post && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
         <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
+        {(entry.post || (entry.task && finishedVideo(entry.task))) && <MaterialActions
+          source={entry.post?'post':'ai_task'} id={entry.post?.id || entry.task!.id} kind={entry.post?.kind || 'video'}/>}
         {product && entry.task && finishedVideo(entry.task) && entry.task.input_ref===product.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
       </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
