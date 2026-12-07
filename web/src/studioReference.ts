@@ -49,14 +49,16 @@ export function shopVideoReference(v: ShopVideo, shopId: string): StudioReferenc
 
 export function shopVideoMedia(shop: string, ids: string[], signal: AbortSignal) {
   const params = new URLSearchParams({shop_id: shop, video_ids: ids.join(',')});
-  return request<Record<string,{play_url?:string|null;thumbnail_url?:string|null}>>('/api/analytics/shop-video-media?' + params, {signal});
+  return request<Record<string,{play_url?:string|null;thumbnail_url?:string|null;preview_url?:string|null;poster_url?:string|null}>>('/api/analytics/shop-video-media?' + params, {signal});
 }
 
-export async function findShopOriginal(videoId:string,signal:AbortSignal,shopId?:string):Promise<File|string|undefined> {
+export async function findShopOriginal(videoId:string,signal:AbortSignal,shopId?:string,preview=false):Promise<File|string|undefined> {
   if (shopId) {
     const media = await shopVideoMedia(shopId,[videoId],signal).catch(() => undefined);
     if (signal.aborted) return;
-    const url = media?.[videoId]?.play_url;
+    const item = media?.[videoId];
+    if (preview && item?.preview_url?.startsWith('/api/analytics/shop-video-file/')) return item.preview_url;
+    const url = item?.play_url;
     if (url && isHttpUrl(url) && !isTikTokPage(url)) return url;
   }
   const rows=await api.contentPosts({kind:'video',tiktok_video_id:videoId});

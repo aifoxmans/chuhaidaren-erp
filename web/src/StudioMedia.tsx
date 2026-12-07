@@ -85,7 +85,7 @@ export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioRefer
     const controller=new AbortController();
     const timer=window.setTimeout(()=>{controller.abort();setLoading(false);},12000);
     let objectUrl='';
-    void findShopOriginal(item.videoId,controller.signal,item.shopId).then(source=>{
+    void findShopOriginal(item.videoId,controller.signal,item.shopId,true).then(source=>{
       if (!source || controller.signal.aborted) return;
       if (typeof source==='string') setOriginal(source);
       else {objectUrl=URL.createObjectURL(source);setOriginal(objectUrl);}
@@ -191,8 +191,9 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps 
         const media = await shopVideoMedia(shop,missing.map(r=>r.videoId!),controller.signal).catch(()=>null);
         if (!active || !media) return;
         setRefs(cards.map(r=>{
-          const url = r.videoId && media[r.videoId]?.thumbnail_url;
-          return url ? {...r,image:url,productImage:false} : r;
+          const item = r.videoId ? media[r.videoId] : undefined;
+          const url = item?.poster_url || item?.thumbnail_url;
+          return url ? {...r,image:url,alternatives:item?.thumbnail_url ? [item.thumbnail_url] : [],productImage:false} : r;
         }));
       }
       void loadMatches().catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);});
