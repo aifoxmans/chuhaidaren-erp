@@ -19,12 +19,19 @@ def run(base, request, sql, tenant, token, other_token, product):
             path = urlsplit(self.path).path
             body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
             calls.append((path, body))
+            if path == '/v1/videos':
+                video_request = json.loads(body)
+                if not all(isinstance(url, str) for url in video_request.get('images', [])):
+                    return self.reply({'code': 'invalid_json', 'message': 'images must contain URL strings'}, 400)
+                if video_request['prompt'].endswith('CI gateway rejection'):
+                    return self.reply({'code': 'invalid_request', 'message': 'Unsupported video parameter'}, 400)
+                return self.reply({'id': 'ai-123'})
             replies = {
                 '/affiliate_creator/202505/videos/video_files': {'video_file': {'id': 'ci-file'}},
                 '/affiliate_creator/202511/videos/precheck_task': {'precheck': {'task_id': '123'}},
                 '/affiliate_creator/202603/videos': {'video': {'id': 'ci-video'}},
             }
-            self.reply({'id': 'ai-123'} if path == '/v1/videos' else {'code': 0, 'data': replies[path]})
+            self.reply({'code': 0, 'data': replies[path]})
 
         def do_GET(self):
             path = urlsplit(self.path).path
@@ -39,8 +46,8 @@ def run(base, request, sql, tenant, token, other_token, product):
             else:
                 self.reply({'code': 0, 'data': {'precheck_task': {'result': 'SUCCESS'}}})
 
-        def reply(self, data):
-            self.send_response(200)
+        def reply(self, data, status=200):
+            self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
@@ -122,6 +129,14 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio', 'reference_video']
         assert request('/api/ai/videos', 'POST', {**custom, 'model':'sora-2'}, token)[0] == 400
         assert request('/api/ai/settings', token=token)[1]['data']['video_model'] == 'ci-video'
+        muse = {**custom, 'model':'muse-video', 'request_id':str(uuid4())}
+        assert request('/api/ai/videos', 'POST', muse, token)[0] == 200
+        assert json.loads(calls[-1][1])['images'] == [asset['url'] for asset in custom['assets']]
+        rejected = {**muse, 'request_id':str(uuid4()), 'prompt':'CI gateway rejection'}
+        status, error = request('/api/ai/videos', 'POST', rejected, token)
+        assert status == 400 and 'Unsupported video parameter' in error['msg'], error
+        failed = request('/api/ai/tasks?product_id='+product+'&studio=true', token=token)[1]['data']['items']
+        assert any(row['id']==rejected['request_id'] and row['status']=='failed' and row['error']==error['msg'] for row in failed)
         photo = bytes.fromhex('89504e470d0a1a0a') + b'ci'
         asset_job = {**custom, 'request_id':str(uuid4()), 'model':'muse-video', 'duration':5, 'assets':[{'kind':'image', 'url':'upload:0'}]}
         def with_file(meta, data):
@@ -129,7 +144,7 @@ def run(base, request, sql, tenant, token, other_token, product):
                                            '-F','file-0=@-;filename=ci.png;type=image/png',base+'/api/ai/videos/with-files'],input=data)
             return json.loads(raw)
         assert with_file(asset_job,photo)['code'] == 0
-        media_url = json.loads(calls[-1][1])['images'][0]['url']
+        media_url = json.loads(calls[-1][1])['images'][0]
         assert subprocess.check_output(['curl','-fsS',base+urlsplit(media_url).path]) == photo
         before = len(calls)
         assert with_file(asset_job,photo)['code'] == 0 and len(calls) == before
