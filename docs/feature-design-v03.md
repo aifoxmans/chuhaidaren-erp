@@ -19,7 +19,7 @@ Creator（达人账号，新增）、平台公开数据。
 ## 内容发布（Phase B，creator.video.write，需 Creator 授权）
 
 - 流程：上传视频文件（affiliate_creator 视频文件上传）→ 可选内容预检
-  （Create Video Precheck / 查预检结果）→ 发布带货视频/图文（挂商品锚点：
+  （Create Video Precheck / 查预检结果）→ 发布带货视频（挂商品锚点：
   店铺商品 id + 锚点标题）→ 状态轮询（Get Shoppable Video Status：
   PROCESSING/SUCCESS/FAIL）。
 - 新表：`content_posts`（tenant_id, creator_id, kind video|photo, caption,

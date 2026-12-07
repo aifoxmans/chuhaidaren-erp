@@ -155,7 +155,10 @@ def run(base, request, sql, tenant, token, other_token, product):
         manual = {**meta, 'request_id': str(uuid4()), 'mode': 'upload', 'creator_id': None, 'precheck': False}
         assert submit(manual)['data']['status'] == 'pending_publish'
         assert len([p for p, _ in calls if p == check]) == 1
-        assert submit({**manual,'request_id': str(uuid4()),'mode':'photo','images':['https://example.test/p.jpg']})['code'] == 0
+        retired = {**manual,'request_id':str(uuid4()),'mode':'photo','images':['https://example.test/p.jpg']}
+        assert submit(retired)['code'] == 410
+        assert request('/api/content/photo-tasks','POST',{},token)[0] == 410
+        assert all(p['id'] != retired['request_id'] for p in request('/api/content/posts?kind=photo',token=token)[1]['data'])
         posts = request('/api/content/posts', token=token)[1]['data']
         assert any(p['id'] == manual['request_id'] and p['creator_id'] is None for p in posts)
         platform_id = '7123456789012345678'

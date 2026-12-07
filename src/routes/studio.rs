@@ -428,8 +428,6 @@ struct Submission {
     title: String,
     anchor: String,
     precheck: bool,
-    #[serde(default)]
-    images: Vec<String>,
     ai_task_id: Option<Uuid>,
 }
 
@@ -471,17 +469,12 @@ pub async fn enqueue(
         }
     }
     let m = metadata.ok_or_else(|| ApiError::bad("缺少发布资料"))?;
-    let kind = match m.mode.as_str() {
-        "photo"
-            if bytes.is_empty()
-                && (1..=35).contains(&m.images.len())
-                && m.images.iter().all(|u| web_url(u)) =>
-        {
-            "photo"
-        }
-        "upload" | "ai" if !bytes.is_empty() => "video",
-        _ => return Err(ApiError::bad("请提供一个视频或 1–35 张图片")),
-    };
+    if m.mode == "photo" {
+        return super::content::retired_photo_task(user).await;
+    }
+    if !matches!(m.mode.as_str(), "upload" | "ai") || bytes.is_empty() {
+        return Err(ApiError::bad("请提供 AI 生成或上传的视频文件"));
+    }
     if m.title.trim().is_empty()
         || m.title.chars().count() > 2200
         || m.anchor.trim().is_empty()
@@ -511,24 +504,16 @@ pub async fn enqueue(
         }
     }
     let external = product.external.unwrap_or_default();
-    let precheck = kind == "video" && m.precheck;
     let payload = json!({"studio":true,"mode":m.mode,"catalog_id":m.product_id,"shop_id":product.shop_id,"shop_name":product.shop_name,
-        "product_title":product.title,"image_urls":m.images,"ai_task_id":m.ai_task_id,"precheck":precheck});
-    let video = if kind == "video" {
-        let mime = video_type(&bytes)?;
-        Some((
-            mime,
-            crate::media_store::store(&state, tenant, mime, bytes.into()).await?,
-        ))
-    } else {
-        None
-    };
+        "product_title":product.title,"ai_task_id":m.ai_task_id,"precheck":m.precheck});
+    let mime = video_type(&bytes)?;
+    let object = crate::media_store::store(&state, tenant, mime, bytes.into()).await?;
     let mut tx = state.pool.begin().await?;
     let inserted = sqlx::query("INSERT INTO content_posts (id,tenant_id,creator_id,kind,caption,product_id_external,anchor_title,status,payload,cover_url,precheck_status)
         VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_publish',$8,$9,$10) ON CONFLICT(id) DO NOTHING")
-        .bind(m.request_id).bind(tenant).bind(m.creator_id).bind(kind).bind(m.title.trim()).bind(external).bind(m.anchor.trim()).bind(payload)
-        .bind(product.cover).bind(precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
-    if let Some((mime, object)) = video.filter(|_| inserted == 1) {
+        .bind(m.request_id).bind(tenant).bind(m.creator_id).bind("video").bind(m.title.trim()).bind(external).bind(m.anchor.trim()).bind(payload)
+        .bind(product.cover).bind(m.precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
+    if inserted == 1 {
         sqlx::query("INSERT INTO content_video_media (post_id,mime,object_id) VALUES ($1,$2,$3)")
             .bind(m.request_id)
             .bind(mime)
@@ -544,7 +529,7 @@ pub async fn enqueue(
             .await?
             .ok_or_else(|| ApiError::bad("无效的提交编号"))?;
     tx.commit().await?;
-    if inserted == 1 && precheck && m.creator_id.is_some() {
+    if inserted == 1 && m.precheck && m.creator_id.is_some() {
         if let Err(e) = process(&state, tenant, m.request_id, "precheck", None).await {
             return Ok(ok(
                 json!({"id":m.request_id,"status":status,"warning":e.msg}),
