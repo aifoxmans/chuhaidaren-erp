@@ -241,10 +241,25 @@ def run(first, other, request, sql):
         sql(f"UPDATE business_accounts SET scopes=ARRAY['video.list'] WHERE id='{id}'")
         assert request(base+'/comments','POST',dict(video_id='987',comment_id='321',action='like'),token)[0]==403
         assert request(base+'/posts','POST',data,token)[0]==403
+        removal=base+'/record'
+        assert request(removal,'DELETE',token=token)[0]==409
+        assert request(removal,'DELETE',token=second)[0]==404
         assert request(base,'DELETE',token=second)[0]==404
         assert request(base,'DELETE',token=token)[0]==200
         assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
         assert request(base+'/videos',token=token)[0]==400
+        assert request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['disconnected']
+        for _ in range(2):
+            assert request(removal,'DELETE',token=token)[0]==200
+        assert not request('/api/business/accounts',token=token)[1]['data']['accounts']
+        assert request(base+'/videos',token=token)[0]==404
+        assert sql(f"SELECT count(*) FROM business_posts WHERE account_id='{id}'")=='2'
+        state,cookie=start_flow()
+        assert visit(state,cookie)=={'business':['authorized']}
+        restored=request('/api/business/accounts',token=token)[1]['data']['accounts'][0]
+        assert restored['id']==id and restored['ready'] and not restored['disconnected']
+        assert len(request(base+'/posts',token=token)[1]['data'])==2
+
     finally:
         server.shutdown()
         server.server_close()

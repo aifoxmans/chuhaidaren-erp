@@ -23,6 +23,23 @@ function Pages({page,cursor,onChange}:{page?:Page;cursor:string;onChange:(id:str
 function Prompt({children}:{children:ReactNode}){return <div className="biz-empty">{children} <a href={privacyLink}>管理授权</a></div>;}
 function views(n?:number){return n==null?'—':n.toLocaleString();}
 function cover(v:Video){return <SafeImg className="biz-cover" src={imgSrc(v.thumbnail_url)} alt="作品封面"/>;}
+const workCounts = [
+  {field:'video_views', label:'观看次数', path:'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'},
+  {field:'likes', label:'点赞数', path:'M20.8 4.8a5.5 5.5 0 0 0-7.8 0L12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z'},
+  {field:'comments', label:'评论数', path:'M21 11.5a8.5 8.5 0 0 1-8.5 8.5 10 10 0 0 1-4-.8L3 21l1.6-5.4A8.5 8.5 0 1 1 21 11.5Z'},
+] as const;
+const shortCount = new Intl.NumberFormat('zh-CN', {notation:'compact', maximumFractionDigits:1});
+
+function WorkCounts({video, compact=false}:{video:Video; compact?:boolean}) {
+  return <span className="biz-work-counts">{workCounts.map(({field,label,path}) => {
+    const count=video[field];
+    const exact=count==null?'暂无数据':Number(count).toLocaleString('zh-CN');
+    return <span className="biz-count" key={field} role="img" aria-label={label+' '+exact} title={label+' '+exact}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path}/></svg>
+      {count==null?'—':compact?shortCount.format(count):exact}
+    </span>;
+  })}</span>;
+}
 function exportRows(rows:Video[]) {
   const blob=new Blob([csvText(rows.map(v=>({'作品 ID':v.item_id,'文案':v.caption??'','播放':v.video_views??'','点赞':v.likes??'','评论':v.comments??'','分享':v.shares??''})))],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TikTok-本页作品.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -77,11 +94,13 @@ function Videos({a,comments}:{a:BusinessAccount;comments:boolean}){
       {!comments && <button className="btn small" disabled={!rows.length} onClick={()=>exportRows(rows)}>导出本页 CSV</button>}</div></header>
     <ErrorBox message={page.error||''}/>{!page.data && !page.error && <Loading/>}
     {page.data && !rows.length && <div className="biz-empty">TikTok 未返回公开作品。</div>}
-    {comments ? <div className="biz-filmstrip">{rows.map(v=><button key={v.item_id} className={v.item_id===video?'selected':''} onClick={()=>{setSelected(v.item_id);setParent('');}}>
-      {cover(v)}<span>{v.caption||v.item_id}</span></button>)}</div> : rows.length>0 && <div className="tbl-wrap"><table className="tbl"><thead><tr>{['作品','播放','点赞','评论','分享',...(a.scopes.includes('video.insights')?['平均观看（秒）']:[])].map(x=><th key={x}>{x}</th>)}</tr></thead>
+    {comments ? <div className="biz-filmstrip">{rows.map(v=><button key={v.item_id} className={v.item_id===video?'selected':''} aria-pressed={v.item_id===video} onClick={()=>{setSelected(v.item_id);setParent('');}}>
+      <span className="biz-work-cover">{cover(v)}<WorkCounts video={v} compact/></span>
+      <span className="biz-work-caption">{v.caption||v.item_id}</span></button>)}</div> : rows.length>0 && <div className="tbl-wrap"><table className="tbl"><thead><tr>{['作品','分享',...(a.scopes.includes('video.insights')?['平均观看（秒）']:[])].map(x=><th key={x}>{x}</th>)}</tr></thead>
       <tbody>{rows.map(v=><tr key={v.item_id}><td><div className="biz-video">{cover(v)}
-        {v.share_url?.startsWith('https://')?<a href={v.share_url} target="_blank" rel="noreferrer">{v.caption||v.item_id}</a>:v.caption||v.item_id}</div></td>
-        {[v.video_views,v.likes,v.comments,v.shares,...(a.scopes.includes('video.insights')?[v.average_time_watched]:[])].map((n,i)=><td key={i}>{views(n)}</td>)}</tr>)}</tbody></table></div>}
+        <div>{v.share_url?.startsWith('https://')?<a href={v.share_url} target="_blank" rel="noreferrer">{v.caption||v.item_id}</a>:v.caption||v.item_id}
+          <WorkCounts video={v}/></div></div></td>
+        <td>{views(v.shares)}</td>{a.scopes.includes('video.insights') && <td>{views(v.average_time_watched)}</td>}</tr>)}</tbody></table></div>}
     <Pages page={page.data} cursor={cursor} onChange={v=>{setCursor(v);setSelected('');setParent('');}}/>
     {comments && video && <>{parent && <button className="btn small" onClick={()=>setParent('')}>返回全部评论</button>}
       <CommentList key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>}

@@ -7,6 +7,7 @@ import './business.css';
 export interface BusinessAccount {
   id: string;
   ready: boolean;
+  disconnected: boolean;
   app_id?:string;
   scopes: string[];
   profile_at: string | null;
@@ -67,6 +68,17 @@ export function BusinessAccounts() {
       else {const {url}=await post<{url:string}>('/api/business/authorize'+(appId?'?app_id='+encodeURIComponent(appId):'')); location.assign(url);}
     } catch(e) {setFailure(message(e));} finally {setBusy('');}
   }
+  async function changeConnection(a:BusinessAccount) {
+    const name=accountName(a);
+    const prompt=a.disconnected ? '从当前租户删除 '+name+' 的账号记录？历史发布记录将保留。'
+      : '断开 '+name+' 与当前租户的连接？ERP 将清除本地令牌并保留发布记录。';
+    if(!window.confirm(prompt))return;
+    setBusy(a.id);setFailure('');
+    try {
+      await request(accountPath(a.id)+(a.disconnected?'/record':''),{method:'DELETE'});
+    } catch(e) {setFailure(message(e));}
+    finally {setRev(v=>v+1);setBusy('');}
+  }
   return <section className="card biz-panel">
     <header className="biz-heading"><div><h3>TikTok 账号授权</h3><p>连接账号持有人，管理自然流量作品、评论与发布。</p></div>
       {apps.length>1 && <label>授权应用 <select className="input" value={selected} onChange={e=>setChoice(e.target.value)}>{apps.map(app=><option key={app.app_id} value={app.app_id}>{app.name} · {app.app_id}</option>)}</select></label>}
@@ -82,14 +94,11 @@ export function BusinessAccounts() {
       <div className="biz-grow"><strong>{accountName(a)}</strong><p>{[a.profile.display_name,a.profile.followers_count!=null?a.profile.followers_count.toLocaleString()+' 粉丝':'',a.profile.videos_count!=null?a.profile.videos_count+' 个作品':''].filter(Boolean).join(' · ')}</p>
         {a.profile.bio_description && <p>{a.profile.bio_description}</p>}
         <div className="biz-scopes">{groups.filter(([,scope])=>a.scopes.includes(scope)).map(([label])=><span key={label}>{label}</span>)}</div>
-        <details><summary>查看已授予权限</summary><small>{a.scopes.join(' · ')}</small></details>
+        {a.disconnected ? <small className="muted">已断开连接</small> : <details><summary>查看已授予权限</summary><small>{a.scopes.join(' · ')}</small></details>}
       </div>
       <div className="biz-inline"><button className="btn small" disabled={!!busy || (!a.ready && !!a.app_id && !apps.some(app=>app.app_id===a.app_id))} onClick={()=>void action(a.ready?a.id:undefined,a.app_id)}>{a.ready?'刷新资料':'重新授权'}</button>
-      {a.ready && <button className="btn small" disabled={!!busy} onClick={async()=>{
-        if(!confirm('断开 '+accountName(a)+' 与当前租户的连接？ERP 将清除本地令牌并保留发布记录。'))return;
-        setBusy(a.id);setFailure('');
-        try{await request(accountPath(a.id),{method:'DELETE'});setRev(v=>v+1);}catch(e){setFailure(message(e));}finally{setBusy('');}
-      }}>断开连接</button>}</div>
+      <button className={a.disconnected?'btn small danger':'btn small'} disabled={!!busy} onClick={()=>void changeConnection(a)}>
+        {a.disconnected?'删除账号':'断开连接'}</button></div>
     </article>)}
   </section>;
 }

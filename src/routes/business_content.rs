@@ -357,7 +357,7 @@ pub async fn publish(
 pub async fn history(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
     let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'kind',kind,'caption',caption,'draft',draft,'status',status,'reason',reason,'created_at',created_at,
         'trackable',share_id IS NOT NULL) FROM business_posts p JOIN business_accounts a ON a.id=p.account_id
-        WHERE a.tenant_id=$1 AND a.id=$2 ORDER BY created_at DESC LIMIT 100").bind(u.tenant_id).bind(id).fetch_all(&s.pool).await?;
+        WHERE a.tenant_id=$1 AND a.id=$2 AND a.removed_at IS NULL ORDER BY created_at DESC LIMIT 100").bind(u.tenant_id).bind(id).fetch_all(&s.pool).await?;
     Ok(ok(rows))
 }
 pub async fn status(
@@ -393,7 +393,7 @@ pub async fn poll_pending(s: &AppState) -> ApiResult<()> {
     sqlx::query("UPDATE business_posts SET status='UNKNOWN' WHERE status='SUBMITTING' AND created_at<now()-interval '10 minutes'").execute(&s.pool).await?;
     let due:Vec<(Uuid,Uuid,Uuid)>=sqlx::query_as("WITH due AS (
         SELECT p.id,a.tenant_id FROM business_posts p JOIN business_accounts a ON a.id=p.account_id JOIN business_app b USING(app_id)
-        WHERE b.enabled AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) AND a.refresh_until>now() AND p.share_id IS NOT NULL AND p.status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX')
+        WHERE a.removed_at IS NULL AND b.enabled AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) AND a.refresh_until>now() AND p.share_id IS NOT NULL AND p.status NOT IN ('PUBLISH_COMPLETE','FAILED','SEND_TO_USER_INBOX')
         AND p.created_at>now()-interval '7 days' AND p.next_status_at<=now() ORDER BY p.next_status_at LIMIT 8 FOR UPDATE OF p SKIP LOCKED)
         UPDATE business_posts p SET next_status_at=now()+interval '3 minutes' FROM due WHERE p.id=due.id RETURNING due.tenant_id,p.account_id,p.id")
         .fetch_all(&s.pool).await?;

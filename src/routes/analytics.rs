@@ -58,23 +58,35 @@ fn latest_available(lag_days: i64) -> String {
     (chrono::Utc::now().date_naive() - chrono::Duration::days(lag_days)).to_string()
 }
 
+fn performance_dates(range: &RangeQuery, latest: chrono::NaiveDate) -> ApiResult<[(String, String); 2]> {
+    let parse = |value: &str| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|_| ApiError::bad("日期格式应为 YYYY-MM-DD"));
+    let start = parse(&range.start_date)?;
+    let end = parse(&range.end_date)?;
+    if start > end {
+        return Err(ApiError::bad("开始日期不能晚于结束日期"));
+    }
+    // ERP includes both selected days. TikTok uses an exclusive end date.
+    let last_day = end.min(latest);
+    let until = last_day.succ_opt().ok_or_else(|| ApiError::bad("结束日期超出范围"))?;
+    Ok([
+        ("start_date_ge".into(), start.min(last_day).to_string()),
+        ("end_date_lt".into(), until.to_string()),
+    ])
+}
+
 async fn shop_analytics(
     state: &AppState,
     user: &AuthUser,
     q: &RangeQuery,
     path: &str,
 ) -> ApiResult<Json<Value>> {
+    let latest = chrono::Utc::now().date_naive() - chrono::Duration::days(1);
+    let dates = performance_dates(q, latest)?;
     let ctx = load_shop_ctx(state, user.tenant_id, q.shop_id).await?;
     let log = shop_log(state, user.tenant_id, q.shop_id, ctx.app_id);
-    // Performance analytics are daily-aggregated: end_date must be before
-    // today. Clamp instead of surfacing a platform Invalid Parameter error
-    // for the common "range ends today" default.
-    let latest = latest_available(1);
-    let end = if q.end_date > latest { latest.clone() } else { q.end_date.clone() };
-    let start = if q.start_date > end { end.clone() } else { q.start_date.clone() };
     let mut query = cipher_q(&ctx);
-    query.push(("start_date".into(), start));
-    query.push(("end_date".into(), end));
+    query.extend(dates);
     let v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", path, &query, None, Some(&log))
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
@@ -188,4 +200,30 @@ pub async fn live_room_stats(
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
     Ok(ok(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shop_performance_sends_an_inclusive_start_and_exclusive_end() {
+        let latest = chrono::NaiveDate::from_ymd_opt(2024, 3, 2).unwrap();
+        let dates = |start: &str, end: &str| performance_dates(&RangeQuery {
+            shop_id: Uuid::nil(), start_date: start.into(), end_date: end.into(),
+        }, latest);
+
+        for (start, end, until) in [
+            ("2024-02-29", "2024-02-29", "2024-03-01"),
+            ("2024-02-28", "2024-03-01", "2024-03-02"),
+            ("2024-03-01", "2024-03-05", "2024-03-03"),
+        ] {
+            assert_eq!(dates(start, end).unwrap(), [
+                ("start_date_ge".to_owned(), start.to_owned()),
+                ("end_date_lt".to_owned(), until.to_owned()),
+            ]);
+        }
+        assert!(dates("2024-02-30", "2024-03-01").is_err());
+        assert!(dates("2024-03-02", "2024-03-01").is_err());
+    }
 }
