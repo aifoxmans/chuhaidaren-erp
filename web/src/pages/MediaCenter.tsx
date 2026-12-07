@@ -1,5 +1,6 @@
+import { MaterialActions } from '../MaterialActions';
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, imgSrc } from '../api';
 import type { Shop, WorkAsset } from '../api';
 import { ErrorBox, Loading, SafeImg } from '../components';
@@ -27,7 +28,7 @@ export default function MediaCenter() {
     try {
       const [res, w] = await Promise.all([
         api.productsOfficial({ tab: 'live', shop_id: shopId || undefined, page: 1, page_size: 100 }),
-        api.assetWorks().catch(() => ({ items: [] as WorkAsset[] })),
+        api.assetWorks(),
       ]);
       const out: MediaItem[] = [];
       for (const p of res.items) {
@@ -54,7 +55,7 @@ export default function MediaCenter() {
     <div>
       <h1 className="page-title">媒体中心</h1>
       <div className="sub-text" style={{ marginBottom: 12 }}>
-        官方媒体中心是店铺素材库；平台未开放素材库接口，ERP 以已同步的商品图片与创作资产聚合展示（点击图片进对应商品编辑页）。
+        查看同步到 ERP 的商品图片，以及可用于发布的创作素材。
       </div>
       <ErrorBox message={error} />
       <div className="toolbar">
@@ -92,22 +93,23 @@ export default function MediaCenter() {
             )}
           </div>
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>创作资产</h3>
+            <h3 style={{ marginTop: 0 }}>创作素材 <Link className="btn small" to="/assets">查看全部素材</Link></h3>
             {works.length === 0 ? (
               <div className="empty">暂无创作资产（发布内容/AI 产出后在此沉淀，详见「资产资料」）</div>
             ) : (
               <table className="table">
                 <thead>
-                  <tr><th>来源</th><th>标题</th><th>类型</th><th>状态</th><th>时间</th></tr>
+                  <tr><th>来源</th><th>标题</th><th>类型</th><th>状态</th><th>时间</th><th>素材操作</th></tr>
                 </thead>
                 <tbody>
                   {works.slice(0, 50).map((w) => (
                     <tr key={`${w.source}-${w.id}`}>
-                      <td>{w.source === 'post' ? '创作发布' : 'AI 任务'}</td>
+                      <td>{w.source === 'post' ? '创作发布' : w.source === 'upload' ? '上传素材' : 'AI 任务'}</td>
                       <td>{w.title}</td>
                       <td>{w.kind}</td>
                       <td>{w.status}</td>
                       <td>{new Date(w.created_at).toLocaleString()}</td>
+                      <td>{w.publishable && <MaterialActions source={w.source} id={w.id} kind={w.kind}/>}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -643,7 +643,14 @@ pub fn start_migration(s: AppState) {
             let delay = match settings(&s).await {
                 Ok(c) if !c.token.is_empty() => match migrate_one(&s).await {
                     Ok(true) => 1,
-                    Ok(false) => 60,
+                    Ok(false) => match crate::routes::materials::archive_next(&s).await {
+                        Ok(true) => 1,
+                        Ok(false) => 30,
+                        Err(e) => {
+                            tracing::warn!(status = e.status.as_u16(), "Studio video archival will retry");
+                            5
+                        }
+                    },
                     Err(e) => {
                         tracing::warn!(
                             status = e.status.as_u16(),

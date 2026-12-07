@@ -108,7 +108,7 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert len([p for p, _ in calls if p == '/v1/videos']) == 1
         assert json.loads(calls[-1][1])['model'] == 'ci-video'
         assert request('/api/ai/videos', 'POST', {**generation, 'duration': 0}, token)[0] == 400
-        sql(f"UPDATE ai_tasks SET status='completed' WHERE id='{job}'")
+        sql(f"UPDATE ai_tasks SET status='completed', archive_retry_at=now()+interval '1 hour' WHERE id='{job}'")
         assert request(f'/api/ai/videos/{job}/media', token=other_token)[0] == 404
         assert request(f'/api/ai/videos/{job}/media', token=token)[1].encode() == video
         def preview_access(kind, item):
@@ -132,6 +132,31 @@ def run(base, request, sql, tenant, token, other_token, product):
             urlopen(Request(target.replace(job,str(uuid4())),headers={'Cookie':cookie}), timeout=5)
         except HTTPError as e: assert e.code==401
         else: raise AssertionError('A preview cookie authorized a different video')
+        # A completed studio video is selectable before submission, even without a gateway result URL.
+        works = lambda: request('/api/assets/works',token=token)[1]['data']['items']
+        assert any(w['id']==job and w['publishable'] for w in works())
+        material_path='/api/assets/materials/ai_task/'+job
+        assert request(material_path,'POST',{},other_token)[0]==404
+        material=request(material_path,'POST',{},token)[1]['data']
+        assert material['ai_generated'] and material['expires_at'] and len(material['urls'])==1
+        direct=base+urlsplit(material['urls'][0]).path
+        with urlopen(Request(direct,method='HEAD'),timeout=5) as resp:
+            assert resp.status==200 and resp.headers['Content-Type']=='video/mp4'
+            assert int(resp.headers['Content-Length'])==len(video)
+        with urlopen(Request(direct,headers={'Range':'bytes=4-7'}),timeout=5) as resp:
+            assert resp.status==206 and resp.read()==video[4:8]
+        assert not [p for p,_ in calls if p.startswith('/affiliate_creator')]
+        jpg=bytes.fromhex('ffd8ffe000104a4649460001ffd9')
+        def upload_material(body):
+            args=['curl','-sS','-H','Authorization: Bearer '+token,'-F','file=@-;filename=photo.jpg;type=image/jpeg',base+'/api/assets/upload']
+            return json.loads(subprocess.check_output(args,input=body))
+        photo=upload_material(jpg)['data']
+        assert photo['kind']=='photo' and photo['id']==upload_material(jpg)['data']['id']
+        assert upload_material(b'<html></html>')['code']==400
+        assert request('/api/assets/materials/upload/'+photo['id'],'POST',{},other_token)[0]==404
+        with urlopen(base+urlsplit(photo['urls'][0]).path,timeout=5) as resp:
+            assert resp.headers['Content-Type']=='image/jpeg' and resp.read()==jpg
+        assert sum(w['id']==photo['id'] for w in works())==1
         meta = {'request_id': str(uuid4()), 'product_id': product, 'creator_id': creator, 'mode': 'ai', 'ai_task_id': job,
                 'title': 'CI video', 'anchor': 'CI anchor', 'precheck': True}
         assert submit(meta, other_token)['code'] == 404
@@ -139,6 +164,10 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert submit(meta)['data']['id'] == meta['request_id']
         assert [p for p, _ in calls if p.startswith('/affiliate_creator')] == [upload, check]
         assert json.loads(calls[-1][1])['product_link_info']['title'] == 'CI anchor'
+        post_material=request('/api/assets/materials/post/'+meta['request_id'],'POST',{},token)[1]['data']
+        assert post_material['caption']=='CI video' and post_material['anchor']=='CI anchor' and post_material['ai_generated']
+        assert not any(w['id']==job for w in works())
+        assert any(w['id']==meta['request_id'] and w['publishable'] for w in works())
         path = '/api/content/studio/' + meta['request_id']
         assert request(path + '/media', token=token)[1].encode() == video
         assert request(path + '/media', token=other_token)[0] == 404

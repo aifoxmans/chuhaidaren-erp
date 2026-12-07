@@ -1,3 +1,4 @@
+import { MaterialActions } from '../MaterialActions';
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatDateTime, formatTime, imgSrc } from '../api';
 import type {
@@ -29,6 +30,7 @@ const EMPTY_BRAND: BrandBody = {
 export default function Assets() {
   const [tab, setTab] = useState<Tab>('works');
   const [works, setWorks] = useState<WorkAsset[]>([]);
+  const [moreWorks,setMoreWorks] = useState(false);
   const [brands, setBrands] = useState<BrandProfile[]>([]);
   const [shops, setShops] = useState<Shop[]>([]);
   const [brandForm, setBrandForm] = useState<BrandBody>(EMPTY_BRAND);
@@ -48,9 +50,10 @@ export default function Assets() {
   const [busy, setBusy] = useState('');
   useEffect(() => { setError(''); setSuccess(''); }, [tab]);
 
-  const loadWorks = useCallback(async () => {
-    const r = await api.assetWorks();
-    setWorks(r.items);
+  const loadWorks = useCallback(async (offset = 0) => {
+    const r = await api.assetWorks(offset);
+    setWorks(prev => offset ? [...prev,...r.items] : r.items);
+    setMoreWorks(r.more);
   }, []);
   const loadBrands = useCallback(async () => {
     const r = await api.brands();
@@ -169,7 +172,7 @@ export default function Assets() {
 
       <div className="tabs sc-tabs">
         <button className={tab === 'works' ? 'active' : ''} onClick={() => setTab('works')}>
-          作品资产
+          创作素材库
         </button>
         <button className={tab === 'brands' ? 'active' : ''} onClick={() => setTab('brands')}>
           品牌资料
@@ -188,7 +191,7 @@ export default function Assets() {
                 <th>标题</th>
                 <th>类型</th>
                 <th>状态</th>
-                <th>链接 / ID</th>
+                <th>素材链接 / 发布</th>
                 <th>时间</th>
               </tr>
             </thead>
@@ -196,13 +199,13 @@ export default function Assets() {
               {works.length === 0 && (
                 <tr>
                   <td colSpan={6}>
-                    <div className="empty">暂无作品资产（发布内容或 AI 生成后会出现在这里）</div>
+                    <div className="empty">暂无创作素材。完成创作或上传发布素材后可在这里查看。</div>
                   </td>
                 </tr>
               )}
               {works.map((w) => (
                 <tr key={`${w.source}-${w.id}`}>
-                  <td>{w.source === 'post' ? '内容发布' : 'AI 生成'}</td>
+                  <td>{w.source === 'post' ? '内容发布' : w.source === 'upload' ? '上传素材' : 'AI 生成'}</td>
                   <td>
                     <div className="cell-flex">
                       {(w.cover_url || (w.url && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(w.url))) && (
@@ -221,7 +224,7 @@ export default function Assets() {
                     <StatusBadge status={w.status} />
                   </td>
                   <td className="mono muted">
-                    {w.url ? (
+                    {w.publishable ? <MaterialActions source={w.source} id={w.id} kind={w.kind}/> : w.url ? (
                       w.url.startsWith('http') ? (
                         <a href={w.url} target="_blank" rel="noreferrer">
                           打开
@@ -238,6 +241,9 @@ export default function Assets() {
               ))}
             </tbody>
           </table>
+          {moreWorks && <button className="btn" disabled={!!busy} onClick={async()=>{
+            setBusy('works');try{await loadWorks(works.length);}catch(e){setError(e instanceof Error?e.message:'加载失败');}finally{setBusy('');}
+          }}>加载更多素材</button>}
         </div>
       )}
 

@@ -4,7 +4,7 @@ use crate::{
     AppState,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Json,
 };
 use serde::Deserialize;
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 #[derive(FromRow)]
 struct WorkRow {
+    publishable: bool,
     source: String,
     id: Uuid,
     kind: String,
@@ -27,32 +28,47 @@ struct WorkRow {
 }
 
 /// GET /api/assets/works — 创作作品资产库：内容发布记录 + AI 生成结果。
-pub async fn works(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct WorkPage { #[serde(default)] offset: u32 }
+
+pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Query<WorkPage>) -> ApiResult<Json<Value>> {
     let rows: Vec<WorkRow> = sqlx::query_as(
-        "SELECT 'post' AS source, id, kind, caption AS title,
-                tiktok_video_id AS url, cover_url, status, created_at
-         FROM content_posts WHERE tenant_id = $1
+        "SELECT 'post' AS source,p.id,p.kind,p.caption AS title,p.tiktok_video_id AS url,p.cover_url,p.status,p.created_at,
+                (m.object_id IS NOT NULL OR (p.kind='photo' AND COALESCE(jsonb_typeof(p.payload->'image_urls')='array',false)
+                 AND p.payload->'image_urls'->>0 IS NOT NULL)) AS publishable
+           FROM content_posts p LEFT JOIN content_video_media m ON m.post_id=p.id WHERE p.tenant_id=$1
          UNION ALL
-         SELECT 'ai_task' AS source, id, kind,
-                COALESCE(input_ref, kind) AS title,
-                result_url AS url, NULL::text AS cover_url, status, created_at
-         FROM ai_tasks WHERE tenant_id = $1 AND result_url IS NOT NULL
-         ORDER BY created_at DESC LIMIT 200",
+         SELECT 'ai_task',t.id,t.kind,COALESCE(p.title,t.studio_input->>'prompt',t.input_ref,t.kind),
+                CASE WHEN t.studio_input IS NULL THEN t.result_url END,p.main_image_url,t.status,t.created_at,
+                (t.studio_input IS NOT NULL AND t.kind='video' AND t.status IN ('completed','succeeded')
+                 AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL))
+           FROM ai_tasks t LEFT JOIN products p ON p.id::text=t.input_ref AND p.tenant_id=t.tenant_id
+           WHERE t.tenant_id=$1 AND (t.result_url IS NOT NULL OR (t.studio_input IS NOT NULL AND t.kind='video'
+             AND t.status IN ('completed','succeeded') AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL)))
+             AND NOT EXISTS(SELECT 1 FROM content_posts cp JOIN content_video_media cm ON cm.post_id=cp.id
+                 WHERE cp.tenant_id=t.tenant_id AND cp.payload->>'ai_task_id'=t.id::text AND cm.object_id IS NOT NULL)
+         UNION ALL
+         SELECT 'upload',u.object_id,CASE WHEN o.mime LIKE 'image/%' THEN 'photo' ELSE 'video' END,
+                u.title,NULL,NULL,'completed',u.created_at,true FROM library_uploads u JOIN media_objects o ON o.id=u.object_id
+           WHERE o.tenant_id=$1 AND o.committed
+         ORDER BY created_at DESC,source,id LIMIT 201 OFFSET $2",
     )
     .bind(user.tenant_id)
+    .bind(i64::from(page.offset))
     .fetch_all(&state.pool)
     .await?;
+    let more = rows.len() > 200;
     let items: Vec<Value> = rows
-        .into_iter()
+        .into_iter().take(200)
         .map(|r| {
             json!({
-                "source": r.source, "id": r.id, "kind": r.kind,
+                "publishable": r.publishable, "source": r.source, "id": r.id, "kind": r.kind,
                 "title": r.title, "url": r.url, "cover_url": r.cover_url, "status": r.status,
                 "created_at": r.created_at,
             })
         })
         .collect();
-    Ok(ok(json!({ "items": items })))
+    Ok(ok(json!({ "items": items, "more": more })))
 }
 
 // ---------- 品牌资料 ----------

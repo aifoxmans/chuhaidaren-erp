@@ -60,3 +60,8 @@
 .biz-video{min-width:130px;max-width:370px;overflow-wrap:anywhere}
 @media(max-width:500px){.co-head .co-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}.co-head .co-tabs button{min-width:0;padding:8px 3px;white-space:nowrap}}
 @media(max-width:760px){.biz-publish-grid{grid-template-columns:1fr}.biz-publish-grid aside{border-left:0;border-top:1px solid #e1e9e7;padding:16px 0 0}.biz-heading .input{max-width:100%}.biz-empty{padding:14px}}
+
+.material-actions { display: grid; gap: 6px; }
+.material-actions > div { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.material-actions a { text-decoration: none; white-space: nowrap; }
+.material-actions small { color: var(--muted, #586a76); white-space: normal; overflow-wrap: anywhere; }

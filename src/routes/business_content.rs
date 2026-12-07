@@ -408,6 +408,13 @@ pub async fn original(State(s): State<AppState>, u: AuthUser, Path(item): Path<S
     let url:Option<String>=sqlx::query_scalar("SELECT video_url FROM business_posts p JOIN business_accounts a ON a.id=p.account_id
         WHERE a.tenant_id=$1 AND p.status='PUBLISH_COMPLETE' AND p.kind='video' AND p.video_url IS NOT NULL AND p.post_ids ? $2 LIMIT 1")
         .bind(u.tenant_id).bind(identifier(Some(&item))?).fetch_optional(&s.pool).await?;
+    let url = match url {
+        Some(url) => match super::materials::linked_video(&s, u.tenant_id, &url, 0).await? {
+            Some(object) => Some(super::materials::object_link(&s,u.tenant_id,object).await?.0),
+            None => Some(url)
+        },
+        None => None
+    };
     Ok(ok(json!({"url":url})))
 }
 
