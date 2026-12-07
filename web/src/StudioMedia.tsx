@@ -1,14 +1,16 @@
+import { PhoneFrame } from './PhonePreview';
 import { MaterialActions } from './MaterialActions';
 import { Link as MaterialLink } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
-import { api, extractImageUrl, formatTime, imgSrc, studioVideo } from './api';
+import { api, extractImageUrl, formatTime, imgSrc, request, studioVideo } from './api';
 import type { AiTask, ContentPost, ProductDetail } from './api';
+import type { VideoPage } from './shopVideoMetrics';
 import { ErrorBox, SafeImg, StatusBadge } from './components';
 import { rankingItems, rankingSourceUrl, rankingTitle, recentRankingDate } from './ranking';
 import { imageVariants } from './imageSources';
 import { ownedMedia } from './businessMedia';
 import { MaterialIcon } from './StudioMaterialTile';
-import { findShopOriginal, isTikTokPage, referenceSource, type StudioReference } from './studioReference';
+import { findShopOriginal, isTikTokPage, referenceSource, shopVideoMedia, shopVideoReference, type StudioReference } from './studioReference';
 import { VideoPlayer } from './StudioVideoPlayer';
 export { VideoPlayer };
 
@@ -61,10 +63,10 @@ export function TikTokPlayer({ url,title,reference }:{url:string;title:string;re
       <div className="studio-fallback-message"><strong>预览暂不可用</strong><button type="button" onClick={()=>setUnavailable(false)}>显示播放器</button></div>
     </div>}</div>
     <div className="studio-player-actions"><span role="status">{notice}</span><button className="btn small" onClick={retry}>重新加载</button>
-      <a href={url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></div></div>;
+      <a href={reference?.shareUrl || url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></div></div>;
 }
 
-function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioReference;onClose:()=>void;onRemix:()=>void;locked:boolean}) {
+export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioReference;onClose:()=>void;onRemix?:()=>void;locked?:boolean}) {
   const panel = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const dialog=panel.current;
@@ -77,36 +79,57 @@ function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioReference;on
   },[]);
   const [failed,setFailed] = useState(false);
   const [original,setOriginal] = useState('');
+  const [loading,setLoading] = useState(!!item.shopId && item.embedded && !!item.videoId);
   useEffect(()=>{
     if (!item.embedded || !item.videoId) return;
     const controller=new AbortController();
+    const timer=window.setTimeout(()=>{controller.abort();setLoading(false);},12000);
     let objectUrl='';
-    void findShopOriginal(item.videoId,controller.signal).then(source=>{
+    void findShopOriginal(item.videoId,controller.signal,item.shopId).then(source=>{
       if (!source || controller.signal.aborted) return;
       if (typeof source==='string') setOriginal(source);
       else {objectUrl=URL.createObjectURL(source);setOriginal(objectUrl);}
-    }).catch(()=>{});
-    return ()=>{controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
-  },[item.embedded,item.videoId]);
+    }).catch(()=>{}).finally(()=>{clearTimeout(timer);if(!controller.signal.aborted)setLoading(false);});
+    return ()=>{clearTimeout(timer);controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
+  },[item.embedded,item.videoId,item.shopId]);
   const src=original || (!item.embedded ? item.url : '');
+  const embed = item.videoId ? rankingSourceUrl({video_id:item.videoId},'videos') : '';
+  const player = loading ? <div className="studio-unavailable-clip" role="status">正在读取视频…</div> :
+    src && !failed ? <video controls autoPlay muted playsInline poster={item.image ? imgSrc(item.image) : undefined} src={src} onError={()=>setFailed(true)}/> :
+    embed ? <TikTokPlayer url={embed.replace('autoplay=0','autoplay=1')} title={item.title} reference={item}/> :
+      <div className="studio-unavailable-clip"><span>{failed?'视频暂时无法播放':'此视频需在 TikTok 查看'}</span>
+        <a href={item.shareUrl || item.url} target="_blank" rel="noreferrer">打开原视频 ↗</a></div>;
   return <dialog ref={panel} className="modal studio-reference-view" aria-labelledby="studio-preview-title"
     onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{
       if(e.target!==e.currentTarget)return;
       const r=e.currentTarget.getBoundingClientRect();
       if(e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)onClose();
     }}>
-      <header><h3 id="studio-preview-title">参考视频预览</h3>
+      <header><h3 id="studio-preview-title">{onRemix ? '参考视频预览' : '视频手机预览'}</h3>
         <button className="studio-dialog-close" type="button" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button></header>
-      {src && !failed ? <video controls autoPlay playsInline poster={item.image ? imgSrc(item.image) : undefined} src={src} onError={()=>setFailed(true)}/> :
-        item.embedded && item.url.startsWith('https://www.tiktok.com/player/v1/') ? <TikTokPlayer url={item.url.replace('autoplay=0','autoplay=1')} title={item.title} reference={item}/> :
-        <div className="studio-unavailable-clip"><span>{failed?'视频暂时无法播放':'此视频需在 TikTok 查看'}</span>
-          <a href={item.url} target="_blank" rel="noreferrer">打开原视频 ↗</a></div>}
+      {onRemix ? player : <PhoneFrame dark>{player}</PhoneFrame>}
       <footer><div><strong title={item.title}>{item.title}</strong>{item.author && <small>{item.author}</small>}</div>
-        <button type="button" className="btn teal" disabled={locked} onClick={onRemix}><MaterialIcon name="remix"/>复刻</button></footer>
+        {onRemix && <button type="button" className="btn teal" disabled={locked} onClick={onRemix}><MaterialIcon name="remix"/>复刻</button>}</footer>
   </dialog>;
 }
 
-export function References({ product,onRemix,locked }: { product: ProductDetail | null;onRemix:(r:StudioReference)=>void;locked:boolean }) {
+type ReferenceProps = {product: ProductDetail | null; onRemix:(r:StudioReference)=>void; locked:boolean};
+type ReferenceGroup = 'product' | 'market';
+
+export function References(props: ReferenceProps) {
+  return <ReferenceGroups key={props.product?.id} {...props}/>;
+}
+
+function ReferenceGroups(props: ReferenceProps) {
+  const [group,setGroup] = useState<ReferenceGroup>('product');
+  return <ReferenceShelf key={group} {...props} group={group} setGroup={setGroup}/>;
+}
+
+function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps & {
+  group: ReferenceGroup; setGroup:(g:ReferenceGroup)=>void;
+}) {
+  const [cursor,setCursor] = useState('');
+  const [nextPage,setNextPage] = useState('');
   const rail = useRef<HTMLDivElement>(null);
   const [refs,setRefs] = useState<StudioReference[]>([]);
   const [selected,setSelected] = useState('');
@@ -131,10 +154,50 @@ export function References({ product,onRemix,locked }: { product: ProductDetail 
     setSelected(''); setError('');
     const ownSource = referenceSource(product?.video_url);
     const own: StudioReference[] = ownSource.url ? [{...ownSource,title:'当前商品视频',image:product?.main_image_url || ''}] : [];
-    setRefs(own);
+    if (!cursor) setRefs(group === 'product' ? own : []);
     if (!product?.shop_id) { setLoading(false); return; }
     setLoading(true);
     const shop=product.shop_id, date=recentRankingDate();
+    if (group === 'product') {
+      const id = product.tiktok_product_id;
+      if (!id) {setLoading(false);return;}
+      const controller = new AbortController();
+      async function loadMatches() {
+        let token = cursor;
+        const previous = cursor ? refs : own;
+        const found = new Map(previous.map(r=>[r.videoId || r.url,r]));
+        const day = (n:number) => new Date(Date.now()-n*86400000).toISOString().slice(0,10);
+        const params = new URLSearchParams({shop_id:shop, product_id:id!, start_date:day(30), end_date:day(1), page_size:'100'});
+        const visited = new Set<string>();
+        for (let i=0; i<3 && found.size<16; i++) {
+          visited.add(token);
+          if (token) params.set('page_token',token);
+          const page = await request<VideoPage>('/api/analytics/shop-videos?' + params,{signal:controller.signal});
+          for (const video of page.videos || []) {
+            if (!video.products?.some(p=>p.id===id)) continue;
+            const item = shopVideoReference(video,shop);
+            if (!item.url || !item.videoId || found.has(item.videoId)) continue;
+            found.set(item.videoId,{...item,image:product?.main_image_url || '',productImage:true});
+            if (found.size === 16) break;
+          }
+          token = page.next_page_token || '';
+          if (!token || visited.has(token)) {token='';break;}
+        }
+        if (!active) return;
+        const cards = [...found.values()];
+        setRefs(cards); setNextPage(found.size<16 ? token : '');
+        const missing = cards.filter(r=>r.shopId && r.videoId && (!r.image || r.productImage));
+        if (!missing.length) return;
+        const media = await shopVideoMedia(shop,missing.map(r=>r.videoId!),controller.signal).catch(()=>null);
+        if (!active || !media) return;
+        setRefs(cards.map(r=>{
+          const url = r.videoId && media[r.videoId]?.thumbnail_url;
+          return url ? {...r,image:url,productImage:false} : r;
+        }));
+      }
+      void loadMatches().catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);});
+      return ()=>{active=false;controller.abort();};
+    }
     api.analyticsBestselling(shop,'videos',date,'7D').then(async data => {
       const rows = rankingItems(data,'videos') || [];
       const ranked:StudioReference[] = rows.map(row => {
@@ -147,8 +210,7 @@ export function References({ product,onRemix,locked }: { product: ProductDetail 
           author:typeof row.nick_name==='string'?row.nick_name:undefined,
           productIds:linked.map(p=>String(p?.product_id || ''))};
       }).filter(r=>r.url);
-      ranked.sort((a,b)=>Number(b.productIds?.includes(product.tiktok_product_id || '') || false)-Number(a.productIds?.includes(product.tiktok_product_id || '') || false));
-      const cards=[...new Map([...own,...ranked].map(r=>[r.url,r])).values()].slice(0,16);
+      const cards=[...new Map(ranked.map(r=>[r.url,r])).values()].slice(0,16);
       if(!active)return;
       setRefs(cards);
       const missing=cards.filter(c=>!c.image);
@@ -168,18 +230,22 @@ export function References({ product,onRemix,locked }: { product: ProductDetail 
       }));
     }).catch(e=>{ if(active) setError(errorMessage(e)); }).finally(()=>{ if(active) setLoading(false); });
     return () => { active=false; };
-  }, [product,retry]);
+  }, [product,retry,group,cursor]);
   const current = refs.find(r=>r.url===selected);
   function remix(item:StudioReference) {setSelected('');onRemix(item);}
   return <section className="studio-card studio-shelf" aria-labelledby="studio-shelf-title">
     <header className="studio-section-head">
-      <div><h2 id="studio-shelf-title">推荐参考视频</h2><small>当前商品视频与店铺近 7 天带货视频榜</small></div>
+      <div><h2 id="studio-shelf-title">推荐参考视频</h2><small>{group === 'product' ? '商品自带视频及近 30 天挂载该商品的店铺视频' : '授权市场近 7 天 GMV 热榜，展示前 16 条'}</small></div>
       {refs.length > 1 && <div className="studio-arrows">{([-1,1] as const).map(dir =>
         <button key={dir} aria-label={dir === 1 ? '向右浏览参考视频' : '向左浏览参考视频'} disabled={dir === 1 ? !scrollable.right : !scrollable.left}
           onClick={() => rail.current?.scrollBy({left:dir * rail.current.clientWidth * .8, behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'})}>
           {dir === 1 ? '→' : '←'}
         </button>)}</div>}
     </header>
+    <div className="seg-ctrl studio-reference-groups" aria-label="参考视频来源">
+      <button type="button" aria-pressed={group==='product'} className={group==='product'?'active':''} onClick={()=>setGroup('product')}>当前商品</button>
+      <button type="button" aria-pressed={group==='market'} className={group==='market'?'active':''} disabled={!product?.shop_id} onClick={()=>setGroup('market')}>市场热榜</button>
+    </div>
     {refs.length > 0 && <div ref={rail} className="studio-references">{refs.map(r =>
       <article className="studio-reference-card" key={r.url}>
       <button type="button" className="studio-reference" title={r.title} aria-label={'预览 '+r.title} aria-haspopup="dialog" onClick={() => setSelected(r.url)}>
@@ -194,9 +260,10 @@ export function References({ product,onRemix,locked }: { product: ProductDetail 
       </button>
       <button type="button" className="studio-remix-action" aria-label={'复刻 '+r.title} disabled={locked} onClick={()=>remix(r)}><MaterialIcon name="remix"/>复刻</button>
       </article>)}</div>}
-    {loading && <p className="muted" role="status">正在读取店铺视频榜…</p>}
-    {!refs.length && !loading && !error && <p className="studio-notice">{product?'当前店铺暂无可预览的参考视频。':'选择店铺商品后可浏览参考视频。'}</p>}
-    {error && <p className="studio-notice">视频榜暂不可用 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
+    {loading && <p className="muted" role="status">{group==='product'?'正在查找同商品视频…':'正在读取市场热榜…'}</p>}
+    {!refs.length && !loading && !error && <p className="studio-notice">{!product ? '选择商品后可浏览参考视频。' : group==='market' ? '所选市场暂无热榜视频。' : nextPage ? '已查询的记录中暂无同商品视频。' : '该商品暂无自带视频，近 30 天也未找到挂载该商品的店铺视频。'}</p>}
+    {error && <p className="studio-notice">参考视频加载失败 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
+    {nextPage && !loading && !error && <button type="button" className="btn small" onClick={()=>setCursor(nextPage)}>继续查找同商品视频</button>}
     {current && <ReferencePreview key={current.url} item={current} locked={locked} onClose={()=>setSelected('')} onRemix={()=>remix(current)}/>}
   </section>;
 }
