@@ -47,8 +47,12 @@ async fn main() -> anyhow::Result<()> {
         business_proxy_cache: Default::default(),
     };
     if std::env::args().nth(1).as_deref() == Some("--check-business-egress") {
-        let client = routes::business_proxy::active_client(&state).await
-            .map_err(|error| anyhow::anyhow!("{}", error.msg))?;
+        let client = if std::env::args().nth(2).as_deref() == Some("--deployment-default") {
+            state.business_http.clone()
+        } else {
+            routes::business_proxy::active_client(&state).await
+                .map_err(|error| anyhow::anyhow!("{}", error.msg))?
+        };
         routes::business::check_egress(&client).await?;
         println!("Business API TLS connection verified (HTTP 405 for GET).");
         return Ok(());

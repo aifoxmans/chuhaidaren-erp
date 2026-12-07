@@ -87,4 +87,4 @@ TikTok Shop 可限制租户及店铺。为尚未接入的自定义店铺预填�
 
 文件通过 ERP 内存转传至上游预签名地址，数据库只为新上传保存对象索引和校验信息。预览及发布时重新申请 GET 授权。配置生效后后台逐条迁移已有视频和参考素材，通过回读及 SHA-256 校验后才清除旧字节。更改 Bucket、前缀或 Token 时，请保留历史对象的读取权限，并在 S3 Center 设置适合运营周期的对象保留期限。
 
-排查授权回调时运行 `docker exec chuhaidaren-erp /app/chuhaidaren-erp --check-business-egress`。该命令使用 ERP 的实际 HTTP 客户端向令牌接口发送无凭据的 GET。预期 HTTP 405 表示已通过 TLS 访问仅支持 POST 的官方接口。
+排查授权回调时运行 `docker exec chuhaidaren-erp /app/chuhaidaren-erp --check-business-egress`。该命令使用全局已保存线路向令牌接口发送无凭据的 GET。预期 HTTP 405 表示已通过 TLS 访问仅支持 POST 的官方接口。追加 `--deployment-default` 可单独验证部署默认线路。
