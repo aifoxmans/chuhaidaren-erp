@@ -79,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/business/proxy/test", post(routes::business_proxy::test))
         .route("/business/accounts", get(routes::business::accounts))
         .route("/business/accounts/:id", delete(routes::business::disconnect))
+        .route("/business/accounts/:id/record", delete(routes::business::remove_record))
         .route("/business/authorize", post(routes::business::start))
         .route("/business/accounts/:id/profile", post(routes::business::profile))
         .route("/business/accounts/:id/videos", get(routes::business_content::videos))

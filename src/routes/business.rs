@@ -251,8 +251,9 @@ pub async fn accounts(State(s): State<AppState>, user: AuthUser) -> Output {
         WHERE enabled AND (cardinality(allowed_tenants)=0 OR $1=ANY(allowed_tenants)) ORDER BY name,app_id")
         .bind(user.tenant_id).fetch_all(&s.pool).await?;
     let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',a.id,'app_id',a.app_id,'profile',profile,'profile_at',profile_at,'scopes',scopes,
+        'disconnected',a.access_enc='' AND a.refresh_enc='',
         'ready',refresh_until>now() AND b.app_id IS NOT NULL,'refresh_until',refresh_until) FROM business_accounts a LEFT JOIN business_app b ON a.app_id=b.app_id AND b.enabled
-        AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) WHERE a.tenant_id=$1 ORDER BY profile->>'username',a.id")
+        AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) WHERE a.tenant_id=$1 AND a.removed_at IS NULL ORDER BY profile->>'username',a.id")
         .bind(user.tenant_id).fetch_all(&s.pool).await?;
     Ok(ok(
         json!({"configured":!apps.is_empty(),"apps":apps,"accounts":rows}),
@@ -579,7 +580,7 @@ async fn exchange(
     let id:Uuid=sqlx::query_scalar("INSERT INTO business_accounts(tenant_id,app_id,open_id,access_enc,refresh_enc,expires_at,refresh_until,scopes)
         SELECT $1,$2,$3,$4,$5,now()+$6*interval '1 second',now()+$7*interval '1 second',$8 FROM business_app WHERE app_id=$2 AND enabled AND (cardinality(allowed_tenants)=0 OR $1=ANY(allowed_tenants))
         ON CONFLICT(tenant_id,app_id,open_id) DO UPDATE SET access_enc=excluded.access_enc,refresh_enc=excluded.refresh_enc,
-        expires_at=excluded.expires_at,refresh_until=excluded.refresh_until,scopes=excluded.scopes,profile='{}',profile_at=null RETURNING id")
+        expires_at=excluded.expires_at,refresh_until=excluded.refresh_until,scopes=excluded.scopes,profile='{}',profile_at=null,removed_at=null RETURNING id")
         .bind(tenant).bind(app).bind(t.open).bind(t.access).bind(t.refresh).bind(t.access_ttl as f64).bind(t.refresh_ttl as f64).bind(t.scopes).fetch_optional(&s.pool).await?.ok_or(CallbackError::App)?;
     let _ = sync_profile(s, tenant, id).await;
     Ok("authorized")
@@ -639,7 +640,7 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
     let r = sqlx::query(
         "SELECT a.*,b.secret_enc,coalesce(b.proxy_enc,(SELECT url_enc FROM business_proxy WHERE singleton)) AS proxy_enc
         FROM business_accounts a JOIN business_app b ON a.app_id=b.app_id
-        WHERE a.tenant_id=$1 AND a.id=$2 AND b.enabled AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) FOR UPDATE OF a",
+        WHERE a.tenant_id=$1 AND a.id=$2 AND a.removed_at IS NULL AND b.enabled AND (cardinality(b.allowed_tenants)=0 OR a.tenant_id=ANY(b.allowed_tenants)) FOR UPDATE OF a",
     )
     .bind(tenant)
     .bind(id)
@@ -734,13 +735,33 @@ pub async fn disconnect(State(s): State<AppState>, user: AuthUser, Path(id): Pat
     // Retain only the account label and publishing ledger when credentials are removed.
     let count=sqlx::query("UPDATE business_accounts SET access_enc='',refresh_enc='',expires_at=now(),refresh_until=now(),
         scopes='{}',profile=jsonb_strip_nulls(jsonb_build_object('username',profile->'username','display_name',profile->'display_name')),
-        profile_at=null WHERE tenant_id=$1 AND id=$2")
+        profile_at=null WHERE tenant_id=$1 AND id=$2 AND removed_at IS NULL")
         .bind(user.tenant_id).bind(id).execute(&s.pool).await?.rows_affected();
     if count == 0 {
         return Err(ApiError::not_found("未找到当前租户的账号"));
     }
     Ok(ok(json!({"disconnected":true})))
 }
+pub async fn remove_record(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Output {
+    let mut tx = s.pool.begin().await?;
+    let disconnected: bool = sqlx::query_scalar(
+        "SELECT access_enc='' AND refresh_enc='' FROM business_accounts WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(user.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::not_found("未找到当前租户的账号"))?;
+    if !disconnected {
+        return Err(ApiError::new(axum::http::StatusCode::CONFLICT, "请先断开账号连接，再删除账号记录"));
+    }
+    sqlx::query("UPDATE business_accounts SET removed_at=now(),profile='{}',profile_at=NULL
+        WHERE tenant_id=$1 AND id=$2 AND removed_at IS NULL")
+        .bind(user.tenant_id).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(ok(json!({"removed":true})))
+}
+
 pub async fn profile(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Output {
     Ok(ok(sync_profile(&s, user.tenant_id, id).await?))
 }
