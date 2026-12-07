@@ -3,7 +3,7 @@ import json
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from uuid import uuid4
@@ -14,6 +14,7 @@ def run(base, request, sql, tenant, token, other_token, product):
     video = b'\x00\x00\x00\x18ftypisomCI-video'
     allow_tail = threading.Event()
     use_result_url = threading.Event()
+    showcase_token = 'next+/='
 
     class Platform(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -52,6 +53,19 @@ def run(base, request, sql, tenant, token, other_token, product):
             path = urlsplit(self.path).path
             if path == '/v1/models':
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'ci-text']]})
+            elif path in ('/affiliate_creator/202405/showcases/products', '/affiliate_creator/202509/shop_products'):
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                assert query['page_size'] == ['20']
+                if path.endswith('/shop_products'):
+                    assert query['title_keyword'] == ['CI product'] and 'origin' not in query
+                else:
+                    assert query['origin'] == ['SHOWCASE']
+                if 'page_token' in query:
+                    assert query['page_token'] == [showcase_token]
+                    data = {'products': [{'id': '21'}]}
+                else:
+                    data = {'products': [{'id': str(i)} for i in range(1, 21)], 'next_page_token': showcase_token}
+                self.reply({'code': 0, 'data': data})
             elif path == '/v1/videos/ai-123/content':
                 if use_result_url.is_set():
                     return self.reply({'detail':'task not found'})
@@ -107,6 +121,13 @@ def run(base, request, sql, tenant, token, other_token, product):
         return json.loads(subprocess.check_output(cmd + [base + '/api/content/studio'], input=video))
 
     try:
+        for endpoint, filters in [('showcase', {}), ('shop-products', {'q': 'CI product'})]:
+            path = f'/api/creators/{creator}/{endpoint}?'
+            assert request(path + urlencode(filters), token=other_token)[0] == 404
+            first = request(path + urlencode(filters), token=token)[1]['data']
+            assert len(first['products']) == 20
+            page = urlencode({**filters, 'page_token': first['next_page_token']})
+            assert request(path + page, token=token)[1]['data'] == {'products': [{'id': '21'}]}
         settings = {'base_url': gateway, 'api_key': 'ci-only', 'video_model': 'ci-video', 'image_model': 'ci-image', 'text_model': 'ci-text'}
         assert request('/api/ai/settings', 'PUT', settings, token)[0] == 200
         from pathlib import Path
