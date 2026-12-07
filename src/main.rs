@@ -133,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/creators/:id/shop-products", get(routes::content::creator_shop_products))
         .route("/analytics/shop-performance", get(routes::analytics::shop_performance))
         .route("/analytics/shop-products", get(routes::analytics::shop_products_performance))
+        .route("/analytics/shop-video-overview", get(routes::analytics::shop_video_overview))
         .route("/analytics/shop-videos", get(routes::analytics::shop_videos_performance))
         .route("/analytics/bestselling", get(routes::analytics::bestselling))
         .route("/analytics/creator-media", get(routes::media::creator_media))

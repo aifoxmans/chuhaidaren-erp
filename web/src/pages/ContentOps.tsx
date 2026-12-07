@@ -1,3 +1,5 @@
+import { ShopVideoPerformance } from '../ShopVideoPerformance';
+import { MaterialIcon } from '../StudioMaterialTile';
 import { AiCopyLabel } from '../AiCopyLabel';
 import { useCaptionAssist } from '../CaptionAssist';
 import { materialInfo } from '../MaterialActions';
@@ -6,19 +8,15 @@ import { BusinessAccounts, useRemote } from '../BusinessAccounts';
 import { BusinessContent } from '../BusinessContent';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, extractImageUrl, formatTime, imgSrc } from '../api';
-import type { ContentPost, Creator, Shop, PublishMaterial } from '../api';
-import { ErrorBox, GenericData, Loading, SafeImg, StatusBadge } from '../components';
+import type { ContentPost, Creator, PublishMaterial } from '../api';
+import { ErrorBox, Loading, SafeImg, StatusBadge } from '../components';
 import { ContentPhonePreview } from '../PhonePreview';
 import { PostMedia, errorMessage } from '../StudioMedia';
 import { useDialog, useLatestRequest } from '../hooks';
-import { csvText, dateRangeError, isHttpUrl, localDate } from '../validation';
+import { isHttpUrl } from '../validation';
 
 type Tab = 'publish' | 'perf' | 'comments' | 'accounts';
 type FlowType = 'shoppable' | 'traffic';
-
-function isoDaysAgo(n: number): string {
-  return localDate(new Date(Date.now() - n * 86400000));
-}
 
 /** Local (browser) calendar day of an ISO timestamp, YYYY-MM-DD. */
 function localDay(iso: string): string {
@@ -49,34 +47,6 @@ function ProductThumb({product,enlarge}:{product:ShopProduct;enlarge:(p:ShopProd
 function ProductName({product}:{product:ShopProduct}) {
   return <span className="co-product-copy"><strong title={spTitle(product)}>{spTitle(product)}</strong>
     {spTitle(product) !== spId(product) && <small>{spId(product)}</small>}</span>;
-}
-
-/** Mirror GenericData's heuristic: first array of objects within depth 2. */
-function extractRows(data: unknown): Record<string, unknown>[] {
-  const isRowArray = (v: unknown): v is Record<string, unknown>[] =>
-    Array.isArray(v) && v.length > 0 && typeof v[0] === 'object' && v[0] !== null;
-  if (isRowArray(data)) return data;
-  if (data && typeof data === 'object') {
-    for (const v of Object.values(data as Record<string, unknown>)) {
-      if (isRowArray(v)) return v;
-      if (v && typeof v === 'object') {
-        for (const v2 of Object.values(v as Record<string, unknown>)) {
-          if (isRowArray(v2)) return v2;
-        }
-      }
-    }
-  }
-  return [];
-}
-
-function downloadCsv(filename: string, rows: Record<string, unknown>[]) {
-  if (rows.length === 0) return;
-  const csv = csvText(rows);
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = filename;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 const STATUS_OPTIONS: [string, string][] = [
@@ -112,7 +82,6 @@ export default function ContentOps() {
   useEffect(() => { setError(''); }, [tab]);
   useEffect(()=>{if(tab!=='accounts' && location.hash==='#accounts') history.replaceState(null,'',location.pathname+location.search);},[tab]);
   const [creators, setCreators] = useState<Creator[]>([]);
-  const [shops, setShops] = useState<Shop[]>([]);
   const [posts, setPosts] = useState<ContentPost[]>([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -127,9 +96,8 @@ export default function ContentOps() {
   useEffect(() => {
     (async () => {
       try {
-        const [c, s] = await Promise.all([api.creators(), api.shops(), loadPosts()]);
+        const [c] = await Promise.all([api.creators(), loadPosts()]);
         setCreators(c);
-        setShops(s);
       } catch (err) {
         setError(err instanceof Error ? err.message : '加载失败');
       } finally {
@@ -177,7 +145,7 @@ export default function ContentOps() {
           goAccounts={() => setTab('accounts')}
         />
       )}
-      {tab === 'perf' && <PerfTab shops={shops} posts={posts} setError={setError} />}
+      {tab === 'perf' && <ShopVideoPerformance posts={posts} />}
       {tab === 'comments' && (
         <BusinessContent mode="comments"/>
       )}
@@ -216,6 +184,7 @@ function PublishTab(props: {
   const [naturalSource,setNaturalSource]=useState<PublishMaterial | undefined>(material);
   const [creatorId, setCreatorId] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<ShopProduct | null>(null);
+  const pickerButton = useRef<HTMLButtonElement>(null);
   const [manualId, setManualId] = useState('');
   const [zoom, setZoom] = useState<ShopProduct | null>(null);
   const zoomRef = useDialog(!!zoom, () => setZoom(null));
@@ -481,18 +450,17 @@ function PublishTab(props: {
 
             <div className="co-field">
               <label className="req">选择商品</label>
-              <div className="co-picked-product">
+              <div className={selectedProduct ? "co-picked-product has-product" : "co-picked-product"}>
                 {selectedProduct && <ProductThumb product={selectedProduct} enlarge={setZoom}/>}
-                <button type="button" className="co-picker-btn" disabled={!creatorId || !!busy}
+                <button ref={pickerButton} type="button" className="co-picker-btn" disabled={!creatorId || !!busy}
                   onClick={() => { setManualId(productId); setPickerOpen(true); void loadShopProducts(); }}>
                   {selectedProduct ? <ProductName product={selectedProduct}/> : '＋ 选择商品'}
                 </button>
+                {selectedProduct && <button type="button" className="co-remove-product" title="移除已选商品" aria-label="移除已选商品"
+                  disabled={!!busy} onClick={() => { setSelectedProduct(null); pickerButton.current?.focus(); }}>
+                  <MaterialIcon name="remove"/>
+                </button>}
               </div>
-              {productId && (
-                <button className="btn small" style={{ marginTop: 6 }} onClick={() => setSelectedProduct(null)}>
-                  清除
-                </button>
-              )}
             </div>
 
             <div className="co-field">
@@ -754,129 +722,6 @@ function TaskCalendar(props: { posts: ContentPost[]; onPickDay: (d: string) => v
 }
 
 /* ---------------- 内容表现 ---------------- */
-
-function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: string) => void }) {
-  const { shops, posts, setError } = props;
-  const [flow, setFlow] = useState<FlowType>('shoppable');
-  const [range, setRange] = useState<'7' | '30' | 'custom'>('7');
-  const [start, setStart] = useState(isoDaysAgo(7));
-  const [end, setEnd] = useState(isoDaysAgo(1));
-  const [shopId, setShopId] = useState('');
-  const [perf, setPerf] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const beginRequest = useLatestRequest();
-  useEffect(() => {
-    beginRequest();
-    setPerf(null);
-    setBusy(false);
-  }, [shopId, start, end, flow, beginRequest]);
-  const rangePosts = useMemo(() => posts.filter((post) => {
-    const day = localDay(post.created_at);
-    return day >= start && day <= end;
-  }), [posts, start, end]);
-
-  useEffect(() => {
-    if (shops.length > 0) setShopId((p) => p || shops[0].id);
-  }, [shops]);
-
-  useEffect(() => {
-    if (range === '7') { setStart(isoDaysAgo(7)); setEnd(isoDaysAgo(1)); }
-    if (range === '30') { setStart(isoDaysAgo(30)); setEnd(isoDaysAgo(1)); }
-  }, [range]);
-
-  const counts = useMemo(() => {
-    const m: Record<string, number> = {};
-    for (const p of rangePosts) m[p.status] = (m[p.status] ?? 0) + 1;
-    return m;
-  }, [rangePosts]);
-
-  async function load() {
-    if (!shopId) return;
-    const message = dateRangeError(start, end);
-    if (message) { setError(message); return; }
-    const isCurrent = beginRequest();
-    setBusy(true);
-    setError('');
-    try {
-      const result = await api.analyticsShopVideos(shopId, start, end);
-      if (isCurrent()) setPerf(result);
-    } catch (err) {
-      if (isCurrent()) setError(err instanceof Error ? err.message : '加载数据表现失败');
-    } finally {
-      if (isCurrent()) setBusy(false);
-    }
-  }
-
-  function exportExcel() {
-    const rows = extractRows(perf);
-    if (rows.length > 0) {
-      downloadCsv(`内容表现-${start}-${end}.csv`, rows);
-    } else {
-      downloadCsv(`发布任务汇总-${start}-${end}.csv`, rangePosts.map((p) => ({
-        类型: p.kind, 标题: p.caption, 商品ID: p.product_id_external, 状态: p.status, 创建时间: p.created_at,
-      })));
-    }
-  }
-
-  return (
-    <div>
-      <div className="toolbar" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <div className="seg-ctrl">
-          <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货视频</button>
-          <button className={flow === 'traffic' ? 'active' : ''} onClick={() => setFlow('traffic')}>流量内容</button>
-        </div>
-        {flow==='shoppable' && <>        <div className="seg-ctrl">
-          <button className={range === '7' ? 'active' : ''} onClick={() => setRange('7')}>近 7 天</button>
-          <button className={range === '30' ? 'active' : ''} onClick={() => setRange('30')}>近 30 天</button>
-          <button className={range === 'custom' ? 'active' : ''} onClick={() => setRange('custom')}>自定义</button>
-        </div>
-        {range === 'custom' && (
-          <>
-            <input type="date" className="input" value={start} onChange={(e) => setStart(e.target.value)} />
-            <input type="date" className="input" value={end} onChange={(e) => setEnd(e.target.value)} />
-          </>
-        )}
-        <button className="btn" onClick={() => void load()} disabled={busy || !shopId}>⟳ 刷新</button>
-        <span className="spacer" />
-        <button className="btn" disabled={busy || (extractRows(perf).length === 0 && rangePosts.length === 0)} onClick={exportExcel}>⭳ 导出 CSV</button></>}
-      </div>
-
-      {flow === 'traffic' ? (
-        <BusinessContent mode="perf"/>
-      ) : (
-        <>
-          <div className="opt-stats-grid" style={{ margin: '14px 0' }}>
-            <div><div className="opt-stat-num">{rangePosts.length}</div><div className="muted">所选日期发布任务数</div></div>
-            <div><div className="opt-stat-num">{counts['success'] ?? 0}</div><div className="muted">发布成功</div></div>
-            <div><div className="opt-stat-num">{(counts['posting'] ?? 0) + (counts['processing'] ?? 0)}</div><div className="muted">进行中</div></div>
-            <div><div className="opt-stat-num">{counts['failed'] ?? 0}</div><div className="muted">失败</div></div>
-          </div>
-          <div className="card">
-            <div className="toolbar" style={{ gap: 8 }}>
-              <select className="input" value={shopId} onChange={(e) => setShopId(e.target.value)} style={{ minWidth: 200 }}>
-                {shops.map((s) => (
-                  <option key={s.id} value={s.id}>{s.shop_name}</option>
-                ))}
-              </select>
-              <span className="muted">{start} 至 {end} 的店铺视频表现（官方 analytics 接口，日期已按平台可得范围收敛）</span>
-              <button className="btn teal" onClick={() => void load()} disabled={busy || !shopId}>
-                {busy ? '加载中…' : '查看店铺视频表现'}
-              </button>
-            </div>
-            {perf === null ? (
-              <div className="co-empty">
-                <div className="co-empty-title">暂无数据</div>
-                <div className="muted">选择店铺后点「查看店铺视频表现」拉取官方数据</div>
-              </div>
-            ) : (
-              <GenericData data={perf} />
-            )}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
 
 /* ---------------- 评论互动 ---------------- */
 
