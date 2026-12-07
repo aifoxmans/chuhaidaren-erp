@@ -38,7 +38,7 @@ pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Q
                  AND p.payload->'image_urls'->>0 IS NOT NULL)) AS publishable
            FROM content_posts p LEFT JOIN content_video_media m ON m.post_id=p.id WHERE p.tenant_id=$1
          UNION ALL
-         SELECT 'ai_task',t.id,t.kind,COALESCE(p.title,t.studio_input->>'prompt',t.input_ref,t.kind),
+         SELECT 'ai_task',t.id,t.kind,COALESCE(NULLIF(t.studio_input->>'prompt',''),p.title,t.input_ref,t.kind),
                 CASE WHEN t.studio_input IS NULL THEN t.result_url END,p.main_image_url,t.status,t.created_at,
                 (t.studio_input IS NOT NULL AND t.kind='video' AND t.status IN ('completed','succeeded')
                  AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL))
