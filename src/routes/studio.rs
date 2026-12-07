@@ -389,30 +389,125 @@ pub async fn generation_media(
     Ok(media_response(video_type(&bytes)?, bytes))
 }
 
-pub(super) async fn download_generation(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Vec<u8>> {
-    let mut r = gateway_video_request(state, tenant, id).await?
+pub(super) async fn download_generation(
+    state: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+) -> ApiResult<Vec<u8>> {
+    let request = gateway_video_request(state, tenant, id).await?;
+    if let Ok(bytes) = read_video_file(request).await {
+        return Ok(bytes);
+    }
+
+    let (remote,saved): (String,Option<String>) = sqlx::query_as(
+        "SELECT gateway_task_id,result_url FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND gateway_task_id IS NOT NULL")
+        .bind(id).bind(tenant).fetch_one(&state.pool).await?;
+    let settings = ai::load_settings(state, tenant).await?;
+    // Some gateways only provide a signed object URL in the job result. Polling the
+    // existing job can renew the URL. It does not submit a new generation.
+    if let Some(url) = &saved {
+        if let Ok(bytes) = result_video(state, &settings.base_url, url).await {
+            return Ok(bytes);
+        }
+    }
+    if let Ok(Ok((_, result))) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        ai::poll_task(state, &settings, "video", &remote),
+    )
+    .await
+    {
+        if let Some(url) = ai::extract_result_url(&result).filter(|u| Some(u) != saved.as_ref()) {
+            if let Ok(bytes) = result_video(state, &settings.base_url, &url).await {
+                return Ok(bytes);
+            }
+        }
+    }
+    Err(ApiError::bad(
+        "AI 网关未提供可读取的原片，历史下载链接可能已过期。可在发布表单上传保留的原片。",
+    ))
+}
+
+async fn read_video_file(request: reqwest::RequestBuilder) -> ApiResult<Vec<u8>> {
+    let mut r = request
         .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
-        .map_err(|_| ApiError::bad("无法读取网关视频"))?;
-    if !r.status().is_success() {
-        return Err(ApiError::bad(format!(
-            "网关暂未提供视频文件（HTTP {}）",
-            r.status()
-        )));
+        .map_err(|_| ApiError::bad("无法读取视频原片"))?;
+    if !r.status().is_success() || r.content_length().is_some_and(|n| n > MAX_VIDEO as u64) {
+        return Err(ApiError::bad("视频原片不可用或超过 100 MB"));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = r
-        .chunk()
-        .await
-        .map_err(|_| ApiError::bad("网关视频下载中断"))?
-    {
+    while let Some(chunk) = r.chunk().await.map_err(|_| ApiError::bad("原片下载中断"))? {
         if bytes.len() + chunk.len() > MAX_VIDEO {
             return Err(ApiError::bad("视频超过 100 MB"));
         }
         bytes.extend_from_slice(&chunk);
+        if bytes.len() >= 12 && video_type(&bytes[..12]).is_err() {
+            return Err(ApiError::bad("下载结果不是视频原片"));
+        }
     }
+    video_type(&bytes)?;
     Ok(bytes)
+}
+
+fn public_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let [a, b, ..] = v.octets();
+            !(v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_documentation()
+                || a == 0
+                || a >= 224
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && matches!(b, 18 | 19))
+                || (a == 192 && b == 0))
+        }
+        std::net::IpAddr::V6(v) => {
+            let s = v.segments();
+            s[0] >> 13 == 1
+                && s[0] != 0x2002
+                && !(s[0] == 0x2001 && (s[1] < 0x0200 || s[1] == 0xdb8))
+        }
+    }
+}
+
+async fn result_video(state: &AppState, gateway: &str, raw: &str) -> ApiResult<Vec<u8>> {
+    let invalid = || ApiError::bad("视频来源无效");
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+    let base = reqwest::Url::parse(gateway).map_err(|_| invalid())?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    if base.origin() == url.origin() && matches!(url.scheme(), "http" | "https") {
+        return read_video_file(state.media_http.get(url)).await;
+    }
+    let host = url
+        .host_str()
+        .filter(|_| url.scheme() == "https" && url.port_or_known_default() == Some(443))
+        .ok_or_else(invalid)?;
+    let addrs: Vec<_> = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        tokio::net::lookup_host((host, 443)),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?
+    .collect();
+    if addrs.is_empty() || addrs.iter().any(|s| !public_address(s.ip())) {
+        return Err(invalid());
+    }
+    // Bind this request to the checked public addresses. Never send gateway
+    // credentials, system proxy credentials, or follow a redirect to another host.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addrs)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| invalid())?;
+    read_video_file(client.get(url)).await
 }
 
 pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<reqwest::RequestBuilder> {

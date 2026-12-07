@@ -13,6 +13,7 @@ def run(base, request, sql, tenant, token, other_token, product):
     calls = []
     video = b'\x00\x00\x00\x18ftypisomCI-video'
     allow_tail = threading.Event()
+    use_result_url = threading.Event()
 
     class Platform(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -44,6 +45,8 @@ def run(base, request, sql, tenant, token, other_token, product):
             if path == '/v1/models':
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'ci-text']]})
             elif path == '/v1/videos/ai-123/content':
+                if use_result_url.is_set():
+                    return self.reply({'detail':'task not found'})
                 if self.headers.get('Range') == 'bytes=0-':
                     assert self.headers.get('Authorization') == 'Bearer ci-only'
                     self.send_response(206)
@@ -59,7 +62,12 @@ def run(base, request, sql, tenant, token, other_token, product):
                 self.end_headers()
                 self.wfile.write(video)
             elif path == '/v1/videos/ai-123':
-                self.reply({'status': 'completed'})
+                self.reply({'status':'completed','output':{'video_url':gateway+'/fixture-original'}})
+            elif path == '/fixture-original':
+                assert 'Authorization' not in self.headers
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(video)
             else:
                 self.reply({'code': 0, 'data': {'precheck_task': {'result': 'SUCCESS'}}})
 
@@ -137,7 +145,11 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert any(w['id']==job and w['publishable'] for w in works())
         material_path='/api/assets/materials/ai_task/'+job
         assert request(material_path,'POST',{},other_token)[0]==404
+        # HTTP 200 can be a JSON error. Obtain a fresh binary URL from the same job, without resubmitting.
+        use_result_url.set()
+        sql(f"UPDATE ai_tasks SET result_url='{gateway}/expired' WHERE id='{job}'")
         material=request(material_path,'POST',{},token)[1]['data']
+        use_result_url.clear()
         assert material['ai_generated'] and material['expires_at'] and len(material['urls'])==1
         direct=base+urlsplit(material['urls'][0]).path
         with urlopen(Request(direct,method='HEAD'),timeout=5) as resp:
