@@ -48,7 +48,7 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
         .ok_or_else(|| ApiError::not_found("店铺授权不可用"))?;
     let shop_client = match proxy.as_deref() {
         Some(p) => super::business_proxy::client_for(&s, Some(p))?,
-        None => s.media_http.clone(),
+        None => s.business_http.clone(),
     };
     let read = |client: reqwest::Client| {
         let mut req = client.get(&t.url);
@@ -57,8 +57,8 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
     };
     let (mut response, mime) = match read(shop_client).await {
         Ok(file) => file,
-        // A shop with no explicit network override may also use the deployment media egress.
-        Err(_) if proxy.is_none() => read(s.business_http.clone()).await?,
+        // Use the deployment media egress first and fall back to direct access only without a shop override.
+        Err(_) if proxy.is_none() => read(s.media_http.clone()).await?,
         Err(error) => return Err(error),
     };
     let mime = if t.poster || matches!(mime.as_str(),"video/webm"|"video/quicktime") {mime.as_str()} else {"video/mp4"};
