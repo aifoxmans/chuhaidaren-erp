@@ -221,8 +221,11 @@ pub struct Publish {
     brand: bool,
     branded: bool,
     ai: bool,
+    #[serde(default="allow_comments_by_default")]
     allow_comment: bool,
 }
+fn allow_comments_by_default() -> bool { true }
+
 fn post_body(a: &Account, p: &Publish, policy: &Value) -> ApiResult<Value> {
     let photo = p.kind == "photo";
     if (!photo && p.kind != "video")
@@ -422,6 +425,13 @@ pub async fn original(State(s): State<AppState>, u: AuthUser, Path(item): Path<S
 mod tests {
     use super::*;
     #[test]
+    fn omitted_comment_preference_defaults_to_allow() {
+        let p:Publish=serde_json::from_value(json!({"id":Uuid::new_v4(),"kind":"photo","urls":["https://example.org/p.jpg"],
+            "caption":"","draft":false,"brand":false,"branded":false,"ai":false})).unwrap();
+        assert!(p.allow_comment);
+    }
+
+    #[test]
     fn public_video_requires_public_visibility_and_respects_comments() {
         let a = Account {
             client: reqwest::Client::new(),
@@ -450,6 +460,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(body["post_info"]["disable_comment"], true);
+        let open = json!({"privacy_level_options":["PUBLIC_TO_EVERYONE"],"comment_disabled":false});
+        assert_eq!(post_body(&a,&p,&open).unwrap()["post_info"]["disable_comment"],false);
+        p.allow_comment=false;
+        assert_eq!(post_body(&a,&p,&open).unwrap()["post_info"]["disable_comment"],true);
         p.draft = true;
         p.urls[0] = "https://www.tiktok.com/@sample/video/123".into();
         assert!(post_body(&a, &p, &Value::Null).is_err());

@@ -119,6 +119,13 @@ def run(base, request, sql, tenant, token, other_token, product):
             assert request('/api/content/caption','POST',{**caption,'kind':kind},token)[1]['data']['caption']=='CI extracted caption'
         for frames in [[],['https://example.test/file'],caption['frames']*7]:
             assert request('/api/content/caption','POST',{**caption,'frames':frames},token)[0]==400
+        event_headers={'Accept':'text/event-stream','Content-Type':'application/json','Authorization':'Bearer '+token}
+        for frames,expected_code in [(caption['frames'],0),([],400)]:
+            req=Request(base+'/api/content/caption',headers=event_headers,data=json.dumps({**caption,'frames':frames}).encode())
+            with urlopen(req,timeout=15) as res:
+                assert res.headers['Content-Type'].startswith('text/event-stream') and res.headers['x-accel-buffering']=='no'
+                data=next(line[5:] for line in res.read().decode().splitlines() if line.startswith('data:'))
+                assert json.loads(data)['code']==expected_code
         catalog = request('/api/ai/video-models', token=token)[1]['data']
         assert catalog['source'] == 'gateway'
         profiles = {m['id']: m for m in catalog['models']}

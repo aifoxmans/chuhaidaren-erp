@@ -22,13 +22,13 @@ export function CaptionAssist({source,context,disabled,onApply}:{
     if(source.kind==='video' && (source.urls?.length||0)>1){setError('视频作品只接受一个原片网址。');return;}
     const controller=new AbortController();
     active.current=controller;
-    const timer=setTimeout(()=>controller.abort(),150000);
+    const timer=setTimeout(()=>controller.abort(),210000);
     try{
       setPhase(source.kind==='video'?'正在读取视频画面…':'正在读取原图…');
       const frames=await captionFrames(source,controller.signal);
       controller.signal.throwIfAborted();
       setPhase('正在提炼文案…');
-      const result=await request<{caption:string}>('/api/content/caption',{method:'POST',signal:controller.signal,
+      const result=await request<{caption:string}>('/api/content/caption',{method:'POST',signal:controller.signal,headers:{Accept:'text/event-stream'},
         body:JSON.stringify({kind:source.kind,frames,context:Array.from(context).slice(0,4000).join('')})});
       if(active.current===controller)setSuggestion(result.caption);
     } catch(e){

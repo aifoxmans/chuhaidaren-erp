@@ -661,7 +661,14 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   }
   let body: ApiEnvelope<T>;
   try {
-    body = (await resp.json()) as ApiEnvelope<T>;
+    if (resp.headers.get('Content-Type')?.startsWith('text/event-stream')) {
+      // Caption requests send keep-alive comments and one final JSON event.
+      const event = (await resp.text()).split(/\r?\n/).find(line => line.startsWith('data:'));
+      if (!event) throw new Error();
+      body = JSON.parse(event.slice(5)) as ApiEnvelope<T>;
+    } else {
+      body = (await resp.json()) as ApiEnvelope<T>;
+    }
   } catch {
     throw new Error(`请求失败（HTTP ${resp.status}）`);
   }
