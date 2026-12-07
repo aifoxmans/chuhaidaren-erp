@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { request } from './api';
 import { captionFrames, type CaptionSource } from './captionMedia';
 
-export function CaptionAssist({source,context,disabled,onApply}:{
+export function useCaptionAssist({source,context,disabled,onApply}:{
   source:CaptionSource; context:string; disabled?:boolean; onApply:(caption:string)=>void;
 }) {
   const [phase,setPhase]=useState('');
@@ -38,12 +38,14 @@ export function CaptionAssist({source,context,disabled,onApply}:{
       if(active.current===controller){active.current=undefined;setPhase('');}
     }
   }
-  return <div className="caption-assist">
-    <button className="btn small" type="button" disabled={disabled||!!phase} onClick={()=>void extract()}>AI提炼</button>
+  return { trigger: <button className="copy-ai-icon caption-ai-icon" type="button" disabled={disabled||!!phase}
+    aria-label="AI提炼" title="AI 提炼 · 从视频或图片提炼文案" onClick={()=>void extract()}>
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="1" y="2.5" width="14" height="11" rx="2"/><path d="m6.5 5.5 4 2.5-4 2.5z"/></svg>AI</button>,
+    feedback: (phase || error || suggestion) ? <div className="caption-assist">
     {phase&&<small role="status">{phase}</small>}
     {error&&<small role="alert">{error}</small>}
     {suggestion&&<div className="caption-suggestion"><p>{suggestion}</p>
       <button className="btn small" type="button" disabled={disabled||!!phase} onClick={()=>{onApply(suggestion);setSuggestion('');}}>采用文案</button>
       <button className="btn small" type="button" disabled={!!phase} onClick={()=>setSuggestion('')}>舍弃</button></div>}
-  </div>;
+  </div> : null };
 }

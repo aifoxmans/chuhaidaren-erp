@@ -1,3 +1,4 @@
+import { AiCopyLabel } from './AiCopyLabel';
 import { useEffect, useState } from 'react';
 import { api, request } from './api';
 import type { AdminShop, AdminTenant, AppProxy, Platform, PlatformApp, ShopRule } from './api';
@@ -65,6 +66,9 @@ export function PlatformAppManager({platforms}:{platforms:Platform[]}) {
   }
   function input(label:string,key:'name'|'key'|'secret'|'service'|'region'|'authorize'|'apiBase'|'authBase'|'redirect',required=true){
     if(!draft)return null;
+    if(key==='name') return <div className="copy-field"><AiCopyLabel id="app-display-name" label={label} value={draft.name}
+      onApply={name=>change({name})} context={{平台:draft.code,应用类型:draft.kind,区域:draft.region}}/>
+      <input id="app-display-name" className="input" value={draft.name} onChange={e=>change({name:e.target.value})}/></div>;
     return <label>{label}<input className="input" value={draft[key]} required={required} readOnly={key==='key' && draft.editing}
       type={key==='secret'?'password':['authorize','apiBase','authBase','redirect'].includes(key)?'url':'text'}
       autoComplete={key==='secret'?'new-password':'off'} placeholder={key==='secret' && draft.editing?'留空沿用已保存的密钥':undefined}

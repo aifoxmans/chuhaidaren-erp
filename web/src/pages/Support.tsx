@@ -1,3 +1,4 @@
+import { AiCopyLabel } from '../AiCopyLabel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Shop } from '../api';
@@ -270,8 +271,10 @@ export default function Support() {
                 })}
                 {msgs.length === 0 && <div className="empty">暂无消息</div>}
               </div>
+              <AiCopyLabel id="support-reply" label="客服回复" scope={active.id} value={draft} onApply={setDraft} limit={2000} disabled={sending}
+                context={{近期对话:msgs.slice(-5).map(m => (m.sender?.role || '') + ' ' + messageText(m).slice(0,350)).join('\n')}}/>
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                <textarea
+                <textarea id="support-reply"
                   className="input"
                   rows={2}
                   style={{ flex: 1, resize: 'vertical' }}

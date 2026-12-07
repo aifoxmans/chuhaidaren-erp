@@ -273,7 +273,7 @@ fn first_balanced_object(s: &str) -> Option<String> {
     None
 }
 
-fn parse_ai_json(text: &str) -> Option<Value> {
+pub(super) fn parse_ai_json(text: &str) -> Option<Value> {
     // strip code fences wherever they lead the payload
     let mut t = text.trim().to_string();
     if let Some(idx) = t.find("```") {

@@ -3,13 +3,18 @@ import { request, type AiTask, type ContentPost } from './api';
 import { isHttpUrl } from './validation';
 
 export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?:AiTask}) {
+  return <StreamVideo file={file} archiveId={post?.payload?.stored_media || post?.payload?.studio ? post.id : undefined}
+    sourceUrl={post?.payload?.source_url} generationId={task?.id} resultUrl={task?.result_url}/>;
+}
+
+export function StreamVideo({file,archiveId,sourceUrl,generationId,resultUrl,autoPlay=false,onRetry}:{
+  file?:File; archiveId?:string; sourceUrl?:string; generationId?:string; resultUrl?:string|null;
+  autoPlay?:boolean; onRetry?:()=>void;
+}) {
   const element = useRef<HTMLVideoElement>(null);
   const [attempt,setAttempt] = useState(0);
   const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
-  const taskId=task?.id, resultUrl=task?.result_url, postId=post?.id;
-  const sourceUrl=post?.payload?.source_url;
-  const archived=Boolean(post?.payload?.stored_media || post?.payload?.studio);
 
   useEffect(()=>{
     const player=element.current!;
@@ -65,7 +70,7 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
       lifecycle.signal.addEventListener('abort',cancel,{once:true});
       const timeout=window.setTimeout(cancel,12000);
       const path='/api/studio/play/'+kind+'/'+encodeURIComponent(id);
-      let data:{url:string|null;result_url:string|null};
+      let data:{url:string|null;result_url:string|null;prefer_archive?:boolean};
       try {
         data=await request<typeof data>(path,{method:'POST',signal:access.signal});
       } catch(e) {
@@ -75,15 +80,18 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
         window.clearTimeout(timeout);
         lifecycle.signal.removeEventListener('abort',cancel);
       }
-      if(data.result_url && isHttpUrl(data.result_url))await trySource(data.result_url);
-      if(data.url===path)await trySource(path);
+      const direct=data.result_url && isHttpUrl(data.result_url) ? data.result_url : null;
+      const stream=data.url===path ? path : null;
+      for(const url of data.prefer_archive ? [stream,direct] : [direct,stream]){
+        if(url)await trySource(url);
+      }
     }
     async function load() {
       if(file){objectUrl=URL.createObjectURL(file);await trySource(objectUrl);}
-      if(postId && archived)await protectedSource('archive',postId);
+      if(archiveId)await protectedSource('archive',archiveId);
       if(sourceUrl && isHttpUrl(sourceUrl))await trySource(sourceUrl);
       if(resultUrl && isHttpUrl(resultUrl))await trySource(resultUrl);
-      if(taskId)await protectedSource('generation',taskId);
+      if(generationId)await protectedSource('generation',generationId);
       if(!lifecycle.signal.aborted){setNotice('');setError(lastError);}
     }
     void load().catch(()=>{if(!lifecycle.signal.aborted){setNotice('');setError('视频预览失败，请重试。');}});
@@ -91,11 +99,12 @@ export function VideoPlayer({file,post,task}:{file?:File;post?:ContentPost;task?
       lifecycle.abort();stopSource();
       if(objectUrl)URL.revokeObjectURL(objectUrl);
     };
-  },[file,postId,archived,sourceUrl,taskId,resultUrl,attempt]);
+  },[file,archiveId,sourceUrl,generationId,resultUrl,attempt]);
 
   return <>
-    <video ref={element} className="studio-video" controls playsInline preload="metadata" hidden={!!error} aria-label="视频预览"/>
+    <video ref={element} className="studio-video" controls playsInline autoPlay={autoPlay} muted={autoPlay}
+      tabIndex={0} preload="metadata" hidden={!!error} aria-label="视频预览"/>
     {notice && <p className="muted" role="status">{notice}</p>}
-    {error && <div className="studio-notice" role="status">{error} <button className="btn small" onClick={()=>setAttempt(n=>n+1)}>重试</button></div>}
+    {error && <div className="studio-notice" role="status">{error} <button className="btn small" onClick={onRetry ?? (()=>setAttempt(n=>n+1))}>重试</button></div>}
   </>;
 }

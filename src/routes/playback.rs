@@ -36,6 +36,7 @@ pub async fn authorize(
 ) -> ApiResult<Response> {
     let path = format!("/api/studio/play/{kind}/{id}");
     let mut direct = None;
+    let mut prefer_archive = false;
     let proxy = match kind.as_str() {
         "archive" => {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM content_video_media m JOIN content_posts p ON p.id=m.post_id WHERE m.post_id=$1 AND p.tenant_id=$2)")
@@ -46,20 +47,21 @@ pub async fn authorize(
             true
         }
         "generation" => {
-            let (remote, url, result): (Option<String>,Option<String>,Option<Value>) = sqlx::query_as(
-                "SELECT gateway_task_id,result_url,CASE WHEN result_url IS NULL THEN result_json END FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status IN ('completed','succeeded')"
+            let (remote, url, result, stored): (Option<String>,Option<String>,Option<Value>,bool) = sqlx::query_as(
+                "SELECT gateway_task_id,result_url,CASE WHEN result_url IS NULL THEN result_json END,media_object_id IS NOT NULL FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status IN ('completed','succeeded')"
             ).bind(id).bind(user.tenant_id).fetch_optional(&s.pool).await?
                 .ok_or_else(|| ApiError::not_found("找不到已完成的视频"))?;
             direct = url.or_else(|| result.as_ref().and_then(ai::extract_result_url));
-            if remote.is_none() && direct.is_none() {
+            prefer_archive = stored;
+            if !stored && remote.is_none() && direct.is_none() {
                 return Err(ApiError::not_found("该任务没有可播放的视频地址"));
             }
-            remote.is_some()
+            stored || remote.is_some()
         }
         _ => return Err(ApiError::not_found("无效的视频来源")),
     };
     let mut response =
-        ok(json!({"url":proxy.then_some(&path),"result_url":direct})).into_response();
+        ok(json!({"url":proxy.then_some(&path),"result_url":direct,"prefer_archive":prefer_archive})).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());

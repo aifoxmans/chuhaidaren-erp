@@ -1,3 +1,4 @@
+import { WorkPreview, WorkPreviewButton } from '../WorkPreview';
 import { MaterialActions } from '../MaterialActions';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -19,6 +20,7 @@ export default function MediaCenter() {
   const navigate = useNavigate();
   const [shopId, setShopId] = useState('');
   const [media, setMedia] = useState<MediaItem[]>([]);
+  const [preview, setPreview] = useState<WorkAsset | null>(null);
   const [works, setWorks] = useState<WorkAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -58,6 +60,7 @@ export default function MediaCenter() {
         查看同步到 ERP 的商品图片，以及可用于发布的创作素材。
       </div>
       <ErrorBox message={error} />
+      {preview && <WorkPreview key={preview.source + preview.id} work={preview} onClose={() => setPreview(null)}/>}
       <div className="toolbar">
         <select value={shopId} onChange={(e) => setShopId(e.target.value)}>
           <option value="">全部店铺</option>
@@ -105,7 +108,7 @@ export default function MediaCenter() {
                   {works.slice(0, 50).map((w) => (
                     <tr key={`${w.source}-${w.id}`}>
                       <td>{w.source === 'post' ? '创作发布' : w.source === 'upload' ? '上传素材' : 'AI 任务'}</td>
-                      <td>{w.title}</td>
+                      <td><WorkPreviewButton work={w} onOpen={setPreview}/></td>
                       <td>{w.kind==='video'?'视频':w.kind==='photo'?'图文':w.kind==='image'?'图片':w.kind}</td>
                       <td>{w.status}</td>
                       <td>{new Date(w.created_at).toLocaleString()}</td>

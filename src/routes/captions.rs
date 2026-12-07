@@ -39,9 +39,15 @@ pub async fn extract(
     headers: HeaderMap,
     Json(input): Json<Caption>,
 ) -> ApiResult<Response> {
+    with_progress(headers, complete(s, user, input)).await
+}
+
+pub(super) async fn with_progress(
+    headers: HeaderMap,
+    completion: impl std::future::Future<Output = ApiResult<Value>> + Send + 'static,
+) -> ApiResult<Response> {
     let events =
         headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) == Some("text/event-stream");
-    let completion = complete(s, user, input);
     if !events {
         return Ok(ok(completion.await?).into_response());
     }

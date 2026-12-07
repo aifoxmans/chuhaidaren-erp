@@ -1,3 +1,4 @@
+import { AiCopyLabel } from '../AiCopyLabel';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { OppFavorite, Shop, SiteProductItem } from '../api';
@@ -163,8 +164,8 @@ export default function Pricing() {
                 </select>
               </div>
               <div className="form-block">
-                <label>申诉原因</label>
-                <textarea className="input" rows={4} value={appealReason} onChange={(e) => setAppealReason(e.target.value)} placeholder="例如：建议价格低于成本价，附成本说明…" />
+                <AiCopyLabel id="pricing-appeal" label="申诉原因" value={appealReason} onApply={setAppealReason} context={{商品:products.find(p=>p.id===appealProduct)?.title}} scope={appealProduct} disabled={busy}/>
+                <textarea id="pricing-appeal" className="input" rows={4} value={appealReason} onChange={(e) => setAppealReason(e.target.value)} placeholder="例如：建议价格低于成本价，附成本说明…" />
               </div>
               <div className="field-hint">平台申诉通道未开放 API：此处登记仅用于内部跟踪，正式申诉请在官方 Seller Center 的定价机会页提交。</div>
             </div>

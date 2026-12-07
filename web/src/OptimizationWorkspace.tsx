@@ -1,3 +1,4 @@
+import { AiCopyLabel, visibleCopy } from './AiCopyLabel';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatDateTime } from './api';
@@ -103,6 +104,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     <ProductPreviewLayout key={id} preview={phone} version="当前商品"><Loading /></ProductPreviewLayout>
   </div>;
   if (!ctx) return <><ErrorBox message={error || '未找到商品'} /><button className="btn" onClick={() => void load()}>重新加载</button></>;
+  const copyContext = {商品:ctx.product.title,原商品描述:visibleCopy(ctx.product.description || ''),优化标题:draft?.title,优化描述:visibleCopy(draft?.description || ''),补充要求:extra};
   const site = ctx.product.scope === 'site';
   const seo = ctx.official.seo_words as { products?: { seo_words?: { text: string }[] }[] } | undefined;
   const words = [...new Set((seo?.products ?? []).flatMap(p => (p.seo_words ?? []).map(w => w.text)).filter(Boolean))];
@@ -117,7 +119,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     <ProductPreviewLayout key={id} version={draft ? '优化稿' : '当前商品'} preview={phone}>
     <section className="card optimization-brief">
       <div className="workspace-section-heading"><h2>优化要求</h2><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link></div>
-      <label htmlFor={'extra-' + id}>补充要求</label>
+      <AiCopyLabel id={'extra-' + id} label="补充要求" scope={id} value={extra} onApply={setExtra} context={copyContext} disabled={busy}/>
       <textarea id={'extra-' + id} className="input" rows={2} value={extra} disabled={busy} onChange={e => setExtra(e.target.value)} placeholder="例如：突出送礼场景，保留尺寸和材质，使用商品销售地区的语言。" />
       <div className="workspace-section-heading"><span className="muted">{words.length ? '官方 SEO 推荐词：' : site ? '结合可用的平台建议生成文案' : '根据现有商品资料生成文案'}{words.map(w => <span key={w} className="sc-chip">{w}</span>)}</span><button className="btn primary" disabled={busy} onClick={() => void generate()}>{pending === 'generate' ? 'AI 生成中…' : draft ? '重新生成' : '生成 AI 优化稿'}</button></div>
       {site && <details className="official-inputs"><summary>官方诊断与建议{officialErrors.length ? ' · 部分数据暂不可用' : ''}</summary>
@@ -135,8 +137,8 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
       <section className="card optimization-draft">
         <div className="workspace-section-heading"><h2>优化稿</h2><span className="badge">{dirty ? '修改未保存' : draft ? '草稿已保存' : '待生成'}</span></div>
         {!draft ? <div className="optimization-empty"><strong>准备好再回写</strong><p>生成新稿，或从下方 {draftCount} 条待确认记录中继续编辑。</p><p className="muted">标题和描述会在这里完整展示，生成不会修改商品。</p></div> : <>
-          <div className="form-row"><label htmlFor={'title-' + id}>优化标题</label><textarea id={'title-' + id} className="input" rows={4} value={draft.title} disabled={busy} onChange={e => edit('title', e.target.value)} /><span className={'char-count' + (Array.from(draft.title).length > 255 ? ' opt-warn' : '')}>{Array.from(draft.title).length} / 255</span></div>
-          <div className="workspace-section-heading"><label htmlFor={'description-' + id}>优化描述（HTML）</label><button className="btn small" onClick={() => setPreview(!preview)}>{preview ? '编辑 HTML' : '预览效果'}</button></div>
+          <div className="form-row"><AiCopyLabel id={'title-' + id} label="优化标题" scope={id} value={draft.title} onApply={v => edit('title', v)} context={copyContext} disabled={busy} limit={255}/><textarea id={'title-' + id} className="input" rows={4} value={draft.title} disabled={busy} onChange={e => edit('title', e.target.value)} /><span className={'char-count' + (Array.from(draft.title).length > 255 ? ' opt-warn' : '')}>{Array.from(draft.title).length} / 255</span></div>
+          <div className="workspace-section-heading"><AiCopyLabel id={'description-' + id} label="优化描述（HTML）" scope={id} value={draft.description} onApply={v => edit('description', v)} context={copyContext} disabled={busy} html/><button className="btn small" onClick={() => setPreview(!preview)}>{preview ? '编辑 HTML' : '预览效果'}</button></div>
           {preview ? <RichDescription html={draft.description} title="优化描述预览" /> : <textarea id={'description-' + id} className="input optimization-description-input" rows={14} value={draft.description} disabled={busy} onChange={e => edit('description', e.target.value)} />}
           {!!draft.usedWords.length && <p>{draft.usedWords.map(w => <span className="sc-chip" key={w}>{w}</span>)}</p>}
           {draft.notes && <p className="muted">{draft.notes}</p>}
