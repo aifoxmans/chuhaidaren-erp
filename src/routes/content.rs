@@ -476,14 +476,20 @@ pub async fn refresh_post_status(
 
 // ---------- creator-scoped product views ----------
 
+#[derive(Deserialize)]
+pub struct ShowcaseQuery {
+    pub page_token: Option<String>,
+}
+
 pub async fn creator_showcase(
     State(state): State<AppState>,
     user: AuthUser,
     Path(creator_id): Path<Uuid>,
+    Query(q): Query<ShowcaseQuery>,
 ) -> ApiResult<Json<Value>> {
     let ctx = load_creator_ctx(&state, user.tenant_id, creator_id).await?;
     let log = log_ctx(&state, user.tenant_id, ctx.app_id);
-    let v = tiktok::get_showcase_products(&state.http, &ctx.app, &ctx.token, 50, Some(&log))
+    let v = tiktok::get_showcase_products(&state.http, &ctx.app, &ctx.token, q.page_token.as_deref(), Some(&log))
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
     Ok(ok(v))

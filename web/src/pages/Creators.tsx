@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, extractImageUrl, formatTime, imgSrc } from '../api';
-import type { AuthorizeApp, Creator } from '../api';
+import { api, formatTime, imgSrc } from '../api';
+import type { AuthorizeApp, Creator, ShowcaseProduct } from '../api';
 import { ErrorBox, Loading, StatusBadge, SafeImg } from '../components';
 import { CreatorPhonePreview } from '../PhonePreview';
 import { openAuthorization } from '../browser';
@@ -15,7 +15,8 @@ export default function Creators() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string>('');
   const [preview, setPreview] = useState<Creator | null>(null);
-  const [previewImgs, setPreviewImgs] = useState<string[]>([]);
+  const [products, setProducts] = useState<ShowcaseProduct[]>([]);
+  const [nextPage, setNextPage] = useState('');
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -24,18 +25,24 @@ export default function Creators() {
   function closePreview() { beginPreview(); setPreview(null); }
   const previewRef = useDialog(!!preview, closePreview);
 
-  async function openPreview(c: Creator) {
+  async function loadShowcase(c: Creator, token = '') {
     const isCurrent = beginPreview();
-    setPreview(c);
-    setPreviewImgs([]);
+    if (!token) {
+      setPreview(c);
+      setProducts([]);
+      setNextPage('');
+    }
     setPreviewError('');
     setPreviewLoading(true);
     try {
-      const data = (await api.creatorShowcase(c.id)) as {
-        products?: Record<string, unknown>[];
-      } | null;
-      const imgs = (data?.products ?? []).map((p) => extractImageUrl(p)).filter(Boolean);
-      if (isCurrent()) setPreviewImgs(imgs);
+      const data = await api.creatorShowcase(c.id, token);
+      if (!isCurrent()) return;
+      setProducts(previous => {
+        const byId = new Map(previous.map(product => [product.id, product]));
+        for (const product of data.products ?? []) byId.set(product.id, product);
+        return Array.from(byId.values());
+      });
+      setNextPage(data.next_page_token === token ? '' : data.next_page_token || '');
     } catch (err) {
       if (isCurrent()) setPreviewError(err instanceof Error ? err.message : '橱窗暂时不可用');
     } finally {
@@ -131,7 +138,7 @@ export default function Creators() {
     <div>
       <h1 className="page-title">达人账号</h1>
       <p className="page-desc">
-        授权 TikTok 达人账号（店铺官方号、渠道号或合作达人均以达人身份授权），授权后可向该账号发布带货视频/图文，并查看其橱窗与直播数据。
+        授权 TikTok 达人账号（店铺官方号、渠道号或合作达人均以达人身份授权），授权后可向该账号发布带货视频，并查看其橱窗与直播数据。
       </p>
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}
@@ -204,7 +211,7 @@ export default function Creators() {
                 <td>{formatTime(c.authorized_at)}</td>
                 <td>{formatTime(c.token_expires_at)}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button className="btn small" onClick={() => void openPreview(c)}>
+                  <button className="btn small" onClick={() => void loadShowcase(c)}>
                     手机预览
                   </button>{' '}
                   <button
@@ -239,17 +246,20 @@ export default function Creators() {
               </button>
             </div>
             <div className="sc-drawer-body">
-              {previewLoading && <Loading />}
-              <ErrorBox message={previewError} />
               <CreatorPhonePreview
                 name={preview.nickname || preview.username || '未命名达人'}
                 avatarUrl={preview.avatar_url}
                 openId={preview.username}
-                productImages={previewImgs}
-              />
-              <div className="sub-text" style={{ marginTop: 10, textAlign: 'center' }}>
-                橱窗商品封面来自达人橱窗接口；拉取失败或为空时只展示主页头部。
-              </div>
+                products={products}
+              >
+                {previewLoading && <p role="status">正在读取橱窗商品…</p>}
+                <ErrorBox message={previewError} />
+                {!previewLoading && (nextPage || previewError) &&
+                  <button className="btn small" onClick={() => void loadShowcase(preview, nextPage)}>
+                    {previewError ? '重新加载' : '加载更多商品'}
+                  </button>}
+                {!previewLoading && !previewError && !nextPage && !products.length && '暂无橱窗商品'}
+              </CreatorPhonePreview>
             </div>
           </div>
         </>

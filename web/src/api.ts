@@ -79,6 +79,12 @@ export interface Creator {
   token_expires_at: string | null;
 }
 
+export interface ShowcaseProduct extends Record<string, unknown> {
+  id: string;
+  title?: string;
+  addition?: { customized_main_images?: unknown };
+}
+
 export type ProductStatus = 'draft' | 'pending_publish' | 'site_product';
 
 export interface ProductListItem {
@@ -810,7 +816,8 @@ export const api = {
       `/api/creators/${id}/refresh-profile`,
     ),
 
-  creatorShowcase: (id: string) => request<unknown>(`/api/creators/${id}/showcase`),
+  creatorShowcase: (id: string, pageToken?: string) =>
+    request<{ products?: ShowcaseProduct[]; next_page_token?: string }>(`/api/creators/${id}/showcase${qs({ page_token: pageToken })}`),
   creatorShopProducts: (id: string, q = '') =>
     request<unknown>(`/api/creators/${id}/shop-products${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   uploadContentVideo: async (creatorId: string, file: File) => {

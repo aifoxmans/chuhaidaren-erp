@@ -774,10 +774,13 @@ pub async fn get_showcase_products(
     http: &reqwest::Client,
     app: &TikTokApp,
     access_token: &str,
-    page_size: i64,
+    page_token: Option<&str>,
     log: Option<&ApiLogCtx>,
 ) -> Result<Value> {
-    let q = vec![("page_size".to_string(), page_size.to_string())];
+    let mut q = vec![("page_size".into(), "20".into()), ("origin".into(), "SHOWCASE".into())];
+    if let Some(token) = page_token.filter(|t| !t.is_empty()) {
+        q.push(("page_token".into(), token.to_owned()));
+    }
     api_call(http, app, access_token, "GET", "/affiliate_creator/202405/showcases/products", &q, None, log).await
 }
 

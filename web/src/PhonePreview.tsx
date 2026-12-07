@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 import { useMemo, useState } from 'react';
 import { SafeImg } from './components';
-import { imgSrc } from './api';
+import { extractImageUrl, imgSrc, type ShowcaseProduct } from './api';
 
 /**
  * 手机端展示效果预览：模拟 TikTok App 内的商品详情 / 带货内容 / 达人主页。
@@ -259,12 +259,14 @@ export function CreatorPhonePreview({
   name,
   avatarUrl,
   openId,
-  productImages,
+  products,
+  children,
 }: {
   name: string;
   avatarUrl?: string;
   openId?: string;
-  productImages?: string[];
+  products: ShowcaseProduct[];
+  children: React.ReactNode;
 }) {
   return (
     <PhoneFrame>
@@ -285,19 +287,24 @@ export function CreatorPhonePreview({
           </div>
         </div>
         <div className="cr-tabs">
-          <span className="on">作品</span>
-          <span>橱窗</span>
+          <span>作品</span>
+          <span className="on">橱窗</span>
           <span>喜欢</span>
         </div>
-        {productImages && productImages.length > 0 ? (
+        {products.length > 0 && (
           <div className="cr-grid">
-            {productImages.slice(0, 9).map((src, i) => (
-              <SafeImg key={i} src={imgSrc(src)} alt="" />
-            ))}
+            {products.map(product => {
+              const custom = extractImageUrl({ image: product.addition?.customized_main_images });
+              const main = extractImageUrl({ image: product.main_images }) || extractImageUrl(product);
+              return <div className="cr-product" key={product.id}>
+                <SafeImg src={imgSrc(custom || main)} fallbackSrcs={custom && main ? [imgSrc(main)] : []}
+                  alt={product.title || '橱窗商品'} loading="lazy" />
+                {product.title && <span>{product.title}</span>}
+              </div>;
+            })}
           </div>
-        ) : (
-          <div className="cr-empty">暂无作品封面数据</div>
         )}
+        <div className="cr-pagination">{children}</div>
       </div>
     </PhoneFrame>
   );
