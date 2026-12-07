@@ -87,7 +87,7 @@ async page => {
     await route.fulfill({json:{code:0,data}});
   });
   await page.setViewportSize({width:1440,height:950});
-  await page.goto(origin+'/content');
+  await page.goto(origin+'/content',{waitUntil:'domcontentloaded'});
   const candidate=page.getByRole('button',{name:/Studio fixture/});
   const cover=candidate.locator('img');
   await cover.waitFor();

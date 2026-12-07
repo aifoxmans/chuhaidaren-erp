@@ -148,13 +148,23 @@ fn gateway_base(s: &AiSettings) -> Result<String, ApiError> {
 /// new-api task errors use top-level message/code; providers may also return
 /// an OpenAI error or a FastAPI detail. Never include the request body.
 pub fn gateway_message(body: &Value, api_key: &str) -> Option<String> {
-    let message = ["/error/message", "/message", "/detail", "/detail/0/msg", "/data/error/message",
-        "/data/message", "/error", "/msg", "/error/code", "/code"].iter()
-        .filter_map(|path| body.pointer(path)?.as_str().map(str::trim))
-        .find(|s| !s.is_empty())?;
-    let message = if api_key.is_empty() { message.to_owned() } else { message.replace(api_key, "[已隐藏]") };
+    let paths = [
+        "/error/message", "/data/error/message", "/error", "/message", "/detail", "/detail/0/msg",
+        "/data/message", "/msg", "/error/code", "/code",
+    ];
+    let message = paths.iter().filter_map(|path| body.pointer(path)?.as_str())
+        .map(str::trim).find(|s| !s.is_empty())?;
+    let message = if api_key.is_empty() {
+        message.to_owned()
+    } else {
+        message.replace(api_key, "[已隐藏]")
+    };
     let words: Vec<_> = message.split_whitespace().map(|word| {
-        if word.contains("://") || word.contains("data:") { "[素材地址已隐藏]" } else { word }
+        if word.contains("://") || word.contains("data:") {
+            "[素材地址已隐藏]"
+        } else {
+            word
+        }
     }).collect();
     Some(words.join(" ").chars().take(400).collect())
 }
@@ -166,7 +176,8 @@ async fn gateway_json(resp: reqwest::Response, api_key: &str) -> Result<Value, A
     }
     let request_id = ["x-oneapi-request-id", "x-request-id"].iter()
         .find_map(|name| resp.headers().get(*name)?.to_str().ok())
-        .filter(|id| !id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+        .filter(|id| !id.is_empty() && id.len() <= 100
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
         .map(|id| format!("（请求 ID：{id}）")).unwrap_or_default();
     let body = resp.json::<Value>().await.unwrap_or(Value::Null);
     let message = gateway_message(&body, api_key).unwrap_or_else(|| "网关未提供具体原因".into());
@@ -342,6 +353,14 @@ pub fn is_terminal(status: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_validation_errors_explain_the_failure_without_echoing_credentials() {
+        let body = json!({"detail":[{"msg":"Invalid reference at https://example.com/private?signature=abc for key secret","input":"private input"}]});
+        assert_eq!(gateway_message(&body, "secret").as_deref(),
+            Some("Invalid reference at [素材地址已隐藏] for key [已隐藏]"));
+        assert_eq!(gateway_message(&json!({"code":"invalid_json"}), "").as_deref(), Some("invalid_json"));
+    }
 
     #[test]
     fn key_encrypt_roundtrip() {
