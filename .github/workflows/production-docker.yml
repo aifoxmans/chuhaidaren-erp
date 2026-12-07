@@ -193,6 +193,15 @@ jobs:
               if curl -fsS http://127.0.0.1:8999/health >/dev/null 2>&1; then
                 echo "chuhaidaren-erp is healthy (image: $IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME:$IMAGE_TAG)"
                 docker compose ps
+                if ! docker compose exec -T api /app/chuhaidaren-erp --check-business-egress; then
+                  echo "::warning::TikTok Business API could not be reached on the saved platform route"
+                  echo "Checking the deployment default from the API container"
+                  if ! docker compose exec -T api /app/chuhaidaren-erp --check-business-egress --deployment-default; then
+                    host_status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 12 --noproxy '' \
+                      --proxy http://127.0.0.1:10809 https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/token/ || true)
+                    echo "Business token endpoint via the deployment host's local proxy: HTTP $host_status (expected 405)"
+                  fi
+                fi
                 exit 0
               fi
               echo "Waiting for chuhaidaren-erp (attempt ${attempt}/30)"

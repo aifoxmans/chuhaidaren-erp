@@ -33,6 +33,7 @@ jobs:
       JWT_SECRET: isolated-ci-test-secret-never-used-in-production
       BIND_ADDR: 127.0.0.1:8080
       ERP_BUSINESS_SMOKE: '1'
+      TIKTOK_BUSINESS_PROXY_URL: ''
       TZ: Asia/Taipei
     steps:
       - uses: actions/checkout@v4

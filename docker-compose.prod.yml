@@ -34,7 +34,7 @@ services:
       TIKTOK_APP_SECRET: ${TIKTOK_APP_SECRET:-}
       TIKTOK_SERVICE_ID: ${TIKTOK_SERVICE_ID:-7711180497556752129}
       PUBLIC_BASE_URL: https://erp.kuaxixing.com
-      TIKTOK_BUSINESS_PROXY_URL: ${TIKTOK_BUSINESS_PROXY_URL-http://erp-egress:10809}
+      TIKTOK_BUSINESS_PROXY_URL: ${TIKTOK_BUSINESS_PROXY_URL-http://host.docker.internal:10809}
       PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       SYNC_ORDERS_INTERVAL_MIN: ${SYNC_ORDERS_INTERVAL_MIN:-15}
@@ -45,6 +45,7 @@ services:
       S3_CENTER_PREFIX: ${S3_CENTER_PREFIX:-chuhaidaren-erp/}
       S3_CENTER_TOKEN: ${S3_CENTER_TOKEN:-}
     extra_hosts:
+      - "host.docker.internal:host-gateway"
       - "erp-egress:host-gateway"
     ports:
       - "127.0.0.1:8999:8080"

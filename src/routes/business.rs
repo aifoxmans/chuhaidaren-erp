@@ -18,11 +18,17 @@ use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
-pub fn http_client(proxy: Option<&str>) -> anyhow::Result<reqwest::Client> {
+pub fn deployment_proxy_url() -> String {
+    std::env::var("TIKTOK_BUSINESS_PROXY_URL")
+        .unwrap_or_else(|_| "http://host.docker.internal:10809".to_owned())
+}
+
+pub fn http_client(proxy: &str) -> anyhow::Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8));
-    if let Some(value) = proxy.map(str::trim).filter(|v| !v.is_empty()) {
+    let value = proxy.trim();
+    if !value.is_empty() {
         let invalid =
             || anyhow::anyhow!("Invalid TIKTOK_BUSINESS_PROXY_URL (expected HTTP or HTTPS)");
         let url = Url::parse(value).map_err(|_| invalid())?;
@@ -30,7 +36,7 @@ pub fn http_client(proxy: Option<&str>) -> anyhow::Result<reqwest::Client> {
             return Err(invalid());
         }
         client = client.proxy(reqwest::Proxy::all(url).map_err(|_| invalid())?);
-    } else if proxy.is_some() {
+    } else {
         client = client.no_proxy();
     }
     Ok(client.build()?)
@@ -53,13 +59,48 @@ pub async fn check_egress(client: &reqwest::Client) -> anyhow::Result<()> {
         .timeout(Duration::from_secs(18))
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("Business API TLS connection failed"))?;
+        .map_err(|err| anyhow::anyhow!(egress_failure(&err)))?;
+    if response.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        anyhow::bail!("代理要求认证（HTTP 407），请核对代理用户名和密码");
+    }
     anyhow::ensure!(
         response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED,
-        "Unexpected HTTP status {} from the Business token endpoint",
+        "连接测试收到 HTTP {}，TikTok 令牌接口预期返回 405，请检查线路的访问策略",
         response.status().as_u16()
     );
     Ok(())
+}
+
+// Return fixed messages only. Transport errors can carry request or proxy details.
+fn egress_failure(err: &reqwest::Error) -> &'static str {
+    use std::{error::Error, io};
+    if err.is_timeout() {
+        return "连接超时，请检查 ERP 到代理及代理到 TikTok 的网络";
+    }
+    let mut cause = err.source();
+    while let Some(error) = cause {
+        if error.downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+        {
+            return "连接被拒绝，请核对地址和端口；宿主机代理需允许 ERP 容器连接";
+        }
+        let detail = error.to_string().to_ascii_lowercase();
+        if detail.contains("proxy authorization required") || detail.contains("proxy authentication required")
+        {
+            return "代理要求认证（HTTP 407），请核对代理用户名和密码";
+        }
+        if detail.contains("dns") || detail.contains("failed to lookup address") {
+            return "域名解析失败，请检查 ERP 容器内的代理主机名及 DNS 设置";
+        }
+        if detail.contains("certificate") {
+            return "TLS 证书验证失败，请检查代理线路及证书信任设置";
+        }
+        if detail.contains("tunnel error: unsuccessful") {
+            return "代理未能建立到 TikTok 的 HTTPS 隧道，请检查代理出口及访问策略";
+        }
+        cause = error.source();
+    }
+    "未能建立到 TikTok Business API 的连接，请检查所选线路的网络和 TLS 设置"
 }
 const COOKIE: &str = "__Host-erp_business";
 const FLOW_SECONDS: i32 = 30 * 60;
@@ -712,7 +753,7 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
-        let client = http_client(Some(&proxy)).unwrap();
+        let client = http_client(&proxy).unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
@@ -724,15 +765,16 @@ mod tests {
             );
             reader
                 .get_mut()
-                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
                 .await
                 .unwrap();
         });
-        assert!(client
+        let error = client
             .get(format!("{BASE}tt_user/oauth2/token/"))
             .send()
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(egress_failure(&error).contains("407"));
         tokio::time::timeout(Duration::from_secs(5), server)
             .await
             .unwrap()
