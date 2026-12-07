@@ -80,6 +80,7 @@ async fn shop_analytics(
     user: &AuthUser,
     q: &RangeQuery,
     path: &str,
+    extra: Vec<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let latest = chrono::Utc::now().date_naive() - chrono::Duration::days(1);
     let dates = performance_dates(q, latest)?;
@@ -87,6 +88,7 @@ async fn shop_analytics(
     let log = shop_log(state, user.tenant_id, q.shop_id, ctx.app_id);
     let mut query = cipher_q(&ctx);
     query.extend(dates);
+    query.extend(extra);
     let v = tiktok::api_call(&state.http, &ctx.app, &ctx.token, "GET", path, &query, None, Some(&log))
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
@@ -98,7 +100,7 @@ pub async fn shop_performance(
     user: AuthUser,
     Query(q): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
-    shop_analytics(&state, &user, &q, "/analytics/202609/shop/performance").await
+    shop_analytics(&state, &user, &q, "/analytics/202609/shop/performance", vec![]).await
 }
 
 pub async fn shop_products_performance(
@@ -106,15 +108,33 @@ pub async fn shop_products_performance(
     user: AuthUser,
     Query(q): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
-    shop_analytics(&state, &user, &q, "/analytics/202605/shop_products/performance").await
+    shop_analytics(&state, &user, &q, "/analytics/202605/shop_products/performance", vec![]).await
+}
+
+#[derive(Deserialize)]
+pub struct VideoListQuery {
+    #[serde(flatten)]
+    range: RangeQuery,
+    page_token: Option<String>,
+}
+
+pub async fn shop_video_overview(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult<Json<Value>> {
+    shop_analytics(&state, &user, &q, "/analytics/202609/shop_videos/overview_performance",
+        vec![("granularity".into(), "1D".into())]).await
 }
 
 pub async fn shop_videos_performance(
     State(state): State<AppState>,
     user: AuthUser,
-    Query(q): Query<RangeQuery>,
+    Query(q): Query<VideoListQuery>,
 ) -> ApiResult<Json<Value>> {
-    shop_analytics(&state, &user, &q, "/analytics/202605/shop_videos/performance").await
+    let token = q.page_token.filter(|s| !s.is_empty());
+    let extra = token.map(|s| vec![("page_token".into(), s)]).unwrap_or_default();
+    shop_analytics(&state, &user, &q.range, "/analytics/202605/shop_videos/performance", extra).await
 }
 
 #[derive(Deserialize)]
@@ -205,6 +225,19 @@ pub async fn live_room_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_list_reads_the_same_dates_with_or_without_a_cursor() {
+        let path = format!("/analytics/shop-videos?shop_id={}&start_date=2026-01-02&end_date=2026-01-09", Uuid::nil());
+        for (suffix, expected) in [("", None), ("&page_token=a%2Bb%3D", Some("a+b="))] {
+            let uri = format!("{path}{suffix}").parse().unwrap();
+            let Query(q) = Query::<VideoListQuery>::try_from_uri(&uri).unwrap();
+            assert_eq!(q.range.shop_id, Uuid::nil());
+            assert_eq!(q.range.start_date, "2026-01-02");
+            assert_eq!(q.range.end_date, "2026-01-09");
+            assert_eq!(q.page_token.as_deref(), expected);
+        }
+    }
 
     #[test]
     fn shop_performance_sends_an_inclusive_start_and_exclusive_end() {

@@ -775,6 +775,10 @@ button:disabled { cursor: not-allowed; }
 .co-product-option { padding: 6px; border-bottom: 1px solid #e6ebee; }
 .co-product-option .co-pick-row, .co-picked-product .co-picker-btn { flex: 1; min-width: 0; min-height: 48px; }
 .co-product-option .co-pick-row { border: 0; padding-inline: 5px; }
+.co-picked-product.has-product { gap: 6px; padding: 4px 6px; border: 1px solid #c8d6d7; border-radius: 7px; background: #fff; }
+.co-picked-product.has-product .co-picker-btn { border: 0; background: transparent; padding: 3px 2px; }
+.co-remove-product { flex: none; width: 32px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 5px; color: #64757b; background: transparent; cursor: pointer; }
+.co-remove-product:hover, .co-remove-product:focus-visible { background: #fff0ed; color: #aa3b30; }
 .co-product-thumb { flex: none; width: 46px; height: 46px; display: grid; place-items: center; border: 1px solid #dce4e7; border-radius: 7px; padding: 0; background: #f2f5f5; color: #64757b; overflow: hidden; font-size: 11px; }
 button.co-product-thumb { cursor: zoom-in; }
 .co-product-thumb img { width: 100%; height: 100%; object-fit: cover; }
