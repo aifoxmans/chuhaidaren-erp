@@ -23,6 +23,14 @@ def run(base, request, sql, tenant, token, other_token, product):
             path = urlsplit(self.path).path
             body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
             calls.append((path, body))
+            if path == '/v1/chat/completions':
+                data=json.loads(body)
+                assert data['model']=='ci-text' and self.headers.get('Authorization')=='Bearer ci-only'
+                parts=data['messages'][1]['content']
+                assert parts[0]['type']=='text' and 'CI' in parts[0]['text']
+                assert [p['type'] for p in parts[1:]]==['image_url']
+                assert parts[1]['image_url']['url'].startswith('data:image/jpeg;base64,/9j/')
+                return self.reply({'choices':[{'message':{'content':'CI extracted caption'}}]})
             if path == '/v1/videos':
                 video_request = json.loads(body)
                 if not all(isinstance(url, str) for url in video_request.get('images', [])):
@@ -101,6 +109,16 @@ def run(base, request, sql, tenant, token, other_token, product):
     try:
         settings = {'base_url': gateway, 'api_key': 'ci-only', 'video_model': 'ci-video', 'image_model': 'ci-image', 'text_model': 'ci-text'}
         assert request('/api/ai/settings', 'PUT', settings, token)[0] == 200
+        from pathlib import Path
+        for proof in Path('web/public/tiktok-verification').glob('*.txt'):
+            with urlopen(base+'/api/assets/files/'+proof.name,timeout=5) as res:
+                assert res.status==200 and res.read()==proof.read_bytes()
+        caption={'kind':'video','context':'CI','frames':['data:image/jpeg;base64,/9j/2Q==']}
+        assert request('/api/content/caption','POST',caption)[0]==401
+        for kind in ['video','photo']:
+            assert request('/api/content/caption','POST',{**caption,'kind':kind},token)[1]['data']['caption']=='CI extracted caption'
+        for frames in [[],['https://example.test/file'],caption['frames']*7]:
+            assert request('/api/content/caption','POST',{**caption,'frames':frames},token)[0]==400
         catalog = request('/api/ai/video-models', token=token)[1]['data']
         assert catalog['source'] == 'gateway'
         profiles = {m['id']: m for m in catalog['models']}

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, imgSrc } from '../api';
 import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop, VideoProfile } from '../api';
 import { ErrorBox, SafeImg, StatusBadge } from '../components';
+import { CaptionAssist } from '../CaptionAssist';
 import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import '../studio.css';
 import { useStudioHistory } from '../useStudioHistory';
@@ -293,6 +294,9 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
                 <small className="studio-count">{Array.from(caption).length} / 2200</small></div>
               <textarea id="studio-caption" className="input" value={caption} onChange={e => setCaption(clip(e.target.value,2200))}
                 placeholder="填写发布时展示的标题和文案"/>
+              <CaptionAssist source={{kind:'video',identity:mode+taskId,file:mode==='upload'?file:undefined,
+                load:mode==='ai' && task && finishedVideo(task)?signal=>generatedFile(task,signal,archive?.id):undefined}}
+                context={[product?.title,caption].filter(Boolean).join('\n')} disabled={locked} onApply={setCaption}/>
             </div>
             <div className="studio-publish-account">
               <label htmlFor="studio-account">发布账号</label>

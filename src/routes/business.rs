@@ -330,6 +330,7 @@ enum ProviderError {
         http: reqwest::StatusCode,
         code: Option<i64>,
         request_id: String,
+        detail: String,
     },
 }
 impl From<ProviderError> for ApiError {
@@ -347,6 +348,7 @@ impl From<ProviderError> for ApiError {
                 http,
                 code,
                 request_id,
+                detail,
             } => ApiError::new(
                 if http.is_server_error() {
                     axum::http::StatusCode::BAD_GATEWAY
@@ -354,13 +356,76 @@ impl From<ProviderError> for ApiError {
                     axum::http::StatusCode::BAD_REQUEST
                 },
                 format!(
-                    "TikTok 请求未通过（HTTP {}，代码 {}，请求编号 {}）",
+                    "TikTok 请求未通过（HTTP {}，代码 {}，请求编号 {}）{detail}",
                     http.as_u16(),
                     code.unwrap_or(-1),
                     request_id
                 ),
             ),
         }
+    }
+}
+
+// A provider error can echo a signed media URL or account details. Return only
+// recognized field names and validation reasons for publish requests.
+fn publish_reason(path: &str, v: &Value) -> String {
+    let label = match path {
+        "business/video/publish" => "视频发布",
+        "business/photo/publish" => "图文发布",
+        _ => return String::new(),
+    };
+    let msg = ["/message", "/error/message", "/error_description", "/error"]
+        .iter()
+        .filter_map(|p| v.pointer(p).and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let reason = if msg.contains("ownership")
+        || (msg.contains("verif") && (msg.contains("domain") || msg.contains("url")))
+    {
+        "请在本次授权使用的 Business 应用中验证素材域名或网址前缀"
+    } else if msg.contains("download") || msg.contains("unreachable") {
+        "平台无法下载素材，请检查原片是否可匿名读取以及链接是否过期"
+    } else if msg.contains("duration") {
+        "视频时长不符合平台要求"
+    } else if msg.contains("format") || msg.contains("codec") {
+        "参数格式或媒体编码不符合平台要求"
+    } else if msg.contains("required") || msg.contains("missing") {
+        "平台提示缺少必填参数"
+    } else if msg.contains("permission") || msg.contains("scope") {
+        "请核对该账号的发布权限"
+    } else if msg.contains("length") || msg.contains("too long") {
+        "参数长度超出平台允许范围"
+    } else if v["code"] == 40002 {
+        "参数校验失败，请核对素材网址归属及平台允许的发布设置"
+    } else {
+        "平台拒绝请求，可凭请求编号向 TikTok 查询"
+    };
+    let fields = [
+        "video_url",
+        "photo_images",
+        "caption",
+        "post_info",
+        "title",
+        "is_brand_organic",
+        "is_branded_content",
+        "is_ai_generated",
+        "privacy_level",
+        "business_id",
+        "disable_comment",
+        "disable_stitch",
+        "disable_duet",
+    ]
+    .into_iter()
+    .filter(|f| {
+        msg.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word == *f)
+    })
+    .collect::<Vec<_>>();
+    if fields.is_empty() {
+        format!(" · {label}：{reason}")
+    } else {
+        format!(" · {label}（{}）：{reason}", fields.join("、"))
     }
 }
 
@@ -401,6 +466,7 @@ async fn business_request(
             http: status,
             code,
             request_id: id.to_owned(),
+            detail: publish_reason(path,&v),
         });
     }
     if let Some(data) = v.get("data") {
@@ -801,6 +867,15 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+    #[test]
+    fn publish_errors_report_fields_without_echoing_credentials() {
+        let value=json!({"code":40002,"message":"video_url: URL ownership unverified https://example.test/?secret=private"});
+        let msg=publish_reason("business/video/publish",&value);
+        assert!(msg.contains("video_url") && msg.contains("域名"));
+        assert!(!msg.contains("private") && !msg.contains("https"));
+        assert!(publish_reason("tt_user/oauth2/token",&value).is_empty());
+    }
+
     #[test]
     fn authorize_url_whitelists_tiktok_and_registered_redirect() {
         let cb = "https://erp.example/auth/tiktok-business/callback/";

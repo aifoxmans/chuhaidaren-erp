@@ -201,6 +201,10 @@ async fn gateway_json(resp: reqwest::Response, api_key: &str) -> Result<Value, A
 
 /// Synchronous chat completion (text model). Returns the assistant text.
 pub async fn chat(state: &AppState, s: &AiSettings, system: &str, user: &str) -> Result<String, ApiError> {
+    chat_content(state,s,system,Value::String(user.to_owned())).await
+}
+
+pub async fn chat_content(state: &AppState, s: &AiSettings, system: &str, content: Value) -> Result<String, ApiError> {
     let base = gateway_base(s)?;
     let resp = state
         .http
@@ -211,7 +215,7 @@ pub async fn chat(state: &AppState, s: &AiSettings, system: &str, user: &str) ->
             "max_tokens": 2048,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "user", "content": content},
             ],
         }))
         .send()

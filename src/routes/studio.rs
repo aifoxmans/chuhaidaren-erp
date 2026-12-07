@@ -483,6 +483,12 @@ async fn result_video(state: &AppState, gateway: &str, raw: &str) -> ApiResult<V
     if base.origin() == url.origin() && matches!(url.scheme(), "http" | "https") {
         return read_video_file(state.media_http.get(url)).await;
     }
+    read_video_file(public_media_request(url).await?).await
+}
+
+pub(super) async fn public_media_request(url: reqwest::Url) -> ApiResult<reqwest::RequestBuilder> {
+    let invalid = || ApiError::bad("请使用可公开读取的 HTTPS 素材链接");
+    if !url.username().is_empty() || url.password().is_some() {return Err(invalid());}
     let host = url
         .host_str()
         .filter(|_| url.scheme() == "https" && url.port_or_known_default() == Some(443))
@@ -507,7 +513,7 @@ async fn result_video(state: &AppState, gateway: &str, raw: &str) -> ApiResult<V
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| invalid())?;
-    read_video_file(client.get(url)).await
+    Ok(client.get(url))
 }
 
 pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<reqwest::RequestBuilder> {

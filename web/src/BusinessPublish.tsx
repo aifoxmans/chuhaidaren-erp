@@ -1,3 +1,4 @@
+import { CaptionAssist } from './CaptionAssist';
 import { materialInfo } from './MaterialActions';
 import { Link } from 'react-router-dom';
 import { useRef, useState } from 'react';
@@ -80,7 +81,8 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
     <small className="muted">TikTok 会直接读取文件。请在 Business 应用验证素材域名或网址前缀。{photo?'支持 JPG、JPEG、WebP 图片。':'支持 MP4、MOV 或 WebM 原片。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
     {sharePage && <ErrorBox message="检测到 TikTok 分享或播放页面，请填写素材文件的直接网址。"/>}
     {photo && <label>图文标题<input className="input" maxLength={90} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
-    {(!draft||photo) && <label>作品文案<textarea className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></label>}
+    {(!draft||photo) && <><label>作品文案<textarea className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></label>
+      <CaptionAssist source={{kind:photo?'photo':'video',urls}} context={[title,caption].filter(Boolean).join('\n')} disabled={!!busy} onApply={setCaption}/></>}
     {!draft && <>{photo && <label>可见范围<select className="input" value={level} onChange={e=>setLevel(e.target.value)}><option value="">选择可见范围</option>
       {policy.data?.privacy_level_options?.map(v=><option key={v} value={v}>{visibility[v]||v}</option>)}</select></label>}
       {!photo && policy.data && !policy.data.privacy_level_options?.includes('PUBLIC_TO_EVERYONE') && <p className="biz-note">此账号不支持公开视频，请选择草稿箱。</p>}
