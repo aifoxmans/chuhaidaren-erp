@@ -326,6 +326,12 @@ pub async fn poll_task(state: &AppState, s: &AiSettings, kind: &str, task_id: &s
 /// Best-effort extraction of a result media URL from a finished task payload.
 pub fn extract_result_url(v: &Value) -> Option<String> {
     const PTRS: &[&str] = &[
+        "/output/video_url",
+        "/data/output/video_url",
+        "/metadata/video_url",
+        "/metadata/url",
+        "/output_url",
+        "/result/url",
         "/data/url",
         "/url",
         "/data/video_url",

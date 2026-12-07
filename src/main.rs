@@ -107,6 +107,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/content/photo-tasks", post(routes::content::create_photo_task))
         .route("/content/studio", post(routes::studio::enqueue).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)))
         .route("/content/studio/:id/media", get(routes::studio::media))
+        .route("/studio/play/:kind/:id", post(routes::playback::authorize).get(routes::playback::play))
         .route("/content/studio/:id/action", post(routes::studio::action))
         .route("/ai/videos", post(routes::studio::generate))
         .route("/ai/video-models", get(routes::video_models::catalog))
