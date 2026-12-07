@@ -3,7 +3,10 @@ async page => {
   const origin = 'http://127.0.0.1:5173';
   const product = { id:'product', title:'Studio fixture', main_image_url:origin+'/fixture-product.svg', shop_id:'shop',shop_name:'Fixture shop',tiktok_product_id:'12345',images:[],skus:[] };
   const creator = { id:'creator',nickname:'Fixture creator' };
-  const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:10,videos:10,audio:10,total:10};
+  const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:3,videos:0,audio:0,total:3};
+  const seedance = {...muse,id:'sd-2-5',frames:2,images:30,videos:10,audio:10,total:50};
+  const productImages = Array.from({length:4},(_,i)=>product.main_image_url+'?gallery='+i);
+  let multiImageProduct=true;
   const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
@@ -39,7 +42,7 @@ async page => {
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
     else if(path==='/api/creators')data=[creator];
     else if(path==='/api/products')data={total:2,items:[product,{...product,id:'no-cover',title:'Without cover',main_image_url:null}]};
-    else if(path==='/api/products/product')data=product;
+    else if(path==='/api/products/product')data=multiImageProduct?{...product,images:productImages}:product;
     else if(path==='/api/content/posts' && req.method()==='GET'){
       const id=new URL(req.url()).searchParams.get('tiktok_video_id');
       data=id==='22345678901234567'?[{id:'original',kind:'video',tiktok_video_id:id,payload:{studio:true}}]:id?[]:posts;
@@ -48,6 +51,7 @@ async page => {
     else if(path==='/api/ai/videos'){
       const input=req.postDataJSON();
       if(input.prompt==='Retry the same Muse video'){
+        if(input.model!==muse.id || JSON.stringify(input.assets.map(a=>a.url))!==JSON.stringify([product.main_image_url,...productImages.slice(0,2)]))throw Error('Muse must submit exactly the first three product images in order');
         retryIds.push(input.request_id);
         if(retryIds.length===1)return route.abort('failed');
         if(retryIds.length===2){
@@ -59,7 +63,7 @@ async page => {
     }
     else if(path==='/api/ai/tasks')data={items:tasks};
     else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:muse.id};
-    else if(path==='/api/ai/video-models')data={models:[muse,sora],source:'gateway'};
+    else if(path==='/api/ai/video-models')data={models:[muse,seedance,sora],source:'gateway'};
     else if(path==='/api/ai/videos/with-files'){
       const parts=await new Response(req.postDataBuffer(),{headers:{'Content-Type':req.headers()['content-type']}}).formData();
       const input=JSON.parse(parts.get('metadata'));
@@ -100,6 +104,13 @@ async page => {
   await page.waitForURL(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作素材'});
   const retryButton=page.getByRole('button',{name:'生成视频',exact:true});
+  const museUsage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
+  await museUsage.getByRole('img',{name:'图片 3/3'}).waitFor();
+  await page.getByText('已选用前 3 张商品图（共 5 张），可替换。').waitFor();
+  if(await museUsage.getByRole('img').count()!==1 || !await page.getByRole('button',{name:'添加商品图'}).isDisabled())throw Error('Muse should show only its image allowance');
+  await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
+  await page.getByText(/当前模型不支持视频参考/).waitFor();
+  if(await page.locator('.material-video').count())throw Error('Muse cannot attach the remix video');
   await page.getByLabel('视频脚本').fill('Retry the same Muse video');
   for(let i=0;i<3;i++){
     const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/tasks');
@@ -108,7 +119,9 @@ async page => {
     if(i===1)await page.getByRole('alert').filter({hasText:'Unsupported video parameter'}).waitFor();
   }
   if(retryIds.length!==3 || retryIds[0]!==retryIds[1] || retryIds[1]===retryIds[2])throw Error('Retry must reuse an unconfirmed request ID and replace a confirmed failed ID');
-  await page.getByLabel('视频脚本').fill('');
+  multiImageProduct=false;
+  await page.reload({waitUntil:'domcontentloaded'});
+  await museUsage.getByRole('img',{name:'图片 1/3'}).waitFor();
   const reference=page.getByRole('button',{name:'预览 Fixture reference'});
   const assertPortrait=async locator=>{
     const box=await locator.boundingBox();
@@ -140,7 +153,8 @@ async page => {
   await page.getByRole('button',{name:'关闭预览'}).click();
   const script=page.getByLabel('视频脚本'), modeChoice=page.getByLabel('生成方式');
   const usage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
-  await usage.getByRole('img',{name:'图片 1/10'}).waitFor();
+  await page.getByLabel('视频模型').selectOption(seedance.id);
+  await usage.getByRole('img',{name:'图片 1/30'}).waitFor();
   await usage.getByRole('img',{name:'音频 0/10'}).waitFor();
   await script.fill('保留原有脚本');
   await modeChoice.selectOption('text');
@@ -233,6 +247,7 @@ async page => {
   await page.getByRole('button',{name:'AI 视频',exact:true}).click();
   const model=page.getByLabel('视频模型',{exact:true});
   if(await model.inputValue()!==muse.id)throw Error('Expected configured default model');
+  await model.selectOption(seedance.id);
   if(await page.getByAltText('素材 1',{exact:true}).getAttribute('src')!==product.main_image_url)throw Error('Missing default product cover');
   const upload=page.getByLabel('上传参考素材',{exact:true});
   await upload.setInputFiles({name:'clip.webm',mimeType:'video/webm',buffer:Buffer.from(clip)});

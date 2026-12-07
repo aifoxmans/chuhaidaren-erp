@@ -238,6 +238,10 @@ async fn generate_task(
         {
             return Err(ApiError::bad("素材地址无效"));
         }
+    } else if input.assets.is_empty() && model.to_lowercase().contains("muse-video") {
+        // Legacy callers supply up to two frame URLs separately. Validate their
+        // output settings against the same Muse contract as the current editor.
+        video_models::profile(&model).check("text", &input.ratio, &input.resolution, input.duration, &[])?;
     } else if !input.assets.is_empty()
         || !matches!(input.ratio.as_str(), "9:16" | "16:9" | "1:1")
         || !matches!(input.resolution.as_str(), "720p" | "1080p")

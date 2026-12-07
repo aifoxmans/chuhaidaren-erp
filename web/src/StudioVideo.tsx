@@ -25,6 +25,13 @@ interface ReferencePlan {
 }
 type Limits = Record<MediaKind,number> & {total:number};
 
+function limitMessage(model:string, limits:Limits) {
+  if (!limits.video && !limits.audio && limits.image) {
+    return `${model} 仅支持图片参考，最多 ${Math.min(limits.image,limits.total)} 张。可以替换或移除已选图片。`;
+  }
+  return '所选素材超出当前模型的数量或类型限制。';
+}
+
 function fits(assets: DraftAsset[], limits: Limits) {
   return assets.length <= limits.total && (Object.keys(kindNames) as MediaKind[]).every(kind =>
     assets.filter(a => a.kind === kind).length <= limits[kind]);
@@ -53,6 +60,12 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const initial:DraftAsset[] = gallery.slice(0,mode === 'frames' ? 1 : limits.image).map((url,i) => ({key:'product-'+i,url,kind:'image'}));
   const assets:DraftAsset[] = [];
   for (const a of draft ?? initial) { if (fits([...assets,a],limits)) assets.push(a); }
+  let selectionNote = '';
+  if (mode === 'reference' && !draft && limits.image > 0 && gallery.length > assets.length) {
+    selectionNote = `已选用前 ${assets.length} 张商品图（共 ${gallery.length} 张），可替换。`;
+  } else if (mode === 'reference' && draft && draft.length > assets.length) {
+    selectionNote = `另有 ${draft.length-assets.length} 项素材超出当前模型限制，本次生成仅使用下方所列素材。`;
+  }
   const pending = assets.find(a=>a.reference && !a.url);
 
   // A ranking can identify a published clip even when it omits the media URL.
@@ -97,7 +110,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || a.file!.size > 40*1024*1024)) {
       throw Error('请选择支持的素材格式，每个文件须介于 1 字节和 40 MB 之间。');
     }
-    if (!fits(next,limits)) throw Error('所选文件超出当前模型的素材数量或类型限制。');
+    if (!fits(next,limits)) throw Error(limitMessage(id,limits));
     if (next.reduce((n,a)=>n+(a.file?.size || 0),0)>100*1024*1024) throw Error('上传素材合计不能超过 100 MB。');
     for (const a of added) { a.url = URL.createObjectURL(a.file!); urls.current.add(a.url); }
     setDraft(next);
@@ -120,7 +133,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,setDraft,restore,upload,planReference,
+  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,selectionNote,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 
@@ -183,7 +196,7 @@ export function VideoMaterials({v}:{v:Draft}) {
   }
   function add(items:VideoAsset[]) {
     const next = [...v.assets,...items.map(item=>({...item,key:crypto.randomUUID()}))];
-    if (!fits(next,v.limits)) {setError('已达到当前模型的素材数量或类型上限。');return;}
+    if (!fits(next,v.limits)) {setError(limitMessage(v.id,v.limits));return;}
     v.setDraft(next);setError('');setRemote('');setDialog(null);
   }
   function addUrl() {
@@ -213,6 +226,7 @@ export function VideoMaterials({v}:{v:Draft}) {
         {kinds.reduce((sum,k)=>sum+v.limits[k],0)>v.limits.total && <span className="studio-usage-total">合计 {v.assets.length}/{v.limits.total}</span>}
       </div>
     </div>
+    {v.selectionNote && <p className="muted">{v.selectionNote}</p>}
     <DndContext sensors={sensors} collisionDetection={closestCenter}
       accessibility={{screenReaderInstructions:{draggable:'按空格键开始排序，用方向键移动，再按空格键放下，或按 Escape 取消。'},
         announcements:{
