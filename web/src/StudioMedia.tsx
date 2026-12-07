@@ -83,7 +83,7 @@ export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioRefer
   useEffect(()=>{
     if (!item.embedded || !item.videoId) return;
     const controller=new AbortController();
-    const timer=window.setTimeout(()=>{controller.abort();setLoading(false);},12000);
+    const timer=window.setTimeout(()=>{controller.abort();setLoading(false);},25000);
     let objectUrl='';
     void findShopOriginal(item.videoId,controller.signal,item.shopId,true).then(source=>{
       if (!source || controller.signal.aborted) return;
@@ -251,7 +251,7 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps 
       <article className="studio-reference-card" key={r.url}>
       <button type="button" className="studio-reference" title={r.title} aria-label={'预览 '+r.title} aria-haspopup="dialog" onClick={() => setSelected(r.url)}>
         <span className="studio-poster">
-          {r.image && <SafeImg src={imgSrc(r.image)} fallbackSrcs={r.alternatives?.map(imgSrc)} alt=""/>}
+          {r.image && <SafeImg src={imgSrc(r.image)} fallbackSrcs={r.alternatives?.map(imgSrc)} loading="lazy" alt=""/>}
           {r.productImage && <small className="studio-art-source">关联商品图</small>}
           <i className="studio-play" aria-hidden="true"/>
           <span className="studio-overlay"><strong>{r.title}</strong>
