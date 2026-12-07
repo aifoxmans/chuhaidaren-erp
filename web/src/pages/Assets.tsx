@@ -219,7 +219,7 @@ export default function Assets() {
                       </div>
                     </div>
                   </td>
-                  <td>{w.kind}</td>
+                  <td>{w.kind==='video'?'视频':w.kind==='photo'?'图文':w.kind==='image'?'图片':w.kind}</td>
                   <td>
                     <StatusBadge status={w.status} />
                   </td>

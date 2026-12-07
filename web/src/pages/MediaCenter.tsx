@@ -106,7 +106,7 @@ export default function MediaCenter() {
                     <tr key={`${w.source}-${w.id}`}>
                       <td>{w.source === 'post' ? '创作发布' : w.source === 'upload' ? '上传素材' : 'AI 任务'}</td>
                       <td>{w.title}</td>
-                      <td>{w.kind}</td>
+                      <td>{w.kind==='video'?'视频':w.kind==='photo'?'图文':w.kind==='image'?'图片':w.kind}</td>
                       <td>{w.status}</td>
                       <td>{new Date(w.created_at).toLocaleString()}</td>
                       <td>{w.publishable && <MaterialActions source={w.source} id={w.id} kind={w.kind}/>}</td>

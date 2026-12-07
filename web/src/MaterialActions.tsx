@@ -4,7 +4,9 @@ import { api } from './api';
 import type { PublishMaterial } from './api';
 
 export function materialInfo(m: PublishMaterial) {
-  const domains = [...new Set(m.urls.map(url => new URL(url).host))].join('、');
+  const domains = [...new Set(m.urls.flatMap(url => {
+    try { return [new URL(url).host]; } catch { return []; }
+  }))].join('、') || '待确认';
   return m.expires_at
     ? `素材域名 ${domains} · 链接有效至 ${new Date(m.expires_at * 1000).toLocaleString()}`
     : `历史原图域名 ${domains} · 有效期由图片来源决定`;

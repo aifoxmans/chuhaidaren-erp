@@ -121,6 +121,10 @@ async fn settings(s: &AppState) -> ApiResult<Settings> {
         None => Ok(Settings::env()),
     }
 }
+pub async fn require_configured(s: &AppState) -> ApiResult<()> {
+    settings(s).await?.validate()
+}
+
 async fn candidate(s: &AppState, mut p: Settings) -> ApiResult<Settings> {
     if p.token.is_empty() {
         let old = settings(s).await?;

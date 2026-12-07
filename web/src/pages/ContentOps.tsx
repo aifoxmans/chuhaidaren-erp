@@ -150,7 +150,7 @@ export default function ContentOps() {
       <ErrorBox message={error} />
       {success && <div className="alert success">{success}</div>}
 
-      {tab === 'publish' && id && !material && (materialError ? <div className="card"><ErrorBox message={materialError}/><button className="btn" onClick={()=>setAttempt(v=>v+1)}>重试</button> <Link to="/assets">返回素材库</Link></div> : <Loading/>)}
+      {tab === 'publish' && id && !material && (materialError ? <div className="card"><ErrorBox message={materialError}/><button className="btn" onClick={()=>setAttempt(v=>v+1)}>重试</button> <Link to="/assets">返回素材库</Link> · <Link to={params.get('flow')==='traffic'?'/content-ops?flow=traffic':'/content-ops'}>使用其他原片</Link></div> : <Loading/>)}
       {tab === 'publish' && (!id || material?.id===id) && (
         <PublishTab key={search} material={material}
           creators={creators}

@@ -34,11 +34,11 @@ pub struct WorkPage { #[serde(default)] offset: u32 }
 pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Query<WorkPage>) -> ApiResult<Json<Value>> {
     let rows: Vec<WorkRow> = sqlx::query_as(
         "SELECT 'post' AS source,p.id,p.kind,p.caption AS title,p.tiktok_video_id AS url,p.cover_url,p.status,p.created_at,
-                (m.object_id IS NOT NULL OR (p.kind='photo' AND COALESCE(jsonb_typeof(p.payload->'image_urls')='array',false)
+                (m.post_id IS NOT NULL OR (p.kind='photo' AND COALESCE(jsonb_typeof(p.payload->'image_urls')='array',false)
                  AND p.payload->'image_urls'->>0 IS NOT NULL)) AS publishable
            FROM content_posts p LEFT JOIN content_video_media m ON m.post_id=p.id WHERE p.tenant_id=$1
          UNION ALL
-         SELECT 'ai_task',t.id,t.kind,COALESCE(p.title,t.studio_input->>'prompt',t.input_ref,t.kind),
+         SELECT 'ai_task',t.id,t.kind,COALESCE(NULLIF(t.studio_input->>'prompt',''),p.title,t.input_ref,t.kind),
                 CASE WHEN t.studio_input IS NULL THEN t.result_url END,p.main_image_url,t.status,t.created_at,
                 (t.studio_input IS NOT NULL AND t.kind='video' AND t.status IN ('completed','succeeded')
                  AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL))
@@ -46,7 +46,7 @@ pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Q
            WHERE t.tenant_id=$1 AND (t.result_url IS NOT NULL OR (t.studio_input IS NOT NULL AND t.kind='video'
              AND t.status IN ('completed','succeeded') AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL)))
              AND NOT EXISTS(SELECT 1 FROM content_posts cp JOIN content_video_media cm ON cm.post_id=cp.id
-                 WHERE cp.tenant_id=t.tenant_id AND cp.payload->>'ai_task_id'=t.id::text AND cm.object_id IS NOT NULL)
+                 WHERE cp.tenant_id=t.tenant_id AND cp.payload->>'ai_task_id'=t.id::text)
          UNION ALL
          SELECT 'upload',u.object_id,CASE WHEN o.mime LIKE 'image/%' THEN 'photo' ELSE 'video' END,
                 u.title,NULL,NULL,'completed',u.created_at,true FROM library_uploads u JOIN media_objects o ON o.id=u.object_id

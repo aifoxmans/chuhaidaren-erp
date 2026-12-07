@@ -32,11 +32,12 @@ async fn archive_generation(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<U
     if let Some(object) = generation_object(s, tenant, id).await? {
         return Ok(object);
     }
-    let archived: Option<Uuid> = sqlx::query_scalar("SELECT m.object_id FROM content_posts p JOIN content_video_media m ON m.post_id=p.id
-        WHERE p.tenant_id=$1 AND p.payload->>'ai_task_id'=$2 AND m.object_id IS NOT NULL ORDER BY p.created_at LIMIT 1")
+    media_store::require_configured(s).await?;
+    let archived: Option<Uuid> = sqlx::query_scalar("SELECT m.post_id FROM content_posts p JOIN content_video_media m ON m.post_id=p.id
+        WHERE p.tenant_id=$1 AND p.payload->>'ai_task_id'=$2 ORDER BY m.object_id NULLS LAST,p.created_at LIMIT 1")
         .bind(tenant).bind(id.to_string()).fetch_optional(&s.pool).await?;
     let object = match archived {
-        Some(object) => object,
+        Some(post) => post_object(s, tenant, post).await?,
         None => {
             let bytes = studio::download_generation(s, tenant, id).await?;
             media_store::store(s, tenant, studio::video_type(&bytes)?, bytes.into()).await?
@@ -51,6 +52,23 @@ async fn archive_generation(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<U
     .bind(object)
     .fetch_one(&s.pool)
     .await?)
+}
+
+async fn post_object(s: &AppState, tenant: Uuid, post: Uuid) -> ApiResult<Uuid> {
+    let (stored,mime,legacy): (Option<Uuid>,String,Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT m.object_id,m.mime,m.media FROM content_video_media m JOIN content_posts p ON p.id=m.post_id
+         WHERE p.tenant_id=$1 AND p.id=$2")
+        .bind(tenant).bind(post).fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("该作品没有归档原片"))?;
+    if let Some(id) = stored {
+        return Ok(id);
+    }
+    let bytes = legacy.ok_or_else(|| ApiError::not_found("找不到历史原片"))?;
+    let id = media_store::store(s, tenant, &mime, bytes.into()).await?;
+    // Match the migration worker's integrity check before retiring the legacy copy.
+    media_store::read(s, id).await?;
+    sqlx::query("UPDATE content_video_media SET object_id=$2,media=NULL,retry_after=NULL WHERE post_id=$1 AND object_id IS NULL")
+        .bind(post).bind(id).execute(&s.pool).await?;
+    Ok(id)
 }
 
 pub async fn archive_next(s: &AppState) -> ApiResult<bool> {
@@ -262,10 +280,8 @@ pub async fn resolve(
                     json!({"id":id,"kind":kind,"caption":title,"urls":urls,"expires_at":null}),
                 ));
             }
-            let object: Option<Uuid> = sqlx::query_scalar("SELECT object_id FROM content_video_media WHERE post_id=$1 AND object_id IS NOT NULL")
-                .bind(id).fetch_optional(&s.pool).await?;
             (
-                object.ok_or_else(|| ApiError::bad("尚无 S3 原片，请检查存储配置或稍后重试"))?,
+                post_object(&s, tenant, id).await?,
                 kind,
                 title,
                 product,
