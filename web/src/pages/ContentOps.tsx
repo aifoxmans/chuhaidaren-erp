@@ -193,7 +193,7 @@ function PublishTab(props: {
   setError: (s: string) => void;
   setSuccess: (s: string) => void;
   busy: string;
-  setBusy: (s: string) => void;
+  setBusy: React.Dispatch<React.SetStateAction<string>>;
   goAccounts: () => void;
 }) {
   const { creators, posts, creatorById, reload, setError, setSuccess, busy, setBusy } = props;
@@ -247,7 +247,6 @@ function PublishTab(props: {
     beginProducts();
     setShopProducts([]);
     setProductCursor('');
-    setBusy(previous => previous === 'products' ? '' : previous);
     const usePreset = !!creatorId && !usedProductPreset.current && !!material;
     if(creatorId) usedProductPreset.current = true;
     setProductId(usePreset ? material.product_id || '' : '');
@@ -258,7 +257,8 @@ function PublishTab(props: {
     setPickerError('');
     setLocalFile(undefined);
     if (fileRef.current) fileRef.current.value = '';
-  }, [creatorId, beginProducts, material]);
+    return () => setBusy(previous => previous === 'products' ? '' : previous);
+  }, [creatorId, beginProducts, material, setBusy]);
 
   useEffect(() => {
     const preset = sessionStorage.getItem('co_preset_creator');
