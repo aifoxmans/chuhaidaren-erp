@@ -4,14 +4,13 @@ import { api, imgSrc } from '../api';
 import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop, VideoProfile } from '../api';
 import { ErrorBox, SafeImg, StatusBadge } from '../components';
 import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
-import { isHttpUrl } from '../validation';
 import '../studio.css';
 import { useStudioHistory } from '../useStudioHistory';
 import { useVideoDraft, VideoMaterials, VideoParameters } from '../StudioVideo';
 import { remixPrefix, type StudioReference } from '../studioReference';
 
-type Mode = 'ai' | 'upload' | 'photo';
-const modes: [Mode,string][] = [['ai','AI 视频'],['upload','上传视频'],['photo','图文编辑']];
+type Mode = 'ai' | 'upload';
+const modes: [Mode,string][] = [['ai','AI 视频'],['upload','上传视频']];
 const clip = (s: string, length: number) => Array.from(s).slice(0,length).join('');
 
 function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;shops:Shop[];onSelect:(id:string)=>void}) {
@@ -125,8 +124,6 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   const prompt=prefix+scriptBody;
   const [taskId,setTaskId] = useState('');
   const [file,setFile] = useState<File>();
-  const [images,setImages] = useState<string[]>([]);
-  const [imageInput,setImageInput] = useState('');
   const [caption,setCaption] = useState(product ? clip(product.title,2200) : '');
   const [anchor,setAnchor] = useState(product ? clip(product.title,30) : '');
   const [creator,setCreator] = useState('');
@@ -141,7 +138,6 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   const task = tasks.find(t=>t.id===taskId);
   const archive = taskId ? posts.find(p=>p.payload?.mode==='ai' && p.payload.ai_task_id===taskId) : undefined;
   const needsMaterial = !!video.mode && video.mode!=='text' && !video.assets.length;
-  const gallery = product?.images?.length ? product.images : product?.main_image_url ? [product.main_image_url] : [];
   function pickTask(t:AiTask) {
     setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError('');
     if(!t.studio_input)return;
@@ -176,20 +172,14 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
       genKey.current.payload='';
     } catch(e){setMaterialError(errorMessage(e));await refresh();} finally{setBusy('');}
   }
-  function addImages(urls:string[]) {
-    const next=[...new Set([...images,...urls])];
-    if(!urls.length || urls.some(u=>!isHttpUrl(u)) || next.length>35){setMaterialError('请输入有效的图片网址，最多 35 张。');return;}
-    setImages(next);setImageInput('');setMaterialError('');setSubmitError('');
-  }
   async function submit(){
     if(!product || !anchor.trim() || !caption.trim()){setSubmitError('请选择关联商品，并填写锚点和发布文案。');return;}
-    if(mode==='photo' && (imageInput.trim() || !images.length)){setSubmitError('请先将图片加入图文清单。');return;}
     if(mode==='ai' && !finishedVideo(task) || mode==='upload' && !file){setSubmitError('请先生成并选择视频，或上传视频文件。');return;}
     setBusy('submit');setSubmitError('');setSuccess('');
     try {
       const form=new FormData();
       form.append('metadata',JSON.stringify({request_id:requestId.current,product_id:product.id,creator_id:creator || null,mode,
-        title:caption.trim(),anchor:anchor.trim(),precheck:mode!=='photo' && precheck,images:mode==='photo'?images:[],ai_task_id:mode==='ai'?taskId:null}));
+        title:caption.trim(),anchor:anchor.trim(),precheck,ai_task_id:mode==='ai'?taskId:null}));
       if(mode==='upload' && file)form.append('file',file);
       if(mode==='ai' && task)form.append('file',await generatedFile(task,undefined,archive?.id),'generated.mp4');
       const r=await api.studioSubmit(form);setSubmitted(r.id);
@@ -290,26 +280,6 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
             {file && <VideoPlayer file={file}/>}
           </div>}
 
-          {mode === 'photo' && <div className="studio-fields">
-            <div className="studio-material-input">
-              <div className="studio-field-head"><label htmlFor="studio-images">图片网址</label><small className="studio-count">{images.length} / 35 张</small></div>
-              <textarea id="studio-images" className="input" rows={3} value={imageInput} placeholder="每行一个图片网址" onChange={e => setImageInput(e.target.value)}/>
-              <div className="studio-inline">
-                <button className="btn" onClick={() => addImages(imageInput.split(/\s+/).filter(Boolean))}>添加图片</button>
-                {!!gallery.length && <button className="btn" onClick={() => addImages(gallery)}>导入商品图库</button>}
-              </div>
-            </div>
-            {images.length > 0 && <ol className="studio-photo-grid">{images.map((url,i) => <li key={url}>
-              <SafeImg src={imgSrc(url)} alt={'图文第 ' + (i + 1) + ' 张'}/>
-              <span className="studio-photo-position" aria-hidden="true">{i + 1}</span>
-              <div><button disabled={!i} aria-label={'前移第 ' + (i + 1) + ' 张'} onClick={() => {
-                const copy = [...images];
-                [copy[i-1],copy[i]] = [copy[i],copy[i-1]];
-                setImages(copy);
-              }}>前移</button>
-                <button aria-label={'移除第 ' + (i + 1) + ' 张'} onClick={() => setImages(images.filter((_,j) => j !== i))}>移除</button></div>
-            </li>)}</ol>}
-          </div>}
           <ErrorBox message={materialError}/>
         </fieldset>
       </section>
@@ -335,11 +305,11 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
               <input id="studio-anchor" className="input" value={anchor} onChange={e => setAnchor(clip(e.target.value,30))}/>
             </div>
           </div>
-          {mode !== 'photo' ? <label className="studio-check" htmlFor="studio-precheck">
+          <label className="studio-check" htmlFor="studio-precheck">
             <span><strong>提交后进行视频预检</strong>
               {precheck && !creator && <small>运营分配达人账号后即可发起平台预检。</small>}</span>
             <input id="studio-precheck" type="checkbox" aria-label="提交后进行视频预检" checked={precheck} onChange={e => setPrecheck(e.target.checked)}/>
-          </label> : <p className="studio-notice">图文将进入运营任务列表，由运营人员预览并手动发布。</p>}
+          </label>
           {product && !product.tiktok_product_id && <p className="studio-notice">此商品尚未取得平台商品 ID，可先提交创作，待商品上架后进行预检和发布。</p>}
         </fieldset>
         <ErrorBox message={submitError}/>
@@ -347,9 +317,9 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
           {submitted ? <>
             <div role="status">{success}</div>
             <button className="btn" onClick={() => {
-              setSubmitted(''); setSuccess(''); setFile(undefined); setTaskId(''); setImages([]); requestId.current=crypto.randomUUID();
+              setSubmitted(''); setSuccess(''); setFile(undefined); setTaskId(''); requestId.current=crypto.randomUUID();
             }}>继续创作</button>
-            <Link className="btn primary" to={'/content-ops?kind=' + (mode === 'photo' ? 'photo' : 'video') + '#tasks'}>查看运营任务</Link>
+            <Link className="btn primary" to="/content-ops#tasks">查看运营任务</Link>
           </> : <>
             <small>提交后由运营人员确认发布。</small>
             <button className="btn primary" disabled={!!busy || !product} onClick={() => void submit()}>{busy === 'submit' ? '正在提交…' : '提交运营'}</button>

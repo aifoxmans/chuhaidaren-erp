@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BusinessAccounts } from '../BusinessAccounts';
+import { BusinessAccounts, useRemote } from '../BusinessAccounts';
 import { BusinessContent } from '../BusinessContent';
 import { useNavigate } from 'react-router-dom';
 import { api, formatTime } from '../api';
@@ -90,7 +90,7 @@ export default function ContentOps() {
   const [busy, setBusy] = useState('');
 
   const loadPosts = useCallback(async () => {
-    try { setPosts(await api.contentPosts()); }
+    try { setPosts(await api.contentPosts({kind:'video'})); }
     catch (err) { setError(err instanceof Error ? err.message : '刷新任务失败，请重试'); }
   }, []);
 
@@ -177,9 +177,9 @@ function PublishTab(props: {
   goAccounts: () => void;
 }) {
   const { creators, posts, creatorById, reload, setError, setSuccess, busy, setBusy } = props;
-  const [flow, setFlow] = useState<FlowType>('shoppable');
+  const [flow, setFlow] = useState<FlowType>(() => new URLSearchParams(location.search).get('kind') === 'photo' ? 'traffic' : 'shoppable');
+  const archive = useRemote<ContentPost[]>(flow === 'traffic' ? '/api/content/posts?kind=photo' : '');
   const [naturalSource,setNaturalSource]=useState<ContentPost>();
-  const [pubKind, setPubKind] = useState<'video' | 'photo'>('video');
   const [creatorId, setCreatorId] = useState('');
   const [productId, setProductId] = useState('');
   const [productName, setProductName] = useState('');
@@ -189,7 +189,6 @@ function PublishTab(props: {
   const [fileName, setFileName] = useState('');
   const [linkMode, setLinkMode] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
-  const [imageUrls, setImageUrls] = useState('');
   const [precheck, setPrecheck] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
@@ -199,7 +198,6 @@ function PublishTab(props: {
   const [view, setView] = useState<'list' | 'calendar'>('list');
   const [acctScope, setAcctScope] = useState<'all' | 'current'>('all');
   const [statusFilter, setStatusFilter] = useState('');
-  const [kindFilter, setKindFilter] = useState<'video' | 'photo'>(()=>new URLSearchParams(window.location.search).get('kind')==='photo'?'photo':'video');
   const [assignees,setAssignees] = useState<Record<string,string>>({});
   useEffect(()=>{ if(location.hash==='#tasks')document.getElementById('tasks')?.scrollIntoView(); },[]);
   const checking = posts.some(p=>p.status==='pending_publish' && p.precheck_status==='checking');
@@ -293,35 +291,6 @@ function PublishTab(props: {
       return;
     }
     if (anchorTitle.trim().length > 30) { setError('商品锚点标题不能超过 30 字'); return; }
-    if (pubKind === 'photo') {
-      const urls = imageUrls.split('\n').map((s) => s.trim()).filter(Boolean);
-      if (urls.length === 0) {
-        setError('至少填 1 个图片 URL');
-        return;
-      }
-      if (urls.length > 35) { setError('每个图文任务最多 35 张图片'); return; }
-      if (urls.some((url) => !isHttpUrl(url))) { setError('图片链接必须是有效的 HTTP 或 HTTPS 地址'); return; }
-      setBusy('create');
-      try {
-        await api.createPhotoTask({
-          creator_id: creatorId,
-          image_urls: urls,
-          caption: title,
-          product_id: productId,
-          anchor_title: anchorTitle,
-        });
-        setSuccess('带货图文草稿已保存。可在任务列表复制到流量发布，另行确认账号和可见范围。');
-        setImageUrls('');
-        setKindFilter('photo');
-        await reload();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : '创建图文任务失败');
-      } finally {
-        setBusy('');
-      }
-      return;
-    }
-    // video
     if (!productId) {
       setError('带货视频必须选择商品');
       return;
@@ -344,7 +313,6 @@ function PublishTab(props: {
         });
         setSuccess('链接发布任务已提交，进入队列处理中。');
         setLinkUrl('');
-        setKindFilter('video');
         await reload();
       } catch (err) {
         setError(err instanceof Error ? err.message : '链接发布失败');
@@ -372,7 +340,6 @@ function PublishTab(props: {
       setSuccess('发布任务已提交，状态处理中，可在右侧任务列表刷新状态。');
       setFileId('');
       setFileName('');
-      setKindFilter('video');
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : '发布失败');
@@ -396,24 +363,33 @@ function PublishTab(props: {
 
   const visible = useMemo(() => {
     return posts.filter((p) => {
-      if (p.kind !== kindFilter) return false;
       if (acctScope === 'current' && creatorId && p.creator_id !== creatorId) return false;
       if (statusFilter && p.status !== statusFilter) return false;
       if (dateFilter && localDay(p.created_at) !== dateFilter) return false;
       if (search && !p.product_id_external.includes(search) && !(p.caption || '').includes(search)) return false;
       return true;
     });
-  }, [posts, kindFilter, acctScope, creatorId, statusFilter, dateFilter, search]);
+  }, [posts, acctScope, creatorId, statusFilter, dateFilter, search]);
 
-  if (flow==='traffic') return <div><div className="toolbar"><div className="seg-ctrl"><button onClick={()=>setFlow('shoppable')}>带货内容</button><button className="active">流量内容</button></div></div>
-    <BusinessContent mode="publish" source={naturalSource}/></div>;
+  if (flow === 'traffic') return <div>
+    <div className="toolbar">
+      <div className="seg-ctrl"><button onClick={() => setFlow('shoppable')}>带货视频</button><button className="active">流量内容</button></div>
+      {!!archive.data?.length && <label>历史图文草稿 <select className="input" value={naturalSource?.id || ''}
+        onChange={e => setNaturalSource(archive.data?.find(p => p.id === e.target.value))}>
+        <option value="">选择草稿带入图片和文案</option>
+        {archive.data.map(p => <option key={p.id} value={p.id}>{p.caption || '无标题'} · {formatTime(p.created_at)}</option>)}
+      </select></label>}
+    </div>
+    {archive.error && <ErrorBox message={archive.error}/>}
+    <BusinessContent mode="publish" source={naturalSource}/>
+  </div>;
 
   return (
     <div className="co-publish-grid">
       {/* left: create form */}
       <div className="card co-form">
         <div className="seg-ctrl" style={{ width: '100%' }}>
-          <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货内容</button>
+          <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货视频</button>
           <button onClick={() => {setNaturalSource(undefined);setFlow('traffic');}}>流量内容</button>
         </div>
 
@@ -429,14 +405,6 @@ function PublishTab(props: {
                   <option key={c.id} value={c.id}>{creatorName(c)}</option>
                 ))}
               </select>
-            </div>
-
-            <div className="co-field">
-              <label>发布类型</label>
-              <div className="seg-ctrl" style={{ width: '100%' }}>
-                <button className={pubKind === 'video' ? 'active' : ''} onClick={() => setPubKind('video')}>发布视频</button>
-                <button className={pubKind === 'photo' ? 'active' : ''} onClick={() => setPubKind('photo')}>发布图文</button>
-              </div>
             </div>
 
             <div className="co-field">
@@ -460,40 +428,32 @@ function PublishTab(props: {
             </div>
 
             <div className="co-field">
-              <label>{pubKind === 'video' ? '视频标题 / 文案' : '图文文案'}</label>
+              <label>视频标题 / 文案</label>
               <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
             </div>
 
-            {pubKind === 'video' ? (
-              <div className="co-field">
-                <label className="req">选择视频</label>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <button className={`sc-chip${!linkMode ? ' active' : ''}`} onClick={() => setLinkMode(false)}>本地上传</button>
-                  <button className={`sc-chip${linkMode ? ' active' : ''}`} onClick={() => setLinkMode(true)}>链接发布</button>
+            <div className="co-field">
+              <label className="req">选择视频</label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button className={`sc-chip${!linkMode ? ' active' : ''}`} onClick={() => setLinkMode(false)}>本地上传</button>
+                <button className={`sc-chip${linkMode ? ' active' : ''}`} onClick={() => setLinkMode(true)}>链接发布</button>
+              </div>
+              {!linkMode ? (
+                <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input ref={fileRef} type="file" aria-label="选择视频文件" accept="video/*" disabled={!!busy} onChange={() => { setFileId(''); setFileName(''); }} className="input" style={{ flex: 1, minWidth: 160 }} />
+                  <button className="btn" onClick={() => void upload()} disabled={!creatorId || busy !== ''}>
+                    {busy === 'upload' ? '上传中…' : '上传到 TikTok'}
+                  </button>
+                  {fileId && <span className="muted">已上传：{fileName}</span>}
                 </div>
-                {!linkMode ? (
-                  <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <input ref={fileRef} type="file" aria-label="选择视频文件" accept="video/*" disabled={!!busy} onChange={() => { setFileId(''); setFileName(''); }} className="input" style={{ flex: 1, minWidth: 160 }} />
-                    <button className="btn" onClick={() => void upload()} disabled={!creatorId || busy !== ''}>
-                      {busy === 'upload' ? '上传中…' : '上传到 TikTok'}
-                    </button>
-                    {fileId && <span className="muted">已上传：{fileName}</span>}
-                  </div>
-                ) : (
-                  <input className="input" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="视频文件链接 https://…（≤100MB）" style={{ width: '100%', marginTop: 8 }} />
-                )}
-                <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 8 }}>
-                  <input type="checkbox" checked={precheck} onChange={(e) => setPrecheck(e.target.checked)} />
-                  发布前内容预检
-                </label>
-              </div>
-            ) : (
-              <div className="co-field">
-                <label className="req">图片 URL（每行一个，1–35 张）</label>
-                <textarea className="input" rows={5} value={imageUrls} onChange={(e) => setImageUrls(e.target.value)} placeholder={'https://…'} style={{ width: '100%' }} />
-                <div className="muted" style={{ fontSize: 12 }}>带货图文在此保存为草稿。自然流量发布不携带商品锚点。</div>
-              </div>
-            )}
+              ) : (
+                <input className="input" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="视频文件链接 https://…（≤100MB）" style={{ width: '100%', marginTop: 8 }} />
+              )}
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 8 }}>
+                <input type="checkbox" checked={precheck} onChange={(e) => setPrecheck(e.target.checked)} />
+                发布前内容预检
+              </label>
+            </div>
 
             <button className="btn teal co-submit" onClick={() => void createTask()} disabled={busy !== ''}>
               {busy === 'create' ? '提交中…' : '创建发布任务'}
@@ -503,7 +463,7 @@ function PublishTab(props: {
       {/* right: task list */}
       <div className="card">
         <div className="co-card-head">
-          <h3 id="tasks" style={{ margin: 0, scrollMarginTop: 80 }}>发布带货内容任务列表</h3>
+          <h3 id="tasks" style={{ margin: 0, scrollMarginTop: 80 }}>带货视频发布任务</h3>
           <div className="seg-ctrl small">
             <button className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}>列表</button>
             <button className={view === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>日历</button>
@@ -521,10 +481,6 @@ function PublishTab(props: {
           </select>
           <input className="input" placeholder="搜索产品 ID" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 160 }} />
           <span className="spacer" />
-          <div className="seg-ctrl small">
-            <button className={kindFilter === 'video' ? 'active' : ''} onClick={() => setKindFilter('video')}>视频</button>
-            <button className={kindFilter === 'photo' ? 'active' : ''} onClick={() => setKindFilter('photo')}>图文</button>
-          </div>
           <button className="btn" onClick={() => void reload()}>⟳</button>
         </div>
         {dateFilter && (
@@ -538,8 +494,7 @@ function PublishTab(props: {
           <TaskCalendar posts={visible} onPickDay={(d) => { setDateFilter(d); setView('list'); }} />
         ) : visible.length === 0 ? (
           <div className="co-empty">
-            <div className="co-empty-title">{kindFilter === 'video' ? '暂无视频发布任务' : '暂无图文发布任务'}</div>
-            <div className="muted">创建您的第一个 TikTok {kindFilter === 'video' ? '视频' : '图文'}发布任务</div>
+            <div className="co-empty-title">暂无带货视频任务</div>
           </div>
         ) : (
           <div className="tbl-wrap">
@@ -560,7 +515,7 @@ function PublishTab(props: {
                   <tr key={p.id}>
                     <td>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <SafeImg src={p.kind === 'photo' ? p.payload?.image_urls?.[0] : p.cover_url ?? undefined} style={{ width: 36, height: 48, objectFit: 'cover', borderRadius: 4 }} />
+                        <SafeImg src={p.cover_url ?? undefined} style={{ width: 36, height: 48, objectFit: 'cover', borderRadius: 4 }} />
                         <div>
                           {p.caption || p.anchor_title || '（无标题）'}
                           {p.payload?.source_url && <div className="muted">链接发布</div>}
@@ -568,7 +523,7 @@ function PublishTab(props: {
                         </div>
                       </div>
                     </td>
-                    <td>{!p.creator_id && p.payload?.studio && p.kind==='video' ? <select className="input" aria-label="分配发布账号" value={assignees[p.id] || ''} onChange={e=>setAssignees(s=>({...s,[p.id]:e.target.value}))}>
+                    <td>{!p.creator_id && p.payload?.studio ? <select className="input" aria-label="分配发布账号" value={assignees[p.id] || ''} onChange={e=>setAssignees(s=>({...s,[p.id]:e.target.value}))}>
                       <option value="">选择达人账号</option>{creators.map(c=><option key={c.id} value={c.id}>{creatorName(c)}</option>)}</select> : creatorName(creatorById.get(p.creator_id || '')) || '待分配'}</td>
                     <td className="mono muted">{p.product_id_external}</td>
                     <td><StatusBadge status={p.status} /></td>
@@ -576,12 +531,11 @@ function PublishTab(props: {
                     <td>{formatTime(p.created_at)}</td>
                     <td>
                       <button className="btn small" onClick={() => setPreviewPost(p)}>手机预览</button>{' '}
-                      {p.kind==='photo' && !!p.payload?.image_urls?.length && <button className="btn small" onClick={()=>{setNaturalSource(p);setFlow('traffic');}}>复制到流量发布</button>}{' '}
-                      {p.payload?.studio && p.status==='pending_publish' && (p.kind==='photo' ? <span className="muted">图文待人工发布</span> : <>
+                      {p.payload?.studio && p.status==='pending_publish' && <>
                         {p.payload.precheck && p.precheck_status!=='passed' ? <button className="btn small" disabled={!!busy || !(p.creator_id || assignees[p.id]) || p.precheck_status==='rejected'} onClick={()=>void operate(p,'precheck')}>
                           {p.precheck_status==='checking'?'查询预检':'发起预检'}</button> : <button className="btn small teal" disabled={!!busy || !(p.creator_id || assignees[p.id])} onClick={()=>void operate(p,'publish')}>确认发布</button>}
-                      </>)}
-                      {p.kind === 'video' && p.tiktok_video_id && (
+                      </>}
+                      {p.tiktok_video_id && (
                         <button className="btn small" disabled={busy !== ''} onClick={() => void refreshStatus(p.id)}>
                           {busy === `status:${p.id}` ? '刷新中…' : '刷新状态'}
                         </button>
@@ -645,13 +599,11 @@ function PublishTab(props: {
             </div>
             <div className="sc-drawer-body">
               {previewPost.payload?.studio ? <><PostMedia key={previewPost.id} post={previewPost}/><h3>{previewPost.caption}</h3><p>{previewPost.payload.shop_name} · {previewPost.anchor_title}</p></> : <ContentPhonePreview
-                coverUrl={previewPost.kind !== 'photo' ? (previewPost.cover_url ?? undefined) : undefined}
-                images={previewPost.kind === 'photo' ? previewPost.payload?.image_urls : undefined}
+                coverUrl={previewPost.cover_url ?? undefined}
                 caption={previewPost.caption || previewPost.anchor_title || ''}
                 authorName={creatorName(creatorById.get(previewPost.creator_id || ''))}
                 authorAvatar={creatorById.get(previewPost.creator_id || '')?.avatar_url}
                 product={previewPost.anchor_title ? { title: previewPost.anchor_title } : undefined}
-                isPhoto={previewPost.kind === 'photo'}
               />}
             </div>
           </div>
@@ -786,7 +738,7 @@ function PerfTab(props: { shops: Shop[]; posts: ContentPost[]; setError: (s: str
     <div>
       <div className="toolbar" style={{ flexWrap: 'wrap', gap: 8 }}>
         <div className="seg-ctrl">
-          <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货内容</button>
+          <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货视频</button>
           <button className={flow === 'traffic' ? 'active' : ''} onClick={() => setFlow('traffic')}>流量内容</button>
         </div>
         {flow==='shoppable' && <>        <div className="seg-ctrl">

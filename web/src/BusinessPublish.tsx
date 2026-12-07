@@ -48,7 +48,7 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
     catch(e){setError(message(e));}finally{setBusy('');}
   }
   return <div className="biz-publish-grid"><div className="biz-form">
-    {source && <div className="biz-note">已带入带货草稿的图片和文案。本次发布为自然内容，不含商品锚点。</div>}
+    {source && <div className="biz-note">已带入历史草稿的图片和文案，将作为自然流量图文发布。</div>}
     <div className="seg-ctrl"><button className={!photo?'active':''} onClick={()=>{if(photo){setKind('video');setLinks('');}}}>视频</button>
       <button className={photo?'active':''} onClick={()=>{if(!photo){setKind('photo');setLinks('');}}}>图文</button></div>
     <label>发布方式<select className="input" value={draft?'draft':'publish'} onChange={e=>setDraft(e.target.value==='draft')}>

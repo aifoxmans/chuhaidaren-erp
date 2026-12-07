@@ -317,51 +317,11 @@ pub async fn create_post_from_link(
     .await
 }
 
-// ---------- photo tasks ----------
-
-#[derive(Deserialize)]
-pub struct CreatePhotoTaskReq {
-    pub creator_id: Uuid,
-    pub image_urls: Vec<String>,
-    pub caption: String,
-    pub product_id: String,
-    pub anchor_title: String,
-}
-
-/// Photo （图文） posts have no endpoint in the TikTok Shop affiliate-creator
-/// API (photo publishing lives in TikTok API for Business). ERP therefore
-/// records them as local draft tasks — never fake-submitted to the platform.
-pub async fn create_photo_task(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Json(req): Json<CreatePhotoTaskReq>,
-) -> ApiResult<Json<Value>> {
-    if req.image_urls.is_empty() || req.image_urls.len() > 35 {
-        return Err(ApiError::bad("image_urls must contain 1..35 urls"));
-    }
-    for u in &req.image_urls {
-        if !(u.starts_with("https://") || u.starts_with("http://")) {
-            return Err(ApiError::bad("every image url must start with http(s)://"));
-        }
-    }
-    if req.anchor_title.chars().count() > 30 {
-        return Err(ApiError::bad("anchor title must be at most 30 characters"));
-    }
-    // Validate the creator belongs to this tenant.
-    let _ = load_creator_ctx(&state, user.tenant_id, req.creator_id).await?;
-    let post_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO content_posts (tenant_id, creator_id, kind, caption, product_id_external, anchor_title, file_id, status, payload)
-         VALUES ($1,$2,'photo',$3,$4,$5,'','draft',$6) RETURNING id",
-    )
-    .bind(user.tenant_id)
-    .bind(req.creator_id)
-    .bind(&req.caption)
-    .bind(&req.product_id)
-    .bind(&req.anchor_title)
-    .bind(json!({ "image_urls": req.image_urls }))
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(ok(json!({ "id": post_id, "status": "draft" })))
+pub async fn retired_photo_task(_: AuthUser) -> ApiResult<Json<Value>> {
+    Err(ApiError::new(
+        axum::http::StatusCode::GONE,
+        "带货图文已下线，图文请使用自然流量发布",
+    ))
 }
 
 // ---------- task queue ----------

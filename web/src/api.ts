@@ -829,13 +829,6 @@ export const api = {
     anchor_title: string;
     precheck: boolean;
   }) => api.post<{ id: string; status: string }>('/api/content/posts/from-link', body),
-  createPhotoTask: (body: {
-    creator_id: string;
-    image_urls: string[];
-    caption: string;
-    product_id: string;
-    anchor_title: string;
-  }) => api.post<{ id: string; status: string }>('/api/content/photo-tasks', body),
   createContentPost: (body: {
     creator_id: string;
     file_id: string;

@@ -9,7 +9,7 @@ async page => {
   let multiImageProduct=true;
   const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
-    status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[]},created_at:'2026-01-01T00:00:00Z'}));
+    status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[product.main_image_url]},created_at:'2026-01-01T00:00:00Z'}));
   posts.unshift({id:'archive-preview',kind:'video',caption:'归档视频样本',status:'pending_publish',created_at:'2026-01-02T00:00:00Z',payload:{studio:true,catalog_id:'product'}});
   let submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
     created_at:'2026-01-02T00:00:00Z',studio_input:{prompt:'生成视频样本'},result_url:origin+'/expired-result.webm'}], remixInput;
@@ -47,9 +47,12 @@ async page => {
     else if(path==='/api/creators')data=[creator];
     else if(path==='/api/products')data={total:2,items:[product,{...product,id:'no-cover',title:'Without cover',main_image_url:null}]};
     else if(path==='/api/products/product')data=multiImageProduct?{...product,images:productImages}:product;
+    else if(path==='/api/business/accounts')data={configured:true,accounts:[{id:'business',ready:true,profile:{username:'fixture'},scopes:['video.publish','video.upload']}]};
+    else if(path==='/api/business/accounts/business/posts')data=[];
     else if(path==='/api/content/posts' && req.method()==='GET'){
       const id=new URL(req.url()).searchParams.get('tiktok_video_id');
-      data=id==='22345678901234567'?[{id:'original',kind:'video',tiktok_video_id:id,payload:{studio:true}}]:id?[]:posts;
+      const kind=new URL(req.url()).searchParams.get('kind');
+      data=id==='22345678901234567'?[{id:'original',kind:'video',tiktok_video_id:id,payload:{studio:true}}]:id?[]:posts.filter(p=>!kind || p.kind===kind);
     }
     else if(path==='/api/content/studio/original/media')return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
     else if(path.startsWith('/api/studio/play/')){
@@ -272,9 +275,7 @@ async page => {
   await history.getByText('历史图文 13',{exact:true}).click();
   await history.getByRole('button',{name:'返回素材列表'}).click();
   if(!await history.locator('.studio-history-scroll').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History list should scroll');
-  await page.getByRole('button',{name:'图文编辑',exact:true}).click();
-  await page.getByRole('button',{name:'添加图片'}).click();
-  await page.locator('.studio-editor').getByRole('alert').filter({hasText:'有效的图片网址'}).waitFor();
+  if(await page.getByRole('button',{name:'图文编辑',exact:true}).count())throw Error('Retired shoppable photo editor is still available');
   await page.getByRole('button',{name:'AI 视频',exact:true}).click();
   const model=page.getByLabel('视频模型',{exact:true});
   if(await model.inputValue()!==muse.id)throw Error('Expected configured default model');
@@ -338,5 +339,13 @@ async page => {
   const queued=page.getByRole('row').filter({hasText:'Fixture caption'}).first();
   await queued.getByRole('button',{name:'查询预检'}).waitFor();
   if(await queued.getByRole('button',{name:'确认发布'}).count())throw Error('Unfinished precheck allowed publication');
+  if(await page.getByRole('button',{name:/^(发布图文|图文)$/}).count() || await page.getByRole('row').filter({hasText:'历史图文'}).count())throw Error('The shoppable queue must contain videos only');
+  await page.getByRole('button',{name:'流量内容',exact:true}).click();
+  await page.getByRole('button',{name:'图文',exact:true}).click();
+  await page.getByLabel(/图片网址/).waitFor();
+  const drafts=page.getByLabel(/历史图文草稿/);
+  await drafts.selectOption('old-13');
+  if(await page.getByLabel('作品文案').inputValue()!=='历史图文 13' || await page.getByLabel(/图片网址/).inputValue()!==product.main_image_url)throw Error('Legacy photo materials must transfer into an organic photo post');
+  if(await page.getByLabel(/商品锚点/).count())throw Error('Organic photo form must omit product anchors');
   return {scrollableHistory:true,aiDraftSubmitted:true,pendingOperations:true};
 }

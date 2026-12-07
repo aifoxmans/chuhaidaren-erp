@@ -198,8 +198,6 @@
 .icon-ai::after { content: "✦"; font-size: 19px; line-height: 1; }
 .icon-upload { border: 1.5px solid currentColor; height: 12px; border-radius: 3px; }
 .icon-upload::after { content: ""; border-block: 3px solid transparent; border-left: 5px solid currentColor; margin-left: 1px; }
-.icon-photo { width: 15px; height: 12px; border-radius: 2px; border: 1.5px solid currentColor; overflow: hidden; }
-.icon-photo::after { content: ""; position: absolute; bottom: -4px; left: 3px; width: 8px; height: 8px; border: 1px solid currentColor; transform: rotate(45deg); }
 .studio-compose, .studio-publish-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(252px,35%); gap: 14px; }
 .studio-writing, .studio-material-input { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .studio-writing { border: 1px solid #cbd6d9; border-radius: 9px; overflow: hidden; gap: 0; }
@@ -293,14 +291,6 @@
 .studio-upload-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: #006c65; background: #dcefeb; font-size: 23px; font-style: normal; }
 .studio-video { display: block; width: 100%; max-height: 360px; background: #15232b; border-radius: 9px; }
 .studio-video[hidden] { display: none; }
-.studio-photo-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(100px,1fr)); gap: 12px; list-style: none; padding: 0; margin: 0; }
-.studio-photo-grid li { position: relative; min-width: 0; border: 1px solid var(--studio-line); border-radius: 7px; overflow: hidden; }
-.studio-photo-grid img { width: 100%; aspect-ratio: 1; display: block; background: #f6f8f8; object-fit: contain; }
-.studio-photo-position { position: absolute; top: 5px; left: 5px; padding: 1px 5px; color: #fff; background: #213d44d9; border-radius: 4px; font-size: 11px; }
-.studio-photo-grid li > div { display: flex; }
-.studio-photo-grid button { flex: 1; border: 0; background: #fff; padding: 6px 3px; color: #285552; cursor: pointer; }
-.studio-photo-grid button:disabled { color: #7f8a8c; }
-.studio-photo-grid button:hover:enabled { background: var(--studio-soft); }
 .studio-photo { width: 100%; max-height: 340px; object-fit: contain; }
 
 /* Keep publishing fields, precheck and handoff in the same panel. */
