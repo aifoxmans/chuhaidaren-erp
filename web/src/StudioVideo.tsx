@@ -7,7 +7,7 @@ import { SafeImg } from './components';
 import { isHttpUrl } from './validation';
 import { useDialog } from './hooks';
 import { MaterialIcon, StudioMaterialTile } from './StudioMaterialTile';
-import { findShopOriginal, isTikTokPage, type StudioReference } from './studioReference';
+import { extractedOriginal, findShopOriginal, isTikTokPage, type StudioReference } from './studioReference';
 
 const modeNames = {reference:'参考素材生成',frames:'首尾帧生成',text:'文生视频'};
 const kindNames = {image:'图片',video:'视频',audio:'音频'};
@@ -16,7 +16,7 @@ const fileTypes = {
   video:'video/mp4,video/quicktime,video/webm',
   audio:'audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/aac',
 };
-type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference};
+type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'};
 interface ReferencePlan {
   assets:DraftAsset[]|null;
   videoKey?:string;
@@ -68,20 +68,25 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   }
   const pending = assets.find(a=>a.reference && !a.url);
 
-  // A ranking can identify a published clip even when it omits the media URL.
+  const unresolved=assets.find(a=>a.reference && !a.url && !a.lookup);
   useEffect(()=>{
-    const videoId=pending?.reference?.videoId;
-    if (!pending || !videoId) return;
-    const key=pending.key, controller=new AbortController();
-    // The tile accepts a user-supplied original when the shop has no usable copy.
-    void findShopOriginal(videoId,controller.signal,pending.reference?.shopId).then(source=>{
-      if (!source || controller.signal.aborted || (source instanceof File && source.size>40*1024*1024)) return;
-      const original=typeof source==='string' ? {url:source} : {url:URL.createObjectURL(source),file:source};
-      if (original.file) urls.current.add(original.url);
-      setDraft(items=>items?.map(a=>a.key===key && !a.url ? {...a,...original} : a) ?? null);
-    }).catch(()=>{});
+    const ref=unresolved?.reference;
+    if(!unresolved || !ref)return;
+    const key=unresolved.key, controller=new AbortController();
+    const {signal}=controller;
+    async function resolve(ref:StudioReference) {
+      const extracted=await extractedOriginal(ref,signal).catch(()=>undefined);
+      if(signal.aborted)return;
+      const source=extracted || (ref.videoId && await findShopOriginal(ref.videoId,signal,ref.shopId).catch(()=>undefined));
+      if(signal.aborted)return;
+      let url='', file:File|undefined;
+      if(typeof source==='string')url=source;
+      else if(source && source.size<=40*1024*1024){file=source;url=URL.createObjectURL(file);urls.current.add(url);}
+      setDraft(items=>items?.map(a=>a.key===key && !a.url ? {...a,url,file,lookup:extracted?'extracted':'fallback'} : a) ?? null);
+    }
+    void resolve(ref);
     return ()=>controller.abort();
-  },[pending?.key,pending?.reference?.videoId]);
+  },[unresolved?.key,unresolved?.reference]);
 
   useEffect(() => {
     const active = new Set(draft?.map(a => a.url));
@@ -128,7 +133,8 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     }
     const existing=next.findIndex(a=>a.reference || (a.kind==='video' && a.url===ref.url));
     const same=existing>=0 && (next[existing].reference?.url===ref.url || next[existing].url===ref.url);
-    const item:DraftAsset=same ? {...next[existing],reference:ref} : {key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref};
+    const previous=next[existing];
+    const item:DraftAsset=same && (previous.url || !previous.lookup) ? previous : {key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref};
     next.splice(existing<0?next.length:existing,existing<0?0:1,item);
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
@@ -255,8 +261,8 @@ export function VideoMaterials({v}:{v:Draft}) {
     </DndContext>
     {pending && <div className="studio-original-required">
       <div id="studio-missing-original" role="status">
-        <strong>缺少参考视频原片，暂时无法生成</strong>
-        <p>{pending.reference?.image?'当前只有封面。':'当前只有视频播放页。'}请上传视频或填写视频文件直链，也可以移除这条参考，保留复刻提示词。</p>
+        <strong>{pending.lookup==='fallback'?'缺少参考视频原片，暂时无法生成':'正在提取参考视频原片…'}</strong>
+        <p>{pending.lookup==='fallback'?'请上传原片或填写视频文件直链，也可移除这条参考，保留脚本中的播放地址。':'取得原片后会自动填入素材，也可以手动添加。'}</p>
       </div>
       <div className="studio-original-actions">
         <button className="btn small" type="button" aria-haspopup="dialog" onClick={()=>previewAsset(pending)}>添加原片</button>

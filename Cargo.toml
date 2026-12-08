@@ -5,6 +5,8 @@ edition = "2021"
 description = "Kuaxixing ERP backend: multi-tenant TikTok Shop ERP (products/orders sync, plugin draft ingestion)"
 
 [dependencies]
+aes = "0.8.4"
+ecb = { version = "0.1.2", features = ["alloc", "block-padding"] }
 axum = { version = "0.7", features = ["macros", "multipart"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.5", features = ["cors", "fs", "trace"] }

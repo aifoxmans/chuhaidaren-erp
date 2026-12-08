@@ -9,7 +9,7 @@ import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, 
 import '../studio.css';
 import { useStudioHistory } from '../useStudioHistory';
 import { useVideoDraft, VideoMaterials, VideoParameters } from '../StudioVideo';
-import { remixPrefix, type StudioReference } from '../studioReference';
+import { playbackPage, remixPrefix, type StudioReference } from '../studioReference';
 
 type Mode = 'ai' | 'upload';
 const modes: [Mode,string][] = [['ai','AI 视频'],['upload','上传视频']];
@@ -118,11 +118,13 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
-  const [remixSource,setRemixSource] = useState<{key?:string;instructions?:string}|null>(null);
+  const [remixSource,setRemixSource] = useState<{key?:string;instructions?:string;page?:string}|null>(null);
   const writing = useRef<HTMLTextAreaElement>(null);
   const [remixNotice,setRemixNotice] = useState('');
   const video = useVideoDraft(product,model,models);
-  const prefix=remixSource ? remixPrefix(videoNumber(video.assets,remixSource.key),remixSource.instructions) : '';
+  const linked=video.assets.find(a=>a.key===remixSource?.key);
+  const prefix=remixSource ? remixPrefix(videoNumber(video.assets,remixSource.key),remixSource.instructions,
+    linked?.lookup==='extracted'?'':remixSource.page) : '';
   const prompt=prefix+scriptBody;
   const [taskId,setTaskId] = useState('');
   const [file,setFile] = useState<File>();
@@ -195,7 +197,9 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
     if (locked) return;
     const plan=video.planReference(ref);
     const instructions=ref.prompt?.trim();
-    const nextPrefix=remixPrefix(videoNumber(plan.assets ?? [],plan.videoKey),instructions);
+    const page=playbackPage(ref);
+    const nextPrefix=remixPrefix(videoNumber(plan.assets ?? [],plan.videoKey),instructions,
+      plan.assets?.find(a=>a.key===plan.videoKey)?.lookup==='extracted'?'':page);
     let tail=scriptBody;
     if (!remixSource && scriptBody) tail=scriptBody.startsWith(nextPrefix) ? scriptBody.slice(nextPrefix.length) : '\n\n'+scriptBody;
     setMode('ai');
@@ -203,7 +207,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
     if(nextPrefix.length+tail.length>4000){setRemixNotice('加入复刻提示后超出 4000 字，请缩短脚本后再复刻。');return;}
     if(plan.mode)video.setMode(plan.mode);
     video.setDraft(plan.assets);
-    setRemixSource({key:plan.videoKey,instructions});setScriptBody(tail);setTaskId('');setMaterialError('');setSubmitError('');
+    setRemixSource({key:plan.videoKey,instructions,page});setScriptBody(tail);setTaskId('');setMaterialError('');setSubmitError('');
     setRemixNotice('复刻提示已置于脚本开头。'+plan.notice);
   }
   function editPrompt(value:string) {

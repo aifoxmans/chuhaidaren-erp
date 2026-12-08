@@ -77,6 +77,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/references/connections", get(routes::reference_sources::connections).put(routes::reference_sources::save))
         .route("/references/connections/:id", axum::routing::delete(routes::reference_sources::remove))
         .route("/references/business/:source", get(routes::reference_sources::business_source))
+        .route("/references/resolver/accounts/:tenant", get(routes::reference_resolver::account).put(routes::reference_resolver::save_account).delete(routes::reference_resolver::remove_account))
+        .route("/references/resolve-video", post(routes::reference_resolver::resolve))
         .route("/references/collaborations", get(routes::reference_sources::collaborations))
         .route("/business/app", get(routes::business::list_apps).post(routes::business::create).put(routes::business::configure))
         .route("/business/proxy", get(routes::business_proxy::get).put(routes::business_proxy::save))
