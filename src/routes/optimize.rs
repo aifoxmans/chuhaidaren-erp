@@ -148,6 +148,7 @@ pub async fn context(
             "id": p.id,
             "title": p.title,
             "description": p.description,
+            "model_description": split_description_images(&p.description).0,
             "status": p.status,
             "scope": if site { "site" } else { "draft" },
             "tiktok_product_id": p.tiktok_product_id,
@@ -171,9 +172,19 @@ pub fn sensitive_hits(text: &str) -> Vec<String> {
         .collect()
 }
 
+pub(super) const LISTING_PROMPT: &str = "You are a TikTok Shop listing optimization expert for the US market. \
+        You rewrite product titles and descriptions to improve search ranking and conversion. \
+        Rules: title <= 255 chars, keyword-rich but readable, weave in the provided SEO words and seasonal/scene words naturally; \
+        description in HTML paragraphs covering scene, function, benefits, audience and visual highlights; \
+        never invent specifications, certifications or medical/efficacy claims. \
+        Output text HTML only, without image tags; the application preserves existing product images separately. \
+        Reply with STRICT JSON only: {\"title\": \"...\", \"description\": \"...\", \"used_words\": [\"...\"], \"notes\": \"...\"}";
+
 #[derive(Deserialize)]
 pub struct GenerateBody {
     pub extra_instructions: Option<String>,
+    pub system_prompt: Option<String>,
+    pub reference_inputs: Option<std::collections::BTreeMap<String,String>>,
 }
 
 /// Escape raw control characters that appear INSIDE JSON string literals
@@ -356,18 +367,15 @@ pub async fn generate(
     let p = load_product(&state, user.tenant_id, id).await?;
     let site = is_site(&p);
     let settings = ai::load_settings(&state, user.tenant_id).await?;
-    let official = if site {
+    let system=body.system_prompt.as_deref().unwrap_or(LISTING_PROMPT);
+    super::copywriting::validate_prompt(system)?;
+    let reviewed=body.reference_inputs.is_some();
+    let official = if site && !reviewed {
         official_context(&state, &user, &p).await
     } else {
         json!({})
     };
-    let system = "You are a TikTok Shop listing optimization expert for the US market. \
-        You rewrite product titles and descriptions to improve search ranking and conversion. \
-        Rules: title <= 255 chars, keyword-rich but readable, weave in the provided SEO words and seasonal/scene words naturally; \
-        description in HTML paragraphs covering scene, function, benefits, audience and visual highlights; \
-        never invent specifications, certifications or medical/efficacy claims. \
-        Output text HTML only, without image tags; the application preserves existing product images separately. \
-        Reply with STRICT JSON only: {\"title\": \"...\", \"description\": \"...\", \"used_words\": [\"...\"], \"notes\": \"...\"}";
+
     let (description_text, existing_images) = split_description_images(&p.description);
     let mut prompt = format!(
         "Current title:\n{}\n\nCurrent description:\n{}\n\nOfficial SEO words and suggestions (JSON, may be empty):\n{}\n",
@@ -378,9 +386,16 @@ pub async fn generate(
     if let Some(extra) = body.extra_instructions.as_deref().filter(|s| !s.trim().is_empty()) {
         prompt.push_str(&format!("\nExtra instructions from the seller:\n{extra}\n"));
     }
+    if let Some(inputs)=body.reference_inputs {
+        if inputs.is_empty() || inputs.len()>32 || inputs.iter().any(|(k,v)|k.trim().is_empty() || k.len()>200 || v.chars().count()>24000) {
+            return Err(ApiError::bad("请保留至少一项商品资料，每项最多 24000 字"));
+        }
+        prompt=json!(inputs).to_string();
+    }
     let raw_out = ai::chat(&state, &settings, system, &prompt).await?;
     let parsed = match parse_ai_json(&raw_out) {
         Some(v) => v,
+        None if reviewed => return Err(ApiError::bad("模型未返回商品优化 JSON，请核对系统提示词后重试")),
         None => {
             // One retry with a stricter format instruction; some models wrap
             // or truncate the first attempt.

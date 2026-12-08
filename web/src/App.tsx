@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, clearAuth, getStoredTenant, getStoredUser, getToken, getViewTenant, setViewTenant } from './api';
 import type { AdminTenant } from './api';
+import { SelectionTranslator } from './SelectionTranslator';
+import { languages } from './translationLanguage';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Platforms from './pages/Platforms';
@@ -143,6 +145,9 @@ function Layout() {
   const isAdmin = !!user?.is_platform_admin;
   const [tenants, setTenants] = useState<AdminTenant[]>([]);
   const viewTenant = getViewTenant();
+  const targetKey='erp.translation.'+(viewTenant || tenant?.id || '')+'.'+(user?.id || '');
+  const [translationTarget,setTranslationTarget]=useState(()=>{const v=localStorage.getItem(targetKey);return v && Object.prototype.hasOwnProperty.call(languages,v)?v:'zh';});
+  function chooseLanguage(code:string){if(Object.prototype.hasOwnProperty.call(languages,code)){localStorage.setItem(targetKey,code);setTranslationTarget(code);}}
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [disabledKeys, setDisabledKeys] = useState<Set<string>>(new Set());
@@ -279,6 +284,8 @@ function Layout() {
                         </select>
                       </label>
                     )}
+                    <label className="view-switch user-menu-switch">划词翻译语言<select aria-label="默认翻译目标语言" value={translationTarget} onChange={e=>chooseLanguage(e.target.value)}>
+                      {Object.entries(languages).map(([code,name])=><option value={code} key={code}>{name}</option>)}</select></label>
                     <div className="sc-menu-sep" />
                     <button onClick={logout}>退出登录</button>
                   </div>
@@ -303,6 +310,7 @@ function Layout() {
           )}
         </div>
       </main>
+      <SelectionTranslator key={location.pathname+location.search+location.hash+targetKey} target={translationTarget} onTarget={chooseLanguage}/>
     </div>
   );
 }

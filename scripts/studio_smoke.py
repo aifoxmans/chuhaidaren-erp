@@ -28,9 +28,18 @@ def run(base, request, sql, tenant, token, other_token, product):
                 data=json.loads(body)
                 assert data['model']=='ci-text' and self.headers.get('Authorization')=='Bearer ci-only'
                 parts=data['messages'][1]['content']
+                if data['messages'][0]['content']=='CI listing instructions':
+                    assert json.loads(parts)=={'商品标题':'Reviewed listing','语气':'简洁'}
+                    return self.reply({'choices':[{'message':{'content':json.dumps({'title':'Reviewed listing','description':'<p>Reviewed copy</p>'})}}]})
+                if parts=='Check your product details':
+                    assert '简体中文' in data['messages'][0]['content']
+                    return self.reply({'choices':[{'message':{'content':'查看商品详情'}}]})
                 if isinstance(parts, str):
                     copy = json.loads(parts)
-                    assert copy['field'] == '商品标题' and copy['context'] == {'商品': 'CI product'}
+                    if data['messages'][0]['content']=='CI prompt override':
+                        assert copy['context']=={'语气':'简洁'}
+                    else:
+                        assert copy['field'] == '商品标题' and copy['context'] == {'商品': 'CI product'}
                     reply = json.dumps({'parts': ['New text' for _ in copy['parts']]})
                     return self.reply({'choices': [{'message': {'content': reply}}]})
                 assert parts[0]['type']=='text' and 'CI' in parts[0]['text']
@@ -141,6 +150,24 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert request(copy_path, 'POST', copy, token)[1]['data']['parts'] == ['New text']
         assert request(copy_path, 'POST', {**copy, 'limit': 3}, token)[0] == 400
         assert request(copy_path, 'POST', {**copy, 'context': {}, 'parts':['']}, token)[0] == 400
+        pref_path='/api/ai/copy/preferences'
+        key='/products/:id/edit|商品名称'
+        pref_query=pref_path+'?'+urlencode({'key':key})
+        assert request(pref_query,token=token)[1]['data']['default_prompt']
+        pref={'key':key,'system_prompt':'CI prompt override','changes':{'商品':None,'语气':'简洁'}}
+        assert request(pref_path,'PUT',pref,token)[0]==200
+        assert request(pref_query,token=token)[1]['data']['changes']==pref['changes']
+        assert request(pref_query,token=other_token)[1]['data']['changes']=={}
+        assert request(copy_path,'POST',{**copy,'system_prompt':pref['system_prompt'],'context':{'语气':'简洁'}},token)[1]['data']['parts']==['New text']
+        assert request(copy_path,'POST',{**copy,'system_prompt':' '},token)[0]==400
+        listing_pref=request(pref_path+'?key=product%7Clisting',token=token)[1]['data']
+        assert 'TikTok Shop' in listing_pref['system_prompt'] and listing_pref['system_prompt']==listing_pref['default_prompt']
+        listing={'system_prompt':'CI listing instructions','reference_inputs':{'商品标题':'Reviewed listing','语气':'简洁'}}
+        assert request(f'/api/products/{product}/optimize/generate','POST',listing,token)[1]['data']['after']['title']=='Reviewed listing'
+        tr={'text':'Check your product details','target':'zh'}
+        assert request('/api/ai/translate','POST',tr)[0]==401
+        assert request('/api/ai/translate','POST',tr,token)[1]['data']['translation']=='查看商品详情'
+        assert request('/api/ai/translate','POST',{**tr,'target':'unknown'},token)[0]==400
         from pathlib import Path
         for proof in Path('web/public/tiktok-verification').glob('*.txt'):
             with urlopen(base+'/api/assets/files/'+proof.name,timeout=5) as res:
