@@ -6,6 +6,8 @@ import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
 import { useDialog, useLatestRequest } from '../hooks';
 import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle, recentRankingDate } from '../ranking';
 import { imageVariants } from '../imageSources';
+import { TrendingReferences } from '../TrendingReferences';
+import { referenceTabs, type ReferenceKind } from '../ReferenceResults';
 import { businessHandle, ownedMedia } from '../businessMedia';
 
 type Kind = 'videos' | 'creators' | 'products' | 'lives';
@@ -16,6 +18,13 @@ const KIND_TABS: [Kind, string][] = [
   ['products', '热卖商品'],
   ['lives', '热门直播'],
 ];
+
+const rankingDescriptions: Record<Kind,string> = {
+  videos:'TikTok Shop 畅销视频接口按所选店铺市场、榜单日期和周期返回带货视频排名。',
+  creators:'TikTok Shop 畅销达人接口按店铺市场和周期返回带货达人排名，可筛选达人类型。',
+  products:'TikTok Shop 畅销商品接口按店铺市场和周期返回热卖商品及平台披露的销售指标。',
+  lives:'TikTok Shop 畅销直播接口按店铺市场和周期返回热门带货直播及主播信息。',
+};
 
 interface TrendItem {
   kind: Kind;
@@ -76,6 +85,7 @@ function scalarText(v: unknown): string {
 export default function Trending() {
   const [shops, setShops] = useState<Shop[]>([]);
   const [shopId, setShopId] = useState('');
+  const [source,setSource] = useState<ReferenceKind | null>('shop');
   const [kind, setKind] = useState<Kind>('videos');
   const [date, setDate] = useState(recentRankingDate);
   const [slot, setSlot] = useState('7D');
@@ -138,8 +148,8 @@ export default function Trending() {
   }, [loadFavorites]);
 
   const load = useCallback(async () => {
-    if (!shopId) return;
     const isCurrent = beginRequest();
+    if (!shopId || source || showFavs) return;
     if (!date) { setError('请选择榜单日期'); setBusy(false); return; }
     setBusy(true);
     setItems([]);
@@ -171,7 +181,7 @@ export default function Trending() {
     } finally {
       if (isCurrent()) setBusy(false);
     }
-  }, [shopId, kind, date, slot, authorType, beginRequest]);
+  }, [shopId, kind, date, slot, authorType, beginRequest, source, showFavs]);
 
   useEffect(() => {
     if (shopId) void load();
@@ -187,16 +197,17 @@ export default function Trending() {
   }, [items, filter]);
 
   useEffect(()=>{
+    if (source || showFavs) return;
     let active=true;
     const missing=visible.slice(0,limit).filter(i=>!i.image && kind!=='products');
     const ids=kind==='videos'?missing.map(i=>String(i.raw.video_id||i.raw.id||'')):[];
     void ownedMedia(ids,missing.map(i=>businessHandle(i.raw)).filter(Boolean))
       .then(value=>{if(active)setOwned(value);}).catch(()=>{});
     return ()=>{active=false;};
-  },[visible,limit,kind]);
+  },[visible,limit,kind,source,showFavs]);
 
   useEffect(() => {
-    if (kind === 'products' || busy || showFavs || mediaPermission) { setMediaLoading(false); return; }
+    if (source || kind === 'products' || busy || showFavs || mediaPermission) { setMediaLoading(false); return; }
     let active = true, denied = false, cursor = 0;
     const pending = visible.slice(0, limit).filter(item => !item.image);
     if (!pending.length) { setMediaLoading(false); return; }
@@ -222,7 +233,7 @@ export default function Trending() {
     };
     void Promise.all(Array.from({ length: 4 }, worker)).finally(() => { if (active) setMediaLoading(false); });
     return () => { active = false; };
-  }, [visible, limit, shopId, kind, busy, showFavs, mediaPermission]);
+  }, [visible, limit, shopId, kind, busy, showFavs, mediaPermission, source]);
 
   const coverFor = (item:TrendItem)=>item.image || (item.kind==='videos'?owned.covers.get(String(item.raw.video_id||item.raw.id||'')):'');
   const displayImage = (item: TrendItem) => resolvedImages[item.key] || coverFor(item) || owned.avatars.get(businessHandle(item.raw)) || media[item.key]?.image_url || '';
@@ -285,6 +296,7 @@ export default function Trending() {
     });
   }
 
+  const activeReference=referenceTabs.find(t=>t.kind===source);
   if (loading) return <Loading />;
 
   return (
@@ -301,10 +313,9 @@ export default function Trending() {
           我的收藏（{trendFavs.length}）
         </button>
       </div>
-      <p className="page-desc">
-        数据来自官方畅销分析接口（bestselling）：视频 / 达人 / 商品 /
-        直播四类榜单；条件筛选后点「详情」看完整记录，收藏为 ERP 本地记录。
-      </p>
+      <p className="page-desc" aria-live="polite">{showFavs ? '在 ERP 中收藏的视频、达人、商品和直播，可打开查看收藏时保存的榜单记录。' :
+        activeReference?.description || rankingDescriptions[kind]}
+        {!showFavs && <code className="ref-endpoint">{activeReference?.endpoint || '/analytics/202511/'+kind+'/bestselling'}</code>}</p>
       <ErrorBox message={error} />
 
       {showFavs ? (
@@ -356,18 +367,21 @@ export default function Trending() {
         </table>
       ) : (
         <>
-          <div className="tabs sc-tabs">
+          <nav className="tabs sc-tabs ref-tabs" aria-label="热榜来源">
+            {referenceTabs.map(t=><button key={t.kind} aria-pressed={source===t.kind} className={source===t.kind?'active':''}
+              onClick={()=>{setError('');setSource(t.kind);}}>{t.label}</button>)}
             {KIND_TABS.map(([k, label]) => (
               <button
                 key={k}
-                className={kind === k ? 'active' : ''}
-                onClick={() => setKind(k)}
+                className={!source && kind === k ? 'active' : ''}
+                aria-pressed={!source && kind===k}
+                onClick={() => {setSource(null);setKind(k);}}
               >
                 {label}
               </button>
             ))}
-          </div>
-
+          </nav>
+          {source ? <TrendingReferences key={source} kind={source} shops={shops} shopId={shopId} onShop={setShopId}/> : <>
           <div className="toolbar">
             <select className="input" value={shopId} onChange={(e) => setShopId(e.target.value)}>
               {shops.map((s) => (
@@ -460,6 +474,7 @@ export default function Trending() {
             {visible.length > limit && <div className="ranking-more"><button className="btn" onClick={() => setLimit(n => n + 24)}>加载更多（已显示 {Math.min(limit, visible.length)} / {visible.length}）</button></div>}
             </>
           )}
+          </>}
         </>
       )}
 

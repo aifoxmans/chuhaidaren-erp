@@ -44,6 +44,12 @@ def run(first, other, request, sql):
                 self.end_headers()
                 self.wfile.write(json.dumps({'code':0,'data':data}).encode())
                 return
+            if url.path == '/affiliate_seller/202508/open_collaborations/creator_content_details':
+                assert params['product_id']==['987'] and params['page_size']==['20'] and params['shop_cipher']==['test-a']
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"code":0,"data":{"creator_content_details":[{"video_count":7}]}}')
+                return
             if self.command == 'GET' and name == 'tt_user/oauth2/token':
                 assert not self.headers.get('Access-Token')
                 self.send_response(405)
@@ -64,6 +70,23 @@ def run(first, other, request, sql):
                         return
                     assert payload['auth_code'] == 'fixture-code' and payload['redirect_uri'] == callback
                 data = dict(open_id='account-one', access_token='account-token', refresh_token='refresh-fixture', expires_in=86400, refresh_token_expires_in=31536000, scope=scope)
+            elif name.startswith(('discovery/', 'gmv_max/', 'open_api/v2.0/symphony/')):
+                assert self.command == 'GET'
+                if name.startswith('discovery/cml/'):
+                    assert self.headers['Access-Token']=='account-token' and params['business_id']==['account-one']
+                    if name.endswith('video_list'):
+                        assert params['commercial_music_id']==['6789'] and 'date_range' not in params
+                elif name.startswith('open_api/v2.0/'):
+                    assert name=='open_api/v2.0/symphony/trend/top_ad/get' and params['tto_id']==['123']
+                    assert self.headers['Access-Token']=='test-tto'
+                else:
+                    assert self.headers['Access-Token']=='test-advertiser' and params['advertiser_id']==['123']
+                    if name=='discovery/video_list':
+                        assert json.loads(params['hashtag_ids'][0])==['6789'] and params['discovery_type']==['HASHTAG']
+                    if name=='gmv_max/video/get':
+                        assert params['store_id']==['100'] and params['store_authorized_bc_id']==['200']
+                        assert params.get('need_auth_code_video')==['true'] or 'identity_list' in params
+                data={'reached':name}
             else:
                 assert self.headers['Access-Token'] == 'account-token'
                 assert payload.get('business_id') == 'account-one' or params.get('business_id') == ['account-one']
@@ -164,6 +187,10 @@ def run(first, other, request, sql):
         seller.close()
         assert sql(f"SELECT shop_id_external FROM shops WHERE platform_app_id='{shop_app}'")=='allow'
         assert sql(f"SELECT count(*) FROM eligible_app_shops WHERE platform_app_id='{shop_app}'")=='1'
+        allowed_id=sql(f"SELECT id FROM shops WHERE platform_app_id='{shop_app}'")
+        affiliate='/api/references/collaborations?'+urlencode(dict(shop_id=allowed_id,product_id='987'))
+        assert request(affiliate,token=second)[0]==404
+        assert request(affiliate,token=token)[1]['data']['creator_content_details'][0]['video_count']==7
         assert request('/api/platform-apps/'+shop_app,'PUT',{**shop_config,'app_secret':'','allowed_shops':[],'allowed_tenants':[other_tenant]},admin)[0]==200
         assert shop_app not in options(token) and shop_app in options(second)
         assert sql(f"SELECT count(*) FROM eligible_app_shops WHERE platform_app_id='{shop_app}'")=='0'
@@ -210,6 +237,25 @@ def run(first, other, request, sql):
         assert len(authorized)==1 and authorized[0]['profile']['username']=='demo' and 'account-token' not in str(authorized)
         id=authorized[0]['id']
         base='/api/business/accounts/'+id
+        refs='/api/references/connections'
+        for kind in ('advertiser','tto'):
+            credential=dict(tenant_id=tenant,app_id='12345',kind=kind,external_id='123',token='test-'+kind)
+            assert request(refs,'PUT',credential,token)[0]==403
+            assert request(refs,'PUT',credential,admin)[0]==200
+        saved=request(refs,token=token)[1]['data']
+        assert len(saved)==2 and 'test-advertiser' not in str(saved) and request(refs,token=second)[1]['data']==[]
+        assert request(refs+'?tenant_id='+tenant,token=second)[0]==403
+        grants={r['kind']:r['id'] for r in saved}
+        for src,args in [
+            ('hashtags',{}),('hashtags',{'topic':'6789'}),('music',{}),('music',{'topic':'6789'}),
+            ('gmv-stores',{}),('gmv-identities',{'store':'100','bc':'200'}),
+            ('gmv',{'store':'100','bc':'200'}),('gmv',{'store':'100','bc':'200','identity':json.dumps({'identity_type':'TT_USER','identity_id':'456'})}),('ads',{})]:
+            params={'account':id} if src=='music' else {'connection':grants['tto' if src=='ads' else 'advertiser']}
+            route='/api/references/business/'+src+'?'+urlencode({**params,**args})
+            assert request(route,token=second)[0] in (403,404)
+            status,res=request(route,token=token)
+            assert status==200 and res['data']['reached'],(src,res)
+        assert request('/api/references/business/ads?connection='+grants['advertiser'],token=token)[0]==403
         assert not request('/api/business/accounts',token=second)[1]['data']['accounts']
         for endpoint in ('videos','comments?video_id=987','privacy','insights'):
             assert request(base+'/'+endpoint,token=second)[0]==404
@@ -218,6 +264,8 @@ def run(first, other, request, sql):
         assert calls.count('tt_user/oauth2/refresh_token')==1
         assert {'tt_user/oauth2/token','tt_user/oauth2/refresh_token','business/video/list'}<=set(proxied)
         assert request('/api/business/app','PUT',restricted,admin)[0]==200
+        assert request(refs,token=token)[1]['data']==[]
+        assert request('/api/references/business/ads?connection='+grants['tto'],token=token)[0]==403
         assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
         assert request(base+'/videos',token=token)[0]==404
         assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant],'proxy':{'mode':'direct'}},admin)[0]==200

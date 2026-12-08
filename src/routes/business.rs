@@ -436,7 +436,12 @@ async fn business_request(
     params: &[(&str, String)],
     body: Option<Value>,
 ) -> Result<Value, ProviderError> {
-    let url = format!("{}{path}/", api_base());
+    let base = api_base();
+    let url = if path == "symphony/trend/top_ad/get" {
+        format!("{}/v2.0/{path}/", base.trim_end_matches("/v1.3/"))
+    } else {
+        format!("{base}{path}/")
+    };
     let mut req = if let Some(body) = body {
         client.post(url).json(&body)
     } else {
