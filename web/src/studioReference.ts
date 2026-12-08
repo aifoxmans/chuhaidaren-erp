@@ -32,11 +32,19 @@ export function referenceSource(candidate: unknown, player = '') {
   return {url:videoId ? 'https://www.tiktok.com/player/v1/'+videoId+'?autoplay=0' : player || url, embedded:true, videoId};
 }
 
-export function remixPrefix(videoNumber:number, instructions='') {
+export function playbackPage(ref:StudioReference) {
+  if(ref.videoId)return 'https://www.tiktok.com/player/v1/'+ref.videoId;
+  if(!isTikTokPage(ref.url))return '';
+  const page=new URL(ref.url);
+  page.search='';page.hash='';
+  return page.href;
+}
+
+export function remixPrefix(videoNumber:number, instructions='', page='') {
   const direction=videoNumber
     ? '参考 @视频'+videoNumber+' 的开场、镜头节奏和卖点展示顺序，用当前商品重新设计画面与旁白。'
     : '围绕当前商品设计开场、镜头节奏和卖点展示顺序，重新编排画面与旁白。';
-  return instructions ? direction+'\n'+instructions : direction;
+  return [direction,instructions,page && '参考视频播放地址：'+page].filter(Boolean).join('\n');
 }
 
 export function shopVideoReference(v: ShopVideo, shopId: string): StudioReference {
@@ -50,6 +58,13 @@ export function shopVideoReference(v: ShopVideo, shopId: string): StudioReferenc
 export function shopVideoMedia(shop: string, ids: string[], signal: AbortSignal) {
   const params = new URLSearchParams({shop_id: shop, video_ids: ids.join(',')});
   return request<Record<string,{play_url?:string|null;thumbnail_url?:string|null;preview_url?:string|null;poster_url?:string|null}>>('/api/analytics/shop-video-media?' + params, {signal});
+}
+
+export async function extractedOriginal(ref:StudioReference,signal:AbortSignal):Promise<string|undefined> {
+  const page=playbackPage(ref);
+  if(!page)return;
+  const result=await request<{url:string|null}>('/api/references/resolve-video',{method:'POST',signal,body:JSON.stringify({url:page})});
+  if(result.url && isHttpUrl(result.url) && !isTikTokPage(result.url))return result.url;
 }
 
 export async function findShopOriginal(videoId:string,signal:AbortSignal,shopId?:string,preview=false):Promise<File|string|undefined> {

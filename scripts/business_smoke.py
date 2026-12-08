@@ -237,6 +237,19 @@ def run(first, other, request, sql):
         assert len(authorized)==1 and authorized[0]['profile']['username']=='demo' and 'account-token' not in str(authorized)
         id=authorized[0]['id']
         base='/api/business/accounts/'+id
+        resolver='/api/references/resolve-video'
+        player={'url':'https://www.tiktok.com/player/v1/7713404436013518093'}
+        settings='/api/references/resolver/accounts/'+tenant
+        assert request(resolver,'POST',player)[0]==401
+        assert request(resolver,'POST',{'url':'https://example.com/video'},token)[0]==400
+        assert request(settings,token=token)[0]==403
+        login={'mobile':'12345678901','password':'ci-only'}
+        assert request(settings,'PUT',login,token)[0]==403
+        assert request(settings,'PUT',login,admin)[0]==200
+        assert request(settings,token=admin)[1]['data']=={'configured':True}
+        assert request(resolver,'POST',player,second)[1]['data']=={'url':None}
+        assert request(settings,'DELETE',token=admin)[0]==200
+        assert request(resolver,'POST',player,token)[1]['data']=={'url':None}
         refs='/api/references/connections'
         for kind in ('advertiser','tto'):
             credential=dict(tenant_id=tenant,app_id='12345',kind=kind,external_id='123',token='test-'+kind)

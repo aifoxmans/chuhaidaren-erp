@@ -14,6 +14,8 @@ async page => {
   let submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
     created_at:'2026-01-02T00:00:00Z',studio_input:{prompt:'生成视频样本'},result_url:origin+'/expired-result.webm'}], remixInput;
   let stallPreview=false, stalledRoute;
+  const playerBase='https://www.tiktok.com/player/v1/';
+  const resolveCalls=[];
   let captions=0,mediaReads=0;
   const retryIds=[];
   const clipUrl=origin+'/reference.webm';
@@ -46,6 +48,11 @@ async page => {
     let data;
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
     else if(path==='/api/ai/copy/preferences')data={system_prompt:'视觉文案规则',default_prompt:'视觉文案规则',changes:{}};
+    else if(path==='/api/references/resolve-video'){
+      const {url}=req.postDataJSON();resolveCalls.push(url);
+      if(req.method()!=='POST')throw Error('Expected an explicit remix');
+      data={url:url===playerBase+'7713404436013518093'?clipUrl+'?resolved=1':null};
+    }
     else if(path==='/api/content/caption'){
       captions++;
       const body=req.postDataJSON(),context=body.inputs;
@@ -115,6 +122,7 @@ async page => {
     else if(path==='/api/analytics/bestselling')data={videos:[
       {id:'12345678901234567',title:'Fixture reference',video_url:'https://www.tiktok.com/@shop/video/12345678901234567'},
       {id:'22345678901234567',title:'Archived reference'},
+      {id:'7713404436013518093',title:'Extractable reference'},
       {play_url:clipUrl,title:'Direct reference',remix_prompt:'以特写开场。'}
     ]};
     else return route.fulfill({status:404});
@@ -207,13 +215,14 @@ async page => {
   await page.getByLabel('视频模型').selectOption(seedance.id);
   await usage.getByRole('img',{name:'图片 1/30'}).waitFor();
   await usage.getByRole('img',{name:'音频 0/10'}).waitFor();
+  if(resolveCalls.length)throw Error('Browsing or unsupported models triggered paid extraction');
   await script.fill('保留原有脚本');
   await modeChoice.selectOption('text');
   await reference.click();
   await page.getByRole('dialog').getByRole('button',{name:'复刻',exact:true}).click();
   const prefix=await script.inputValue();
   const direction='参考 @视频1 的开场、镜头节奏和卖点展示顺序，用当前商品重新设计画面与旁白。';
-  if(prefix!==direction+'\n\n保留原有脚本' || await modeChoice.inputValue()!=='reference')throw Error('Incorrect remix prompt or mode');
+  if(prefix!==direction+'\n参考视频播放地址：'+playerBase+'12345678901234567\n\n保留原有脚本' || await modeChoice.inputValue()!=='reference')throw Error('Incorrect remix prompt or mode');
   await script.focus();
   const focus=await script.evaluate(el=>({outline:getComputedStyle(el).outlineStyle,border:getComputedStyle(el).borderTopWidth,
     shadow:getComputedStyle(el).boxShadow,outer:getComputedStyle(el.closest('.studio-writing')).boxShadow}));
@@ -251,6 +260,12 @@ async page => {
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await generation;
   if(remixInput.prompt!==prefix || remixInput.assets[1]?.url!==clipUrl)throw Error('Incorrect resolved remix payload');
+  await page.getByRole('button',{name:'复刻 Extractable reference'}).click();
+  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?resolved=1'));
+  if(await script.inputValue()!==direction+'\n\n保留原有脚本' || !await generate.isEnabled())throw Error('Resolved video must retain the script and unlock generation');
+  const extracted=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
+  await generate.click();await extracted;
+  if(remixInput.assets[1]?.url!==clipUrl+'?resolved=1' || resolveCalls.filter(url=>url===playerBase+'7713404436013518093').length!==1)throw Error('Resolved material did not reach generation exactly once');
   await page.getByRole('button',{name:'复刻 Archived reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
   if(!await generate.isEnabled() || await missing.count())throw Error('A matched shop original should unlock generation');

@@ -1,3 +1,4 @@
+import { ReferenceResolverSettings } from './ReferenceResolverSettings';
 import { ReferenceConnections } from './ReferenceConnections';
 import { AiCopyLabel } from './AiCopyLabel';
 import { useEffect, useState } from 'react';
@@ -126,6 +127,7 @@ export function PlatformAppManager({platforms}:{platforms:Platform[]}) {
       </fieldset></form>}
     </section>
     {data && <ReferenceConnections tenants={data.tenants} apps={data.business}/>}
+    {data && <ReferenceResolverSettings tenants={data.tenants}/>}
     <section className="card biz-panel"><h3>TikTok Business 开发者应用</h3><BusinessProxySettings/></section>
   </>;
 }
