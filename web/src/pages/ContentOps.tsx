@@ -1,7 +1,7 @@
 import { ShopVideoPerformance } from '../ShopVideoPerformance';
 import { MaterialIcon } from '../StudioMaterialTile';
 import { AiCopyLabel } from '../AiCopyLabel';
-import { useCaptionAssist } from '../CaptionAssist';
+import type { CaptionSource } from '../captionMedia';
 import { materialInfo } from '../MaterialActions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BusinessAccounts, useRemote } from '../BusinessAccounts';
@@ -214,8 +214,7 @@ function PublishTab(props: {
   const [localFile,setLocalFile]=useState<File>();
 
   const copyContext = {商品:productName,商品锚点:anchorTitle,视频标题:title,素材文案:material?.caption};
-  const assist = useCaptionAssist({source:{kind:'video',identity:productId,file:linkMode?undefined:localFile,urls:linkMode&&linkUrl.trim()?[linkUrl.trim()]:[]},
-    context:[productName,anchorTitle,title].filter(Boolean).join('\n'),disabled:!!busy,onApply:setTitle});
+  const captionSource: CaptionSource = {kind:'video',identity:productId,file:linkMode?undefined:localFile,urls:linkMode&&linkUrl.trim()?[linkUrl.trim()]:[]};
 
   // task list state
   const [view, setView] = useState<'list' | 'calendar'>('list');
@@ -472,9 +471,8 @@ function PublishTab(props: {
             </div>
 
             <div className="co-field">
-              <AiCopyLabel id="post-caption" label="视频标题 / 文案" scope={creatorId+productId} value={title} onApply={setTitle} context={copyContext} limit={2200} disabled={!!busy} extra={assist.trigger}/>
+              <AiCopyLabel id="post-caption" label="视频标题 / 文案" scope={creatorId+productId} value={title} onApply={setTitle} context={copyContext} limit={2200} disabled={!!busy} captionSource={captionSource}/>
               <textarea id="post-caption" className="input" rows={3} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
-              {assist.feedback}
             </div>
 
             <div className="co-field">

@@ -4,7 +4,7 @@ import { api, imgSrc } from '../api';
 import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop, VideoProfile } from '../api';
 import { ErrorBox, SafeImg, StatusBadge } from '../components';
 import { AiCopyLabel } from '../AiCopyLabel';
-import { useCaptionAssist } from '../CaptionAssist';
+import type { CaptionSource } from '../captionMedia';
 import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import '../studio.css';
 import { useStudioHistory } from '../useStudioHistory';
@@ -212,9 +212,8 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
     setRemixSource(null);setScriptBody(value);
   }
 
-  const assist = useCaptionAssist({source:{kind:'video',identity:mode+taskId,file:mode==='upload'?file:undefined,
-    load:mode==='ai' && task && finishedVideo(task)?signal=>generatedFile(task,signal,archive?.id):undefined},
-    context:[product?.title,caption].filter(Boolean).join('\n'),disabled:locked,onApply:setCaption});
+  const captionSource: CaptionSource = {kind:'video',identity:mode+taskId,file:mode==='upload'?file:undefined,
+    load:mode==='ai' && task && finishedVideo(task)?signal=>generatedFile(task,signal,archive?.id):undefined};
   const copyContext = {商品:product?.title,复刻要求:prefix,视频脚本:scriptBody,发布文案:caption,商品锚点:anchor};
   function selectFile(input: HTMLInputElement) {
     const next = input.files?.[0];
@@ -295,11 +294,10 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
         <fieldset className="studio-form" disabled={locked} aria-label="发布预选">
           <div className="studio-publish-grid">
             <div className="studio-publish-copy">
-              <div className="studio-field-head"><AiCopyLabel id="studio-caption" label="发布标题 / 文案" scope={product?.id} value={caption} onApply={setCaption} context={copyContext} limit={2200} disabled={locked} extra={assist.trigger}/>
+              <div className="studio-field-head"><AiCopyLabel id="studio-caption" label="发布标题 / 文案" scope={product?.id} value={caption} onApply={setCaption} context={copyContext} limit={2200} disabled={locked} captionSource={captionSource}/>
                 <small className="studio-count">{Array.from(caption).length} / 2200</small></div>
               <textarea id="studio-caption" className="input" value={caption} onChange={e => setCaption(clip(e.target.value,2200))}
                 placeholder="填写发布时展示的标题和文案"/>
-              {assist.feedback}
             </div>
             <div className="studio-publish-account">
               <label htmlFor="studio-account">发布账号</label>

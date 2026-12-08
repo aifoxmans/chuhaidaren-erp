@@ -42,7 +42,8 @@ def run(base, request, sql, tenant, token, other_token, product):
                         assert copy['field'] == '商品标题' and copy['context'] == {'商品': 'CI product'}
                     reply = json.dumps({'parts': ['New text' for _ in copy['parts']]})
                     return self.reply({'choices': [{'message': {'content': reply}}]})
-                assert parts[0]['type']=='text' and 'CI' in parts[0]['text']
+                assert data['messages'][0]['content']=='CI visual instructions'
+                assert parts[0]['type']=='text' and json.loads(parts[0]['text'])=={'原文':'CI','其他输入':{'风格':'简洁'}}
                 assert [p['type'] for p in parts[1:]]==['image_url']
                 assert parts[1]['image_url']['url'].startswith('data:image/jpeg;base64,/9j/')
                 return self.reply({'choices':[{'message':{'content':'CI extracted caption'}}]})
@@ -147,6 +148,13 @@ def run(base, request, sql, tenant, token, other_token, product):
         copy = {'field': '商品标题', 'parts': ['Old text'], 'context': {'商品': 'CI product'}, 'limit': 30}
         copy_path = '/api/ai/copy/rewrite'
         assert request(copy_path, 'POST', copy)[0] == 401
+        before_review=len(calls)
+        legacy_caption={'kind':'video','context':'Old context','frames':['data:image/jpeg;base64,/9j/2Q==']}
+        for path, payload in [(copy_path,copy),('/api/content/caption',legacy_caption),(f'/api/products/{product}/optimize/generate',{})]:
+            for flag in [{},{'confirmed':False}]:
+                assert request(path,'POST',{**payload,**flag},token)[0]==428
+        assert len(calls)==before_review
+        copy.update(confirmed=True,system_prompt='CI text instructions')
         assert request(copy_path, 'POST', copy, token)[1]['data']['parts'] == ['New text']
         assert request(copy_path, 'POST', {**copy, 'limit': 3}, token)[0] == 400
         assert request(copy_path, 'POST', {**copy, 'context': {}, 'parts':['']}, token)[0] == 400
@@ -162,7 +170,7 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert request(copy_path,'POST',{**copy,'system_prompt':' '},token)[0]==400
         listing_pref=request(pref_path+'?key=product%7Clisting',token=token)[1]['data']
         assert 'TikTok Shop' in listing_pref['system_prompt'] and listing_pref['system_prompt']==listing_pref['default_prompt']
-        listing={'system_prompt':'CI listing instructions','reference_inputs':{'商品标题':'Reviewed listing','语气':'简洁'}}
+        listing={'confirmed':True,'system_prompt':'CI listing instructions','reference_inputs':{'商品标题':'Reviewed listing','语气':'简洁'}}
         assert request(f'/api/products/{product}/optimize/generate','POST',listing,token)[1]['data']['after']['title']=='Reviewed listing'
         tr={'text':'Check your product details','target':'zh'}
         assert request('/api/ai/translate','POST',tr)[0]==401
@@ -172,7 +180,9 @@ def run(base, request, sql, tenant, token, other_token, product):
         for proof in Path('web/public/tiktok-verification').glob('*.txt'):
             with urlopen(base+'/api/assets/files/'+proof.name,timeout=5) as res:
                 assert res.status==200 and res.read()==proof.read_bytes()
-        caption={'kind':'video','context':'CI','frames':['data:image/jpeg;base64,/9j/2Q==']}
+        caption_pref=request(pref_path+'?'+urlencode({'key':'caption|video|作品文案'}),token=token)[1]['data']
+        assert '画面' in caption_pref['default_prompt'] and caption_pref['default_prompt']==caption_pref['system_prompt']
+        caption={'confirmed':True,'system_prompt':'CI visual instructions','kind':'video','inputs':{'原文':'CI','其他输入':{'风格':'简洁'}},'frames':['data:image/jpeg;base64,/9j/2Q==']}
         assert request('/api/content/caption','POST',caption)[0]==401
         for kind in ['video','photo']:
             assert request('/api/content/caption','POST',{**caption,'kind':kind},token)[1]['data']['caption']=='CI extracted caption'

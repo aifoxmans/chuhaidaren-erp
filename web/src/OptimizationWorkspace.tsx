@@ -56,7 +56,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
   async function generate(system:string,inputs:Record<string,string>,signal:AbortSignal) {
     setPending('generate'); setError(''); setMessage('');
     try {
-      const r = await api.optimizeGenerate(id,{system_prompt:system,reference_inputs:inputs},signal);
+      const r = await api.optimizeGenerate(id,{confirmed:true,system_prompt:system,reference_inputs:inputs},signal);
       setDraft({ id: r.record_id, ...r.after, usedWords: r.used_words ?? [], notes: typeof r.notes === 'string' ? r.notes : '' });
       setDirty(false); setPreview(false); setWarnings(r.warnings ?? []);
       setMessage('优化稿已生成并保存，请核对标题和描述后再回写。');

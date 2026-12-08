@@ -182,7 +182,8 @@ pub(super) const LISTING_PROMPT: &str = "You are a TikTok Shop listing optimizat
 
 #[derive(Deserialize)]
 pub struct GenerateBody {
-    pub extra_instructions: Option<String>,
+    #[serde(default)]
+    pub confirmed: bool,
     pub system_prompt: Option<String>,
     pub reference_inputs: Option<std::collections::BTreeMap<String,String>>,
 }
@@ -364,57 +365,23 @@ pub async fn generate(
     Path(id): Path<Uuid>,
     Json(body): Json<GenerateBody>,
 ) -> ApiResult<Json<Value>> {
+    super::copywriting::require_review(body.confirmed)?;
+    let system = body.system_prompt.as_deref().unwrap_or_default();
+    super::copywriting::validate_prompt(system)?;
+    let inputs = body.reference_inputs.unwrap_or_default();
+    if inputs.is_empty() || inputs.len() > 32 || inputs.iter().any(|(k,v)| {
+        k.trim().is_empty() || k.len() > 200 || v.trim().is_empty() || v.chars().count() > 24000
+    }) {
+        return Err(ApiError::bad("请保留至少一项商品资料，每项最多 24000 字"));
+    }
     let p = load_product(&state, user.tenant_id, id).await?;
     let site = is_site(&p);
     let settings = ai::load_settings(&state, user.tenant_id).await?;
-    let system=body.system_prompt.as_deref().unwrap_or(LISTING_PROMPT);
-    super::copywriting::validate_prompt(system)?;
-    let reviewed=body.reference_inputs.is_some();
-    let official = if site && !reviewed {
-        official_context(&state, &user, &p).await
-    } else {
-        json!({})
-    };
-
-    let (description_text, existing_images) = split_description_images(&p.description);
-    let mut prompt = format!(
-        "Current title:\n{}\n\nCurrent description:\n{}\n\nOfficial SEO words and suggestions (JSON, may be empty):\n{}\n",
-        p.title,
-        description_text,
-        serde_json::to_string(&official).unwrap_or_default(),
-    );
-    if let Some(extra) = body.extra_instructions.as_deref().filter(|s| !s.trim().is_empty()) {
-        prompt.push_str(&format!("\nExtra instructions from the seller:\n{extra}\n"));
-    }
-    if let Some(inputs)=body.reference_inputs {
-        if inputs.is_empty() || inputs.len()>32 || inputs.iter().any(|(k,v)|k.trim().is_empty() || k.len()>200 || v.chars().count()>24000) {
-            return Err(ApiError::bad("请保留至少一项商品资料，每项最多 24000 字"));
-        }
-        prompt=json!(inputs).to_string();
-    }
-    let raw_out = ai::chat(&state, &settings, system, &prompt).await?;
-    let parsed = match parse_ai_json(&raw_out) {
-        Some(v) => v,
-        None if reviewed => return Err(ApiError::bad("模型未返回商品优化 JSON，请核对系统提示词后重试")),
-        None => {
-            // One retry with a stricter format instruction; some models wrap
-            // or truncate the first attempt.
-            eprintln!(
-                "[optimize] AI JSON parse failed, retrying. raw excerpt: {}",
-                raw_out.chars().take(400).collect::<String>()
-            );
-            let retry_prompt = format!(
-                "{prompt}\n\nIMPORTANT: Your previous reply could not be parsed. Reply with ONE single-line strict JSON object only — no markdown fences, no explanations, no literal line breaks inside strings (use \\n if needed). Keys: title, description, used_words, notes."
-            );
-            let raw2 = ai::chat(&state, &settings, system, &retry_prompt).await?;
-            parse_ai_json(&raw2).ok_or_else(|| {
-                let excerpt: String = raw2.chars().take(200).collect();
-                ApiError::bad(format!(
-                    "AI 返回内容无法解析为 JSON（已自动重试一次）。返回开头：{excerpt}"
-                ))
-            })?
-        }
-    };
+    let (_, existing_images) = split_description_images(&p.description);
+    let raw_out = ai::chat(&state, &settings, system, &json!(inputs).to_string()).await?;
+    let parsed = parse_ai_json(&raw_out).ok_or_else(|| {
+        ApiError::bad("模型未返回商品优化 JSON，请核对系统提示词后重试")
+    })?;
     let new_title = parsed.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let (description_text, _) = split_description_images(parsed.get("description").and_then(Value::as_str).unwrap_or(""));
     let new_desc = format!("{}{}", description_text, existing_images.join(""));
@@ -447,7 +414,7 @@ pub async fn generate(
         "used_words": parsed.get("used_words").cloned().unwrap_or(json!([])),
         "notes": parsed.get("notes").cloned().unwrap_or(json!("")),
         "warnings": warnings,
-        "official": official,
+        "official": {},
     })))
 }
 

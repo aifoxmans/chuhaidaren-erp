@@ -899,7 +899,7 @@ export const api = {
       product: { id: string; title: string; description: string; model_description?:string; status: string; scope: string; tiktok_product_id: string | null };
       official: Record<string, unknown>;
     }>(`/api/products/${id}/optimize/context`),
-  optimizeGenerate: (id:string,body:{system_prompt:string;reference_inputs:Record<string,string>},signal:AbortSignal) =>
+  optimizeGenerate: (id:string,body:{confirmed:true;system_prompt:string;reference_inputs:Record<string,string>},signal:AbortSignal) =>
     request<{
       record_id: string;
       after: { title: string; description: string };

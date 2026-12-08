@@ -1,5 +1,5 @@
 import { AiCopyLabel } from './AiCopyLabel';
-import { useCaptionAssist } from './CaptionAssist';
+import type { CaptionSource } from './captionMedia';
 import { materialInfo } from './MaterialActions';
 import { Link } from 'react-router-dom';
 import { useRef, useState } from 'react';
@@ -29,7 +29,7 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
   const urls=links.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
   const photo=kind==='photo';
   const commentsAvailable=policy.data?.comment_disabled===false;
-  const assist = useCaptionAssist({source:{kind:photo?'photo':'video',urls},context:[title,caption].filter(Boolean).join('\n'),disabled:!!busy,onApply:setCaption});
+  const captionSource: CaptionSource = {kind:photo?'photo':'video',urls};
   const copyContext = {图文标题:title,作品文案:caption,账号:accountName(a),素材文案:source?.caption};
   const sharePage=urls.some(isTikTokPage);
   const valid=urls.length>0 && urls.length<=(photo?35:1) && !sharePage && urls.every(isHttpUrl) &&
@@ -85,8 +85,7 @@ export function BusinessPublish({account:a,source}:{account:BusinessAccount;sour
     <small className="muted">TikTok 会直接读取文件。请在 Business 应用验证素材域名或网址前缀。{photo?'支持 JPG、JPEG、WebP 图片。':'支持 MP4、MOV 或 WebM 原片。'}{!photo && policy.data?.max_video_post_duration_sec?' 该账号最长 '+policy.data.max_video_post_duration_sec+' 秒。':''}</small>
     {sharePage && <ErrorBox message="检测到 TikTok 分享或播放页面，请填写素材文件的直接网址。"/>}
     {photo && <div className="copy-field"><AiCopyLabel id="biz-photo-title" label="图文标题" scope={a.id} value={title} onApply={setTitle} context={copyContext} limit={90} disabled={!!busy}/><input id="biz-photo-title" className="input" maxLength={90} value={title} onChange={e=>setTitle(e.target.value)}/></div>}
-    {(!draft||photo) && <><div className="copy-field"><AiCopyLabel id="biz-caption" label="作品文案" scope={a.id + kind} value={caption} onApply={setCaption} context={copyContext} limit={photo?4000:2200} disabled={!!busy} extra={assist.trigger}/><textarea id="biz-caption" className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></div>
-      {assist.feedback}</>}
+    {(!draft||photo) && <div className="copy-field"><AiCopyLabel id="biz-caption" label="作品文案" scope={a.id + kind} value={caption} onApply={setCaption} context={copyContext} limit={photo?4000:2200} disabled={!!busy} captionSource={captionSource}/><textarea id="biz-caption" className="input" rows={3} maxLength={photo?4000:2200} value={caption} onChange={e=>setCaption(e.target.value)}/></div>}
     {!draft && <>{photo && <label>可见范围<select className="input" value={level} onChange={e=>setLevel(e.target.value)}><option value="">选择可见范围</option>
       {policy.data?.privacy_level_options?.map(v=><option key={v} value={v}>{visibility[v]||v}</option>)}</select></label>}
       {!photo && policy.data && !policy.data.privacy_level_options?.includes('PUBLIC_TO_EVERYONE') && <p className="biz-note">此账号不支持公开视频，请选择草稿箱。</p>}
