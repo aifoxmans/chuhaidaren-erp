@@ -18,6 +18,8 @@ const DEFAULT_PROMPT: &str = "你是电商 ERP 文案编辑。按字段用途优
 
 #[derive(Deserialize)]
 pub struct CopyInput {
+    #[serde(default)]
+    confirmed: bool,
     field: String,
     system_prompt: Option<String>,
     parts: Vec<String>,
@@ -31,6 +33,7 @@ pub async fn rewrite(
     headers: HeaderMap,
     Json(input): Json<CopyInput>,
 ) -> ApiResult<Response> {
+    require_review(input.confirmed)?;
     super::captions::with_progress(headers, suggest(state, user, input)).await
 }
 
@@ -53,9 +56,9 @@ async fn suggest(state: AppState, user: AuthUser, input: CopyInput) -> ApiResult
     {
         return Err(ApiError::bad("请先填写原文或相关内容"));
     }
-    let settings = ai::load_settings(&state, user.tenant_id).await?;
-    let system = input.system_prompt.as_deref().unwrap_or(DEFAULT_PROMPT);
+    let system = input.system_prompt.as_deref().unwrap_or_default();
     validate_prompt(system)?;
+    let settings = ai::load_settings(&state, user.tenant_id).await?;
     let prompt = json!({"field":input.field,"parts":input.parts,"context":input.context,"limit":input.limit}).to_string();
     let reply = tokio::time::timeout(
         Duration::from_secs(140),
@@ -102,6 +105,16 @@ fn validate_key(key: &str) -> ApiResult<()> {
     }
     Ok(())
 }
+pub(super) fn require_review(confirmed: bool) -> ApiResult<()> {
+    if !confirmed {
+        return Err(ApiError::new(
+            axum::http::StatusCode::PRECONDITION_REQUIRED,
+            "请刷新页面，在 AI 弹窗核对原文、系统提示词和其他输入后点击确认。",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_prompt(prompt: &str) -> ApiResult<()> {
     if prompt.trim().is_empty() || prompt.chars().count() > 8000 {
         return Err(ApiError::bad("系统提示词须为 1 至 8000 字"));
@@ -119,6 +132,8 @@ pub async fn preferences(
         .bind(user.tenant_id).bind(user.user_id).bind(&q.key).fetch_optional(&s.pool).await?;
     let default_prompt = if q.key == "product|listing" {
         super::optimize::LISTING_PROMPT
+    } else if q.key.starts_with("caption|") {
+        super::captions::CAPTION_PROMPT
     } else {
         DEFAULT_PROMPT
     };

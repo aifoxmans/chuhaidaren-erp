@@ -14,6 +14,7 @@ async page => {
   let submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
     created_at:'2026-01-02T00:00:00Z',studio_input:{prompt:'生成视频样本'},result_url:origin+'/expired-result.webm'}], remixInput;
   let stallPreview=false, stalledRoute;
+  let captions=0,mediaReads=0;
   const retryIds=[];
   const clipUrl=origin+'/reference.webm';
   // A one-second 18x32 VP8 clip. Headless canvas recording can yield a header without frames.
@@ -44,6 +45,13 @@ async page => {
     const req=route.request(),path=new URL(req.url()).pathname;
     let data;
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
+    else if(path==='/api/ai/copy/preferences')data={system_prompt:'视觉文案规则',default_prompt:'视觉文案规则',changes:{}};
+    else if(path==='/api/content/caption'){
+      captions++;
+      const body=req.postDataJSON(),context=body.inputs;
+      if(body.confirmed!==true || body.system_prompt!=='按画面提炼' || !body.frames.length || !body.frames[0].startsWith('data:image/jpeg;base64,') || context['其他输入']['商品']!==product.title)throw Error('Unreviewed caption input');
+      data={caption:'Suggested from footage'};
+    }
     else if(path==='/api/creators')data=[creator];
     else if(path==='/api/products')data={total:2,items:[product,{...product,id:'no-cover',title:'Without cover',main_image_url:null}]};
     else if(path==='/api/products/product')data=multiImageProduct?{...product,images:productImages}:product;
@@ -90,6 +98,7 @@ async page => {
       tasks=[{id:'ai-task',kind:'video',input_ref:product.id,model:input.model,status:'completed',studio_input:input,created_at:new Date().toISOString()}];
       data={id:'ai-task'};
     }else if(path==='/api/ai/videos/ai-task/media'){
+      mediaReads++;
       return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
     }else if(path==='/api/content/studio'){
       const body=req.postDataBuffer().toString();
@@ -340,6 +349,21 @@ async page => {
   await history.getByText('Demonstrate the product',{exact:true}).waitFor();
   await page.getByLabel('发布账号',{exact:true}).selectOption('creator');
   await page.getByRole('textbox',{name:'发布标题 / 文案',exact:true}).fill('Fixture caption');
+  const extract=page.getByRole('button',{name:'AI 提炼 · 发布标题 / 文案'});
+  const dialog=page.getByRole('dialog',{name:'AI 提炼 · 发布标题 / 文案'});
+  const baseline=mediaReads;
+  await extract.click();
+  await dialog.getByLabel('系统提示词',{exact:true}).waitFor();
+  await dialog.locator('.copy-original').getByText('Fixture caption',{exact:true}).waitFor();
+  await dialog.getByRole('textbox',{name:'参考项内容 1',exact:true}).waitFor();
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await extract.click();
+  await dialog.getByLabel('系统提示词',{exact:true}).fill('按画面提炼');
+  if(captions || mediaReads!==baseline)throw Error('Opening or cancelling started caption extraction');
+  await dialog.getByRole('button',{name:'确认并提炼'}).click();
+  await dialog.getByText('Suggested from footage',{exact:true}).waitFor();
+  if(captions!==1 || mediaReads!==baseline+1 || await page.locator('#studio-caption').inputValue()!=='Fixture caption')throw Error('Caption confirmation or adoption failed');
+  await dialog.getByRole('button',{name:'取消'}).click();
   await page.getByRole('button',{name:'提交运营',exact:true}).click();
   await page.getByText('已提交运营，任务已进入待发布列表。').waitFor();
   if(submitted!==1 || published!==0)throw Error('Submission must only enqueue');

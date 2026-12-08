@@ -11,6 +11,7 @@ async page => {
   };
   const copy = { title: 'Generated title', description: '<p>Generated copy</p>' };
   let pref={default_prompt:'默认文案规则',system_prompt:'默认文案规则',changes:{}};
+  let rewrites=0, generated=0;
   let releaseContext;
   const contextReady = new Promise(resolve => { releaseContext = resolve; });
   await page.route(primary, route => route.abort());
@@ -37,12 +38,17 @@ async page => {
       data=pref;
     } else if (path === '/api/ai/copy/rewrite') {
       const body = route.request().postDataJSON();
-      if (body.parts.join() !== 'Changed description' || body.context['优化标题'] !== 'Fresh title' || body.system_prompt!=='简洁英文，保留 JSON 段落' || body.context['受众']!=='买家') {
+      rewrites++;
+      if (body.confirmed!==true || body.parts.join() !== 'Changed description' || body.context['优化标题'] !== 'Fresh title' || body.system_prompt!=='简洁英文，保留 JSON 段落' || body.context['受众']!=='买家') {
         throw Error('Rich text or adjacent title was not passed correctly');
       }
       data = { parts: ['Updated <copy>'] };
     } else if (path.endsWith('/records')) data = { items: [] };
-    else if (path.endsWith('/generate')) data = { record_id: 'draft', after: copy };
+    else if (path.endsWith('/generate')) {
+      if(route.request().postDataJSON().confirmed!==true)throw Error('Missing listing confirmation');
+      generated++;
+      data = { record_id: 'draft', after: copy };
+    }
     else return route.fulfill({ status: 404 });
     await route.fulfill({ json: { code: 0, data } });
   });
@@ -58,7 +64,10 @@ async page => {
   await rail.getByRole('button', { name: '展开预览' }).click();
   releaseContext();
   await page.getByRole('button', { name: '生成 AI 优化稿' }).click();
-  await page.getByRole('dialog',{name:'AI 优化 · 商品优化稿'}).getByRole('button',{name:'开始优化'}).click();
+  const listing=page.getByRole('dialog',{name:'AI 优化 · 商品优化稿'});
+  await listing.getByLabel('系统提示词',{exact:true}).waitFor();
+  if(generated!==0)throw Error('Opening the listing generated a draft');
+  await listing.getByRole('button',{name:'确认并优化'}).click();
   await rail.getByRole('button', { name: '收起预览' }).waitFor();
   await rail.getByText(copy.title, { exact: true }).waitFor();
   await page.getByLabel('优化标题', { exact: true }).fill('Unsaved copy');
@@ -70,9 +79,11 @@ async page => {
   await rail.getByText('Changed description', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'AI 优化 · 优化描述（HTML）' }).click();
   const suggestion = page.getByRole('dialog', { name: 'AI 优化 · 优化描述（HTML）' });
-  await suggestion.getByText('查看系统提示词',{exact:true}).click();
+  await suggestion.locator('.copy-original').getByText('Changed description',{exact:true}).waitFor();
+  await suggestion.getByLabel('系统提示词',{exact:true}).waitFor();
+  await suggestion.getByRole('textbox',{name:'参考项内容 1',exact:true}).waitFor();
+  if(rewrites!==0 || generated!==1)throw Error('Opening a field sent a generation request');
   await suggestion.getByLabel('系统提示词',{exact:true}).fill('简洁英文，保留 JSON 段落');
-  await suggestion.locator('summary').filter({hasText:'查看其他输入'}).click();
   await suggestion.getByRole('button',{name:'添加参考项'}).click();
   await suggestion.getByRole('textbox',{name:/参考项名称/}).last().fill('受众');
   await suggestion.getByRole('textbox',{name:/参考项内容/}).last().fill('买家');
@@ -81,9 +92,11 @@ async page => {
   await suggestion.getByRole('button',{name:'关闭建议'}).click();
   await page.getByLabel('优化标题',{exact:true}).fill('Fresh title');
   await page.getByRole('button',{name:'AI 优化 · 优化描述（HTML）'}).click();
-  await suggestion.getByRole('button',{name:'开始优化'}).click();
+  await suggestion.getByLabel('系统提示词',{exact:true}).waitFor();
+  if(rewrites!==0)throw Error('Saving preferences, cancelling or reopening sent a rewrite');
+  await suggestion.getByRole('button',{name:'确认并优化'}).click();
   await suggestion.getByText('Updated <copy>', { exact: true }).waitFor();
-  if (await description.inputValue() !== html) throw Error('Draft changed before adoption');
+  if (rewrites!==1 || await description.inputValue() !== html) throw Error('Draft changed before adoption');
   await suggestion.getByRole('button', { name: '采用建议' }).click();
   if (await description.inputValue() !== html.replace('Changed description', 'Updated &lt;copy&gt;')) {
     throw Error('Applying a suggestion changed markup, image or literal text');
