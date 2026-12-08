@@ -23,7 +23,7 @@ export const referenceTabs: {kind:ReferenceKind; label:string; endpoint:string; 
 export interface ReferenceClip {video_id?:string; share_url?:string; embed_url?:string}
 interface CreatorStats {creator_profile?:{creator_open_id?:string; username?:string; nickname?:string; avatar?:{url?:string}; follower_count?:number};video_count?:number;live_count?:number;promotion_status?:string}
 interface OrganicVideo {item_id:string;caption?:string;thumbnail_url?:string;share_url?:string;video_views?:number;likes?:number;comments?:number}
-interface Ad {top_ad_id:string;name?:string;brand?:string;region?:string;video?:string;thumbnail_url?:string;metrics?:{ctr?:number;engagement_rate?:number;video_views?:number}}
+interface Ad {top_ad_id:string;name?:string;brand?:string;region?:string;video?:string;thumbnail_url?:string;metrics?:{ctr?:number;vtr?:number;engagement_rate?:number;video_views?:number}}
 interface PromotionVideo {item_id:string;text?:string;identity_info?:{display_name?:string};video_info?:{preview_url?:string;video_cover_url?:string;duration?:number}}
 interface ResultPage {videos?:(ShopVideo|OrganicVideo)[];creator_content_details?:CreatorStats[];next_page_token?:string;cursor?:number|string;has_more?:boolean;
   list?:(Ad|{top_video_list?:ReferenceClip[]})[];top_video_list?:ReferenceClip[];item_list?:PromotionVideo[];page_info?:{page:number;total_page:number}}
@@ -54,10 +54,10 @@ function cardsFor(kind:ReferenceKind,p:ResultPage,shop:string,topic:string):Card
     });
     case 'hashtags':case 'music':{
       const clips=p.top_video_list || (p.list as {top_video_list?:ReferenceClip[]}[] || []).flatMap(v=>v.top_video_list || []);
-      return clips.map((v,i)=>videoCard(v.video_id || v.share_url || String(i),clip(v.video_id || '',topic+' · 视频 '+(i+1),'','','',v.share_url || v.embed_url),[]));
+      return clips.map((v,i)=>videoCard(v.video_id || v.share_url || String(i),clip(v.video_id || '',topic+' · 视频 '+(i+1),'',v.video_id,'',v.share_url || v.embed_url),[]));
     }
     case 'gmv':return (p.item_list || []).map(v=>videoCard(v.item_id,clip(v.item_id,v.text || '带货视频 '+v.item_id,v.video_info?.video_cover_url,v.identity_info?.display_name,v.video_info?.preview_url),metric('时长（秒）',v.video_info?.duration)));
-    case 'ads':return (p.list as Ad[] || []).map(v=>videoCard(v.top_ad_id,clip('',v.name || '广告 '+v.top_ad_id,v.thumbnail_url,[v.brand,v.region].filter(Boolean).join(' · '),v.video),[...metric('观看',v.metrics?.video_views),...metric('点击率',v.metrics?.ctr,true),...metric('互动率',v.metrics?.engagement_rate,true)]));
+    case 'ads':return (p.list as Ad[] || []).map(v=>videoCard(v.top_ad_id,clip('',v.name || '广告 '+v.top_ad_id,v.thumbnail_url,[v.brand,v.region].filter(Boolean).join(' · '),v.video),[...metric('观看',v.metrics?.video_views),...metric('点击率',v.metrics?.ctr,true),...metric('观看率',v.metrics?.vtr,true),...metric('互动率',v.metrics?.engagement_rate,true)]));
   }
 }
 function ShopCovers({shop,ids,onChange}:{shop:string;ids:string;onChange:(covers:Record<string,string>)=>void}){

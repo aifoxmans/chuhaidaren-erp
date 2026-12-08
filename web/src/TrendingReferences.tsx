@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { getStoredUser, type Shop, type SiteProductsResult } from './api';
-import { ErrorBox, Loading } from './components';
+import { getStoredUser, imgSrc, type Shop, type SiteProductsResult } from './api';
+import { ErrorBox, Loading, SafeImg } from './components';
 import { accountName, accountPath, useRemote, type Registry } from './BusinessAccounts';
 import type { ReferenceConnection } from './ReferenceConnections';
 import { ReferenceResults, type ReferenceKind } from './ReferenceResults';
@@ -36,13 +36,13 @@ function ShopSource({kind,shop,revision}:{kind:'shop'|'affiliate';shop:string;re
     {kind==='shop' || product?<ReferenceResults key={result} kind={kind} path={result} shop={shop} revision={revision}/>:products.data?<div className="biz-empty">未找到有平台商品 ID 的在售商品。</div>:!products.error && <Loading/>}</>;
 }
 
-interface Topic {hashtag_id?:string;hashtag_name?:string; commercial_music_id?:string;commercial_music_name?:string;artist?:string;top_country_list?:string[];rank_position?:string|number}
+interface Topic {hashtag_id?:string;hashtag_name?:string; commercial_music_id?:string;commercial_music_name?:string;artist?:string;top_country_list?:string[];rank_position?:string|number;views?:number;posts?:number;preview_url?:string;thumbnail_url?:string;genres?:string[]}
 const countries=['US','GB','ID','MY','PH','SG','TH','VN','MX','BR','DE','ES','FR','JP','CA','AU','KR'];
 function Discovery({kind,base,revision}:{kind:'music'|'hashtags';base:string;revision:number}) {
   const [country,setCountry]=useState('US'),[period,setPeriod]=useState('7DAY'),[selected,setSelected]=useState(''),[videoCountry,setVideoCountry]=useState('');
   const path=base+'&'+query({country,period});
   const topics=useRemote<{list:Topic[]}>(path,revision);
-  const choices=(topics.data?.list || []).map(t=>({value:t.commercial_music_id || t.hashtag_id || '',label:(t.rank_position?t.rank_position+' · ':'')+(t.commercial_music_name || '#'+t.hashtag_name)+(t.artist?' · '+t.artist:''),countries:t.top_country_list || []})).filter(t=>t.value);
+  const choices=(topics.data?.list || []).map(t=>({value:t.commercial_music_id || t.hashtag_id || '',label:(t.rank_position?t.rank_position+' · ':'')+(t.commercial_music_name || '#'+t.hashtag_name)+(t.artist?' · '+t.artist:''),countries:t.top_country_list || [],data:t})).filter(t=>t.value);
   const active=choices.find(t=>t.value===selected) || choices[0];
   const locations=active?.countries || [];
   const region=locations.includes(videoCountry)?videoCountry:locations.includes(country)?country:locations[0] || country;
@@ -51,7 +51,13 @@ function Discovery({kind,base,revision}:{kind:'music'|'hashtags';base:string;rev
     <Select label="榜单周期" value={period} onChange={v=>{setPeriod(v);setSelected('');setVideoCountry('');}} options={[1,7,30,kind==='music'?90:120].map(n=>({value:n+'DAY',label:'近 '+n+' 天'}))}/>
     {!!choices.length && <Select label={kind==='music'?'曲目':'话题'} value={active.value} onChange={s=>{setSelected(s);setVideoCountry('');}} options={choices}/>}
     {!!locations.length && <Select label="参考视频地区" value={region} options={locations.map(c=>({value:c,label:c}))} onChange={setVideoCountry}/>}</div>
-    <Status error={topics.error} ready={topics.data}>{active?<ReferenceResults key={result} path={result} kind={kind} topic={active.label} revision={revision}/>:<div className="biz-empty">当前地区和周期暂无{kind==='music'?'热门曲目':'热门话题'}。</div>}</Status></>;
+    <Status error={topics.error} ready={topics.data}>{active?<><div className="ref-topic">
+      {active.data.thumbnail_url && <SafeImg src={imgSrc(active.data.thumbnail_url)} alt="曲目封面"/>}
+      <strong>{active.label}</strong>{active.data.posts!=null && <span>{active.data.posts.toLocaleString()} 条作品</span>}
+      {active.data.views!=null && <span>{active.data.views.toLocaleString()} 次观看</span>}
+      {active.data.genres?.length ? <span>{active.data.genres.join(' · ')}</span> : null}
+      {active.data.preview_url?.startsWith('https://') && <audio controls preload="none" aria-label="试听曲目" src={active.data.preview_url}/>}
+      </div><ReferenceResults key={result} path={result} kind={kind} topic={active.label} revision={revision}/></>:<div className="biz-empty">当前地区和周期暂无{kind==='music'?'热门曲目':'热门话题'}。</div>}</Status></>;
 }
 interface Store {store_id:string;store_name?:string;store_authorized_bc_id:string;is_gmv_max_available:boolean}
 interface Identity { identity_id:string; identity_type:string;identity_authorized_bc_id?:string;identity_authorized_shop_id?:string;store_id?:string;display_name?:string;user_name?:string;product_gmv_max_available:boolean }
