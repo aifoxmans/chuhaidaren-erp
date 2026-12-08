@@ -16,7 +16,7 @@ async page => {
     if(p.endsWith('/favorites'))data={items:[]};
     if(p.endsWith('/collaborations'))data={creator_content_details:[{creator_profile:{username:'creator',nickname:'合作达人'},video_count:7,live_count:0}]};
     if(p.endsWith('/business/accounts'))data={configured:true,accounts:[{id:'account',ready:true,scopes:['video.list'],profile:{username:'demo'}}]};
-    if(p.endsWith('/account/videos'))data={videos:[{item_id:id,caption:'账号参考作品',video_views:20,likes:0}]};
+    if(p.endsWith('/account/videos'))data={videos:[{item_id:id,media_type:'VIDEO',caption:'账号参考作品',video_views:20,likes:0},{item_id:'photo',media_type:'PHOTO',caption:'图集'}]};
     if(p.endsWith('/connections'))data=grants?[{id:'a',app_name:'广告主应用',external_id:'10',kind:'advertiser'},{id:'t',app_name:'TTO 应用',external_id:'20',kind:'tto'}]:[];
     if(p.endsWith('/hashtags'))data=q.has('topic')?{list:[{top_video_list:[{video_id:id}]}]}:{list:[{hashtag_id:'789',hashtag_name:'style',top_country_list:['GB']}]};
     if(p.endsWith('/music'))data=q.has('topic')?{top_video_list:[{video_id:id}]}:{list:[{commercial_music_id:'456',commercial_music_name:'新曲'}]};
@@ -42,7 +42,9 @@ async page => {
   if(!seen.some(s=>s.includes('product_id=321')&&s.includes('page_token=next%2Btoken')))throw Error('商品翻页条件丢失');
   await tab('开放合作','推广达人');await page.getByRole('link',{name:/合作达人/}).waitFor();
   if(await page.getByRole('button',{name:/^预览 /}).count())throw Error('达人汇总错误显示视频预览');
-  await tab('账号作品','公开作品');await page.getByRole('button',{name:'预览 账号参考作品'}).click();
+  await tab('账号作品','公开作品');await page.getByText('账号参考作品',{exact:true}).waitFor();
+  if(await page.getByText('图集',{exact:true}).count())throw Error('图文进入视频列表');
+  await page.getByRole('button',{name:'预览 账号参考作品'}).click();
   await page.getByRole('dialog',{name:'视频手机预览'}).waitFor();await page.getByRole('button',{name:'关闭预览'}).click();
   await tab('热门话题','广告主授权');await page.getByRole('button',{name:/预览 #style/}).waitFor();
   if(!seen.some(s=>s.includes('/hashtags?')&&s.includes('country=GB')&&s.includes('topic=789')))throw Error('话题视频地区错误');

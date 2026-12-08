@@ -13,7 +13,7 @@ export type ReferenceKind = 'shop'|'affiliate'|'organic'|'hashtags'|'music'|'gmv
 export const referenceTabs: {kind:ReferenceKind; label:string; endpoint:string; description:string}[] = [
   {kind:'shop',label:'店铺参考视频',endpoint:'/analytics/202605/shop_videos/performance',description:'TikTok Shop 视频表现接口返回本店近 30 天的带货视频。选择商品可按平台商品 ID 精确筛选。'},
   {kind:'affiliate',label:'开放合作',endpoint:'/affiliate_seller/202508/open_collaborations/creator_content_details',description:'TikTok Shop 开放合作接口按商品返回推广达人、视频数和直播数。可打开达人主页查看公开作品。'},
-  {kind:'organic',label:'账号作品',endpoint:'/business/video/list/',description:'TikTok Business 作品接口返回所选授权账号的公开作品。观看、赞和评论按账号授予的权限展示。'},
+  {kind:'organic',label:'账号作品',endpoint:'/business/video/list/',description:'TikTok Business 作品接口展示所选授权账号公开作品中的视频。观看、赞和评论按账号授予的权限展示。'},
   {kind:'hashtags',label:'热门话题',endpoint:'/discovery/trending_list/ → /discovery/video_list/',description:'TikTok Discovery 通过广告主授权查询地区热门话题，再按话题读取由观看和互动表现综合排名的参考视频。'},
   {kind:'music',label:'热门音乐',endpoint:'/discovery/cml/trending_list/ → /discovery/cml/video_list/',description:'TikTok Discovery 通过运营账号授权查询地区热门商用音乐，再读取使用所选曲目的热门视频。'},
   {kind:'gmv',label:'GMV Max 素材',endpoint:'/gmv_max/video/get/',description:'TikTok Marketing 返回广告主在所选店铺可用于商品 GMV Max 的帖子，可按授权码或推广身份查看。'},
@@ -22,7 +22,7 @@ export const referenceTabs: {kind:ReferenceKind; label:string; endpoint:string; 
 
 export interface ReferenceClip {video_id?:string; share_url?:string; embed_url?:string}
 interface CreatorStats {creator_profile?:{creator_open_id?:string; username?:string; nickname?:string; avatar?:{url?:string}; follower_count?:number};video_count?:number;live_count?:number;promotion_status?:string}
-interface OrganicVideo {item_id:string;caption?:string;thumbnail_url?:string;share_url?:string;video_views?:number;likes?:number;comments?:number}
+interface OrganicVideo {item_id:string;media_type?:string;caption?:string;thumbnail_url?:string;share_url?:string;video_views?:number;likes?:number;comments?:number}
 interface Ad {top_ad_id:string;name?:string;brand?:string;region?:string;video?:string;thumbnail_url?:string;metrics?:{ctr?:number;vtr?:number;engagement_rate?:number;video_views?:number}}
 interface PromotionVideo {item_id:string;text?:string;identity_info?:{display_name?:string};video_info?:{preview_url?:string;video_cover_url?:string;duration?:number}}
 interface ResultPage {videos?:(ShopVideo|OrganicVideo)[];creator_content_details?:CreatorStats[];next_page_token?:string;cursor?:number|string;has_more?:boolean;
@@ -45,7 +45,7 @@ function videoCard(key:string,v:StudioReference,metrics:Metric[]):Card {
 function cardsFor(kind:ReferenceKind,p:ResultPage,shop:string,topic:string):Card[]{
   switch(kind){
     case 'shop':return (p.videos as ShopVideo[] || []).map(v=>videoCard(v.id,shopVideoReference(v,shop),[...metric('观看',v.views),...metric('商品点击',v.product_clicks),...metric('销量',v.items_sold)]));
-    case 'organic':return (p.videos as OrganicVideo[] || []).map(v=>videoCard(v.item_id,clip(v.item_id,v.caption || '作品 '+v.item_id,v.thumbnail_url,'','',v.share_url),[...metric('观看',v.video_views),...metric('赞',v.likes),...metric('评论',v.comments)]));
+    case 'organic':return (p.videos as OrganicVideo[] || []).filter(v=>!v.media_type || v.media_type==='VIDEO').map(v=>videoCard(v.item_id,clip(v.item_id,v.caption || '作品 '+v.item_id,v.thumbnail_url,'','',v.share_url),[...metric('观看',v.video_views),...metric('赞',v.likes),...metric('评论',v.comments)]));
     case 'affiliate':return (p.creator_content_details || []).map(v=>{
       const c=v.creator_profile || {}, name=c.username?.replace(/^@/,'');
       return {key:c.creator_open_id || name || c.nickname || '',title:c.nickname || name || '推广达人',image:c.avatar?.url || '',sub:name?'@'+name:undefined,
