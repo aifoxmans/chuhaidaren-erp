@@ -1,3 +1,4 @@
+import { ReferenceConnections } from './ReferenceConnections';
 import { AiCopyLabel } from './AiCopyLabel';
 import { useEffect, useState } from 'react';
 import { api, request } from './api';
@@ -124,6 +125,7 @@ export function PlatformAppManager({platforms}:{platforms:Platform[]}) {
           <button className="btn" type="button" onClick={()=>{setDraft(undefined);setError('');}}>取消</button></div>
       </fieldset></form>}
     </section>
+    {data && <ReferenceConnections tenants={data.tenants} apps={data.business}/>}
     <section className="card biz-panel"><h3>TikTok Business 开发者应用</h3><BusinessProxySettings/></section>
   </>;
 }
