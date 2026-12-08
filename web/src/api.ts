@@ -752,6 +752,7 @@ export interface VideoAsset { kind: MediaKind; url: string }
 export interface VideoProfile {
   id: string; modes: VideoMode[]; ratios: string[]; resolutions: string[]; durations: number[];
   frames: number; images: number; videos: number; audio: number; total: number;
+  video_edit?: {min_images:number;max_images:number};
 }
 
 export async function studioVideo(id: string, generated: boolean, signal?: AbortSignal): Promise<Blob> {

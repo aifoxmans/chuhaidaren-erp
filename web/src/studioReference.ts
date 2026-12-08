@@ -64,7 +64,9 @@ export async function extractedOriginal(ref:StudioReference,signal:AbortSignal):
   const page=playbackPage(ref);
   if(!page)return;
   const result=await request<{url:string|null}>('/api/references/resolve-video',{method:'POST',signal,body:JSON.stringify({url:page})});
-  if(result.url && isHttpUrl(result.url) && !isTikTokPage(result.url))return result.url;
+  if(result.url===null)throw Error('当前租户尚未配置原片提取账号，可在「平台配置 → 参考视频原片提取」中设置。');
+  if(isHttpUrl(result.url) && !isTikTokPage(result.url))return result.url;
+  throw Error('解析服务没有返回视频文件直链。');
 }
 
 export async function findShopOriginal(videoId:string,signal:AbortSignal,shopId?:string,preview=false):Promise<File|string|undefined> {
