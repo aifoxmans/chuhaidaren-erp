@@ -212,18 +212,6 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert len([p for p, _ in calls if p == '/v1/videos']) == 1
         assert json.loads(calls[-1][1])['model'] == 'ci-video'
         assert request('/api/ai/videos', 'POST', {**generation, 'duration': 0}, token)[0] == 400
-        source={'kind':'video','url':'https://media.example/reference.mp4'}
-        photo={'kind':'image','url':'https://media.example/product.jpg'}
-        omni_job={**generation,'model':'gemini-omni','mode':'reference','duration':6,'request_id':str(uuid4())}
-        for invalid in [[source],[photo,source,source],[photo]*6+[source]]:
-            assert request('/api/ai/videos','POST',{**omni_job,'assets':invalid},token)[0]==400
-        assert request('/api/ai/videos','POST',{**omni_job,'assets':[photo,source]},token)[0]==200
-        sent=json.loads(next(body for path,body in reversed(calls) if path=='/v1/videos'))
-        assert sent['mode']=='edit' and sent['content'][1:]==[
-            {'type':'image_url','image_url':{'url':photo['url']}},{'type':'video_url','video_url':{'url':source['url']}}]
-        assert request('/api/ai/videos','POST',{**omni_job,'request_id':str(uuid4()),'assets':[photo]*7},token)[0]==200
-        sent=json.loads(next(body for path,body in reversed(calls) if path=='/v1/videos'))
-        assert sent['mode']=='r2v' and len(sent['image_urls'])==7
         sql(f"UPDATE ai_tasks SET status='completed', archive_retry_at=now()+interval '1 hour' WHERE id='{job}'")
         assert request(f'/api/ai/videos/{job}/media', token=other_token)[0] == 404
         assert request(f'/api/ai/videos/{job}/media', token=token)[1].encode() == video
@@ -334,6 +322,18 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio', 'reference_video']
         assert request('/api/ai/videos', 'POST', {**custom, 'model':'sora-2'}, token)[0] == 400
         assert request('/api/ai/settings', token=token)[1]['data']['video_model'] == 'ci-video'
+        source={'kind':'video','url':'https://media.example/reference.mp4'}
+        photo={'kind':'image','url':'https://media.example/product.jpg'}
+        omni_job={**generation,'model':'gemini-omni','mode':'reference','duration':6,'request_id':str(uuid4())}
+        for invalid in [[source],[photo,source,source],[photo]*6+[source]]:
+            assert request('/api/ai/videos','POST',{**omni_job,'assets':invalid},token)[0]==400
+        assert request('/api/ai/videos','POST',{**omni_job,'assets':[photo,source]},token)[0]==200
+        sent=json.loads(next(body for path,body in reversed(calls) if path=='/v1/videos'))
+        assert sent['mode']=='edit' and sent['content'][1:]==[
+            {'type':'image_url','image_url':{'url':photo['url']}},{'type':'video_url','video_url':{'url':source['url']}}]
+        assert request('/api/ai/videos','POST',{**omni_job,'request_id':str(uuid4()),'assets':[photo]*7},token)[0]==200
+        sent=json.loads(next(body for path,body in reversed(calls) if path=='/v1/videos'))
+        assert sent['mode']=='r2v' and len(sent['image_urls'])==7
         pictures = [{'kind':'image','url':f'https://example.test/{i}.jpg'} for i in range(4)]
         muse = {**custom, 'model':'muse-video', 'assets':pictures[:3], 'request_id':str(uuid4())}
         assert request('/api/ai/videos', 'POST', muse, token)[0] == 200
