@@ -1,0 +1,20 @@
+.copy-suggestion.copy-editor {width:min(650px,calc(100vw - 24px));max-height:min(84dvh,760px);box-sizing:border-box;}
+.copy-editor>details {border-top:1px solid #dfe7e4;padding:10px 0;}
+.copy-editor summary {cursor:pointer;font-weight:600;color:#2f5150;}
+.copy-editor summary small {font-weight:400;color:#647775;}
+.copy-editor details>textarea,.copy-editor details>pre {margin:9px 0;width:100%;box-sizing:border-box;}
+.copy-editor details pre {white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#f5f7f7;border-radius:6px;font-size:12px;}
+.copy-editor fieldset {border:0;margin:0;padding:0;min-width:0;}
+.copy-input-row {display:grid;grid-template-columns:minmax(100px,1fr) minmax(130px,2fr) auto;gap:7px;align-items:start;margin:7px 0;}
+.copy-input-row .input {width:100%;min-width:0;}
+.copy-input-actions,.copy-editor footer {display:flex;flex-wrap:wrap;gap:8px;}
+.copy-input-actions {margin:10px 0;}
+.copy-editor [role=alert],.translation-result [role=alert] {color:#98422e;}
+.selection-translation {position:fixed;z-index:2147483647;box-sizing:border-box;width:max-content;max-width:min(360px,calc(100vw - 16px));margin:0;border:1px solid #cbdedb;border-radius:10px;box-shadow:0 5px 22px #203d4433;color:#203431;background:#fff;text-align:left;font:14px/1.55 system-ui,sans-serif;}
+.selection-translation header {display:flex;align-items:center;gap:4px;padding:4px 6px;color:#08645f;line-height:1;}
+.selection-translation button.translation-icon,.selection-translation button.translation-close,.selection-translation select {border:0;border-radius:5px;color:inherit;background:transparent;cursor:pointer;font:inherit;}
+.selection-translation .translation-icon,.selection-translation .translation-close {width:26px;height:26px;display:grid;place-items:center;}
+.selection-translation button:hover,.selection-translation select:hover {background:#edf6f4;}
+.selection-translation .translation-close {margin-left:auto;}
+.translation-result {border-top:1px solid #e1ebe9;padding:8px 12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(38dvh,260px);overflow:auto;}
+@media(max-width:530px){.copy-input-row{grid-template-columns:minmax(0,1fr) auto}.copy-input-row textarea{grid-column:1 / -1;grid-row:2}.copy-input-row button{grid-column:2;grid-row:1}}

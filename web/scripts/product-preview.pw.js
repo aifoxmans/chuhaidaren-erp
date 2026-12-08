@@ -10,6 +10,7 @@ async page => {
     raw_payload: { main_images: [{ urls: [primary, backup] }] },
   };
   const copy = { title: 'Generated title', description: '<p>Generated copy</p>' };
+  let pref={default_prompt:'默认文案规则',system_prompt:'默认文案规则',changes:{}};
   let releaseContext;
   const contextReady = new Promise(resolve => { releaseContext = resolve; });
   await page.route(primary, route => route.abort());
@@ -26,9 +27,17 @@ async page => {
     else if (path.endsWith('/context')) {
       await contextReady;
       data = { product, official: {} };
+    } else if (path === '/api/ai/copy/preferences' && new URL(route.request().url()).searchParams.get('key')==='product|listing'){
+      data={system_prompt:'生成商品稿',default_prompt:'生成商品稿',changes:{}};
+    } else if (path === '/api/ai/copy/preferences') {
+      if(route.request().method()==='PUT'){
+        const {system_prompt,changes}=route.request().postDataJSON();
+        pref={...pref,system_prompt,changes};
+      }
+      data=pref;
     } else if (path === '/api/ai/copy/rewrite') {
       const body = route.request().postDataJSON();
-      if (body.parts.join() !== 'Changed description' || body.context['优化标题'] !== 'Unsaved copy') {
+      if (body.parts.join() !== 'Changed description' || body.context['优化标题'] !== 'Fresh title' || body.system_prompt!=='简洁英文，保留 JSON 段落' || body.context['受众']!=='买家') {
         throw Error('Rich text or adjacent title was not passed correctly');
       }
       data = { parts: ['Updated <copy>'] };
@@ -49,6 +58,7 @@ async page => {
   await rail.getByRole('button', { name: '展开预览' }).click();
   releaseContext();
   await page.getByRole('button', { name: '生成 AI 优化稿' }).click();
+  await page.getByRole('dialog',{name:'AI 优化 · 商品优化稿'}).getByRole('button',{name:'开始优化'}).click();
   await rail.getByRole('button', { name: '收起预览' }).waitFor();
   await rail.getByText(copy.title, { exact: true }).waitFor();
   await page.getByLabel('优化标题', { exact: true }).fill('Unsaved copy');
@@ -60,6 +70,18 @@ async page => {
   await rail.getByText('Changed description', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'AI 优化 · 优化描述（HTML）' }).click();
   const suggestion = page.getByRole('dialog', { name: 'AI 优化 · 优化描述（HTML）' });
+  await suggestion.getByText('查看系统提示词',{exact:true}).click();
+  await suggestion.getByLabel('系统提示词',{exact:true}).fill('简洁英文，保留 JSON 段落');
+  await suggestion.locator('summary').filter({hasText:'查看其他输入'}).click();
+  await suggestion.getByRole('button',{name:'添加参考项'}).click();
+  await suggestion.getByRole('textbox',{name:/参考项名称/}).last().fill('受众');
+  await suggestion.getByRole('textbox',{name:/参考项内容/}).last().fill('买家');
+  await suggestion.getByRole('button',{name:'保存设置'}).click();
+  await suggestion.getByText(/已保存，下次/).waitFor();
+  await suggestion.getByRole('button',{name:'关闭建议'}).click();
+  await page.getByLabel('优化标题',{exact:true}).fill('Fresh title');
+  await page.getByRole('button',{name:'AI 优化 · 优化描述（HTML）'}).click();
+  await suggestion.getByRole('button',{name:'开始优化'}).click();
   await suggestion.getByText('Updated <copy>', { exact: true }).waitFor();
   if (await description.inputValue() !== html) throw Error('Draft changed before adoption');
   await suggestion.getByRole('button', { name: '采用建议' }).click();

@@ -111,6 +111,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/content/upload", post(routes::content::upload_video).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)))
         .route("/content/caption", post(routes::captions::extract).layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)))
         .route("/content/caption/source", post(routes::captions::source))
+        .route("/ai/copy/preferences", get(routes::copywriting::preferences).put(routes::copywriting::save_preferences))
+        .route("/ai/translate", post(routes::copywriting::translate))
         .route("/ai/copy/rewrite", post(routes::copywriting::rewrite))
         .route("/content/posts", get(routes::content::list_posts).post(routes::content::create_post))
         .route("/content/posts/from-link", post(routes::content::create_post_from_link))

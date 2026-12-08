@@ -1,4 +1,4 @@
-import { AiCopyLabel, visibleCopy } from './AiCopyLabel';
+import { AiCopyLabel, ListingReview, visibleCopy } from './AiCopyLabel';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, formatDateTime } from './api';
@@ -18,6 +18,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [extra, setExtra] = useState('');
+  const [review,setReview]=useState(false);
   const [preview, setPreview] = useState(false);
   const [originalHtml, setOriginalHtml] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -35,7 +36,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     } catch (e) { if (current()) setError(e instanceof Error ? e.message : '加载失败'); }
     finally { if (current()) setLoading(false); }
   }, [id, beginRequest]);
-  useEffect(() => { setCtx(null); setDraft(null); setDirty(false); setWarnings([]); setMessage(''); void load(); }, [load]);
+  useEffect(() => { setCtx(null); setDraft(null); setDirty(false); setWarnings([]); setMessage(''); setReview(false); void load(); }, [load]);
   useEffect(() => { onDirtyChange?.(dirty || !!pending); }, [dirty, pending, onDirtyChange]);
   useEffect(() => {
     if (!dirty && !pending) return;
@@ -52,17 +53,15 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     try { setRecords((await api.optimizeRecords(id)).items); }
     catch { setError('内容已保存，但记录刷新失败。请稍后重试刷新记录。'); }
   }
-  async function generate() {
-    if (!canReplace()) return;
+  async function generate(system:string,inputs:Record<string,string>,signal:AbortSignal) {
     setPending('generate'); setError(''); setMessage('');
     try {
-      const r = await api.optimizeGenerate(id, extra.trim() || undefined);
+      const r = await api.optimizeGenerate(id,{system_prompt:system,reference_inputs:inputs},signal);
       setDraft({ id: r.record_id, ...r.after, usedWords: r.used_words ?? [], notes: typeof r.notes === 'string' ? r.notes : '' });
       setDirty(false); setPreview(false); setWarnings(r.warnings ?? []);
       setMessage('优化稿已生成并保存，请核对标题和描述后再回写。');
       await refreshHistory();
-    } catch (e) { setError(e instanceof Error ? e.message : '生成失败'); }
-    finally { setPending(''); }
+    } finally { setPending(''); }
   }
   function resume(r: OptimizeRecord) {
     if (!r.after || !canReplace()) return;
@@ -121,7 +120,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
       <div className="workspace-section-heading"><h2>优化要求</h2><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link></div>
       <AiCopyLabel id={'extra-' + id} label="补充要求" scope={id} value={extra} onApply={setExtra} context={copyContext} disabled={busy}/>
       <textarea id={'extra-' + id} className="input" rows={2} value={extra} disabled={busy} onChange={e => setExtra(e.target.value)} placeholder="例如：突出送礼场景，保留尺寸和材质，使用商品销售地区的语言。" />
-      <div className="workspace-section-heading"><span className="muted">{words.length ? '官方 SEO 推荐词：' : site ? '结合可用的平台建议生成文案' : '根据现有商品资料生成文案'}{words.map(w => <span key={w} className="sc-chip">{w}</span>)}</span><button className="btn primary" disabled={busy} onClick={() => void generate()}>{pending === 'generate' ? 'AI 生成中…' : draft ? '重新生成' : '生成 AI 优化稿'}</button></div>
+      <div className="workspace-section-heading"><span className="muted">{words.length ? '官方 SEO 推荐词：' : site ? '结合可用的平台建议生成文案' : '根据现有商品资料生成文案'}{words.map(w => <span key={w} className="sc-chip">{w}</span>)}</span><button className="btn primary" disabled={busy} onClick={()=>{if(canReplace())setReview(true);}}>{pending === 'generate' ? 'AI 生成中…' : draft ? '重新生成' : '生成 AI 优化稿'}</button></div>
       {site && <details className="official-inputs"><summary>官方诊断与建议{officialErrors.length ? ' · 部分数据暂不可用' : ''}</summary>
         {officialErrors.map(([key, value]) => <p key={key} className="muted">{({ diagnose: '商品诊断', seo_words: 'SEO 关键词', suggestions: '优化建议' } as Record<string, string>)[key] || '平台数据'}：{value}</p>)}
         {['suggestions', 'diagnose'].filter(key => !!ctx.official[key]).map(key => <details key={key}><summary>{key === 'diagnose' ? '诊断结果' : '优化建议'}</summary><pre className="payload">{JSON.stringify(ctx.official[key], null, 2)}</pre></details>)}
@@ -153,5 +152,11 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
       {records.map(r => <article key={r.id} className="optimization-record"><div><span className="badge">{statusLabel[r.status] || r.status}</span> <span className="sub-text">{formatDateTime(r.created_at)}</span><p>{r.after?.title || r.before.title}</p><details><summary>查看版本对比</summary><div className="compare-grid"><div><h3>优化前</h3><p>{r.before.title}</p><RichDescription html={r.before.description} title="历史优化前描述" /></div><div><h3>优化后</h3><p>{r.after?.title}</p><RichDescription html={r.after?.description || ''} title="历史优化后描述" /></div></div></details></div><div className="workspace-actions">{['draft', 'confirmed'].includes(r.status) && r.after && <button className="btn" disabled={busy} onClick={() => resume(r)}>继续编辑</button>}{r.status === 'applied' && <button className="btn" disabled={busy} onClick={() => void rollback(r)}>回滚此版本</button>}</div></article>)}
     </section>
     </ProductPreviewLayout>
+    {review && <ListingReview value={ctx.product.title+'\n'+visibleCopy(ctx.product.description)} onClose={()=>{if(!pending)setReview(false);}} onGenerate={generate}
+      context={Object.fromEntries(Object.entries({
+        商品标题:ctx.product.title,商品描述:ctx.product.model_description ?? visibleCopy(ctx.product.description),
+        ...Object.fromEntries(Object.entries(ctx.official).filter(([k,v])=>k!=='errors' && v!=null).map(([k,v])=>[({seo_words:'官方 SEO 推荐词',suggestions:'官方商品建议',diagnose:'官方商品诊断'} as Record<string,string>)[k] || k,JSON.stringify(v)])),
+        当前草稿标题:draft?.title,当前草稿描述:draft?visibleCopy(draft.description):'',补充要求:extra,
+      }).filter(([,v])=>v?.trim()).map(([k,v])=>[k,Array.from(v!).slice(0,24000).join('')]))}/>}
   </div>;
 }
