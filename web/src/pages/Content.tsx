@@ -158,7 +158,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   async function generate() {
     if(!product || !prompt.trim()){setMaterialError('请先选择商品并填写视频脚本。');return;}
     if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
-    if(video.pending || needsMaterial || prompt.length>4000)return;
+    if(video.pending || video.missingEditImage || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
     const input = {product_id:product.id,prompt:prompt.trim(),model:video.id,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
@@ -267,9 +267,10 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
             <div className="studio-generation-bar">
               {catalogSource==='presets' && configured && <small className="muted">网关模型目录暂不可用，当前显示预设模型。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
+              {video.missingEditImage && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
               {needsMaterial && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
-              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || needsMaterial}
-                aria-describedby={video.pending ? 'studio-missing-original' : needsMaterial ? 'studio-empty-materials' : undefined}
+              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || needsMaterial}
+                aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
             {!configured && <p className="studio-notice">请在 AI 设置中配置网关和 API Key。</p>}

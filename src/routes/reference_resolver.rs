@@ -188,44 +188,126 @@ fn tiktok_page(raw: &str) -> Option<Url> {
     Some(u)
 }
 
-// Prefer explicit media fields. Some responses return a bare string inside data.
-fn media_url(value: &Value) -> Option<Url> {
-    match value {
-        Value::String(raw) => {
-            let url = Url::parse(raw).ok()?;
-            let host = url.host_str()?;
-            (url.scheme() == "https"
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.port().is_none()
-                && !(host == "tiktok.com" || host.ends_with(".tiktok.com")))
-            .then_some(url)
+// Keep download fields ahead of generic links. Providers also return media under
+// platform-specific names, sometimes inside a JSON-encoded result string.
+fn media_urls(value: &Value) -> Vec<Url> {
+    const VIDEO_KEYS: &[&str] = &[
+        "resource_url",
+        "resourceUrl",
+        "mediaUrl",
+        "download_url",
+        "downloadUrl",
+        "video_url",
+        "videoUrl",
+        "play_url",
+        "playUrl",
+        "playAddr",
+        "serverUrl",
+        "fileUrl",
+        "proxyUrl",
+        "video",
+        "url",
+    ];
+    fn visit(value: &Value, urls: &mut Vec<Url>, encoded: bool) {
+        if urls.len() >= 16 {
+            return;
         }
-        Value::Array(items) => items.iter().find_map(media_url),
-        Value::Object(obj) => [
-            "download_url",
-            "downloadUrl",
-            "video_url",
-            "play_url",
-            "playUrl",
-            "url",
-            "video",
-            "data",
-            "result",
-            "videos",
-            "urls",
-            "list",
-        ]
-        .iter()
-        .filter_map(|key| obj.get(*key))
-        .find_map(media_url)
-        .or_else(|| {
-            obj.values()
-                .filter(|v| v.is_object() || v.is_array())
-                .find_map(media_url)
-        }),
-        _ => None,
+        match value {
+            Value::String(raw) => {
+                let raw = raw.trim();
+                if !encoded && (raw.starts_with('{') || raw.starts_with('[')) {
+                    if let Ok(inner) = serde_json::from_str(raw) {
+                        visit(&inner, urls, true);
+                    }
+                    return;
+                }
+                let parsed = if raw.starts_with('/') {
+                    Url::parse(PROVIDER).and_then(|base| base.join(raw))
+                } else {
+                    Url::parse(raw)
+                };
+                let Ok(mut u) = parsed else {
+                    return;
+                };
+                if u.scheme() == "http" && u.set_scheme("https").is_err() {
+                    return;
+                }
+                if u.scheme() != "https"
+                    || u.host_str().is_none()
+                    || !u.username().is_empty()
+                    || u.password().is_some()
+                    || u.port().is_some()
+                    || tiktok_page(u.as_str()).is_some()
+                {
+                    return;
+                }
+                let path = u.path().to_ascii_lowercase();
+                if [".jpeg", ".jpg", ".webp", ".png", ".avif", ".gif", ".mp3"]
+                    .iter()
+                    .any(|ext| path.ends_with(ext))
+                {
+                    return;
+                }
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    visit(item, urls, encoded);
+                }
+            }
+            Value::Object(obj) => {
+                let kind = obj
+                    .get("mediaType")
+                    .or_else(|| obj.get("media_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if kind.starts_with("image") || kind.starts_with("audio") || kind == "photo" {
+                    return;
+                }
+                for key in VIDEO_KEYS {
+                    if let Some(v) = obj.get(*key) {
+                        visit(v, urls, encoded);
+                    }
+                }
+                for (key, v) in obj {
+                    let k = key.to_ascii_lowercase();
+                    if VIDEO_KEYS.contains(&key.as_str())
+                        || [
+                            "cover",
+                            "poster",
+                            "preview",
+                            "thumb",
+                            "avatar",
+                            "source_url",
+                            "sourceurl",
+                            "share",
+                            "author",
+                            "music",
+                            "audio",
+                            "image",
+                        ]
+                        .iter()
+                        .any(|skip| k.contains(skip))
+                    {
+                        continue;
+                    }
+                    visit(v, urls, encoded);
+                }
+            }
+            _ => {}
+        }
     }
+    let mut urls = Vec::new();
+    visit(value, &mut urls, false);
+    urls.sort_by_key(|url| {
+        ![".mp4", ".mov", ".webm"]
+            .iter()
+            .any(|ext| url.path().to_ascii_lowercase().ends_with(ext))
+    });
+    urls
 }
 
 async fn verified_video(mut url: Url) -> ApiResult<String> {
@@ -335,8 +417,16 @@ async fn extract(
         Some(token),
     )
     .await?;
-    let url = media_url(&result).ok_or_else(|| ApiError::bad("解析服务没有返回视频原片"))?;
-    verified_video(url).await
+    let candidates = media_urls(&result);
+    if candidates.is_empty() {
+        return Err(ApiError::bad("解析服务没有返回视频原片"));
+    }
+    for candidate in candidates.into_iter().take(3) {
+        if let Ok(url) = verified_video(candidate).await {
+            return Ok(url);
+        }
+    }
+    Err(ApiError::bad("解析到的原片链接暂时无法读取"))
 }
 
 #[cfg(test)]
@@ -375,7 +465,7 @@ mod tests {
                 post(|headers: HeaderMap, body: String| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-token");
                     assert_eq!(body, encode(&json!({"url":PAGE})));
-                    Json(json!({"code":0,"data":{"downloadUrl":MP4}}))
+                    Json(json!({"code":0,"data":{"medias":[{"media_type":"video","preview_url":"https://example.com/cover","resource_url":{"serverUrl":MP4}}]}}))
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -405,14 +495,20 @@ mod tests {
         );
         assert!(tiktok_page(mp4).is_none());
         assert_eq!(
-            media_url(&json!({"data":{"url":player,"downloadUrl":mp4}}))
+            media_urls(&json!({"data":{"url":player,"downloadUrl":mp4}}))
+                .first()
                 .unwrap()
                 .as_str(),
             mp4
         );
-        assert!(
-            media_url(&json!({"data":{"url":player,"cover":"https://example.com/image.jpg"}}))
-                .is_none()
+        assert!(media_urls(
+            &json!({"data":{"url":player,"cover":"https://example.com/image.jpg"}})
+        )
+        .is_empty());
+        let wrapped=json!({"items":[{"cover":"https://example.com/thumbnail","sourceUrl":player,"noWaterMarkUrl":mp4}]}).to_string();
+        assert_eq!(
+            media_urls(&json!({"data":wrapped})),
+            vec![Url::parse(mp4).unwrap()]
         );
     }
 }

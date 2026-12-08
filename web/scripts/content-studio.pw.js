@@ -4,6 +4,7 @@ async page => {
   const product = { id:'product', title:'Studio fixture', main_image_url:origin+'/fixture-product.svg', shop_id:'shop',shop_name:'Fixture shop',tiktok_product_id:'12345',images:[],skus:[] };
   const creator = { id:'creator',nickname:'Fixture creator' };
   const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:3,videos:0,audio:0,total:3};
+  const omni={...muse,id:'gemini-omni',images:7,videos:1,total:7,video_edit:{min_images:1,max_images:5}};
   const seedance = {...muse,id:'sd-2-5',frames:2,images:30,videos:10,audio:10,total:50};
   const productImages = Array.from({length:4},(_,i)=>product.main_image_url+'?gallery='+i);
   let multiImageProduct=true;
@@ -95,7 +96,7 @@ async page => {
     }
     else if(path==='/api/ai/tasks')data={items:tasks};
     else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:muse.id};
-    else if(path==='/api/ai/video-models')data={models:[muse,seedance,sora],source:'gateway'};
+    else if(path==='/api/ai/video-models')data={models:[muse,seedance,sora,omni],source:'gateway'};
     else if(path==='/api/ai/videos/with-files'){
       const parts=await new Response(req.postDataBuffer(),{headers:{'Content-Type':req.headers()['content-type']}}).formData();
       const input=JSON.parse(parts.get('metadata'));
@@ -260,12 +261,16 @@ async page => {
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await generation;
   if(remixInput.prompt!==prefix || remixInput.assets[1]?.url!==clipUrl)throw Error('Incorrect resolved remix payload');
+  await page.getByLabel('视频模型').selectOption(omni.id);
   await page.getByRole('button',{name:'复刻 Extractable reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?resolved=1'));
   if(await script.inputValue()!==direction+'\n\n保留原有脚本' || !await generate.isEnabled())throw Error('Resolved video must retain the script and unlock generation');
+  await usage.getByRole('img',{name:'视频 1/1'}).waitFor();
+  await usage.getByRole('img',{name:'图片 1/5'}).waitFor();
   const extracted=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
   await generate.click();await extracted;
-  if(remixInput.assets[1]?.url!==clipUrl+'?resolved=1' || resolveCalls.filter(url=>url===playerBase+'7713404436013518093').length!==1)throw Error('Resolved material did not reach generation exactly once');
+  if(remixInput.model!==omni.id || remixInput.assets[1]?.url!==clipUrl+'?resolved=1' || resolveCalls.filter(url=>url===playerBase+'7713404436013518093').length!==1)throw Error('Resolved material did not reach generation exactly once');
+  await page.getByLabel('视频模型').selectOption(seedance.id);
   await page.getByRole('button',{name:'复刻 Archived reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
   if(!await generate.isEnabled() || await missing.count())throw Error('A matched shop original should unlock generation');

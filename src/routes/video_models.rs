@@ -17,6 +17,7 @@ const PRESETS: &[&str] = &[
     "sora-2",
     "sora-2-pro",
     "happyhorse-video",
+    "gemini-omni",
     "gemini-omni-video",
     "grok-video",
     "vidu-video",
@@ -33,6 +34,12 @@ pub struct Asset {
 }
 
 #[derive(Serialize)]
+pub struct VideoEdit {
+    min_images: usize,
+    max_images: usize,
+}
+
+#[derive(Serialize)]
 pub struct Profile {
     pub id: String,
     pub durations: Vec<u8>,
@@ -44,6 +51,8 @@ pub struct Profile {
     pub videos: usize,
     pub audio: usize,
     pub total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_edit: Option<VideoEdit>,
 }
 
 fn seedance(id: &str) -> bool {
@@ -71,6 +80,8 @@ pub fn profile(id: &str) -> Profile {
         }
     } else if name.contains("happyhorse") {
         ((5..=15).collect(), 1, 9, 0, 0, 9)
+    } else if name == "gemini-omni" {
+        (vec![4, 6, 8, 10], 2, 7, 1, 0, 7)
     } else if name.contains("gemini") || name.contains("omni") {
         (vec![4, 6, 8, 10], 2, 7, 0, 0, 7)
     } else if name.contains("grok") {
@@ -110,6 +121,10 @@ pub fn profile(id: &str) -> Profile {
         videos,
         audio,
         total,
+        video_edit: (name == "gemini-omni").then_some(VideoEdit {
+            min_images: 1,
+            max_images: 5,
+        }),
         modes,
         ratios,
         resolutions,
@@ -146,6 +161,7 @@ pub async fn catalog(State(state): State<AppState>, user: AuthUser) -> ApiResult
                                 })
                             });
                         if tagged
+                            || name == "gemini-omni"
                             || [
                                 "video",
                                 "seedance",
@@ -196,6 +212,16 @@ impl Profile {
             return Err(ApiError::bad("该模型不支持所选生成方式或参数"));
         }
         let count = |kind: &str| assets.iter().filter(|a| a.kind == kind).count();
+        if mode == "reference" && count("video") > 0 {
+            if let Some(edit) = &self.video_edit {
+                if !(edit.min_images..=edit.max_images).contains(&count("image")) {
+                    return Err(ApiError::bad(format!(
+                        "视频编辑需要搭配 {} 至 {} 张参考图",
+                        edit.min_images, edit.max_images
+                    )));
+                }
+            }
+        }
         let valid = match mode {
             "text" => assets.is_empty(),
             "frames" => {
@@ -215,7 +241,8 @@ impl Profile {
             if mode == "reference" && self.audio == 0 && self.videos == 0 {
                 return Err(ApiError::bad(format!(
                     "{} 仅支持图片参考，请选择 1 至 {} 张图片。",
-                    self.id, self.images.min(self.total)
+                    self.id,
+                    self.images.min(self.total)
                 )));
             }
             return Err(ApiError::bad("素材类型或数量与所选生成方式不符"));
@@ -248,7 +275,15 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
         }
     } else if mode == "reference" {
         payload["mode"] = json!("r2v");
-        if seedance(&id) {
+        if id == "gemini-omni" && assets.iter().any(|a| a.kind == "video") {
+            payload["mode"] = json!("edit");
+            let mut content = vec![json!({"type":"text","text":payload["prompt"]})];
+            for a in assets {
+                let key = format!("{}_url", a.kind);
+                content.push(json!({"type":key, (key.clone()):{"url":a.url}}));
+            }
+            payload["content"] = json!(content);
+        } else if seedance(&id) {
             payload["mode"] = json!("reference_material");
             let mut content = vec![json!({"type":"text","text":payload["prompt"]})];
             for a in assets {

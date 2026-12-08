@@ -16,23 +16,31 @@ const fileTypes = {
   video:'video/mp4,video/quicktime,video/webm',
   audio:'audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/aac',
 };
-type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'};
+type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'; lookupError?:string};
 interface ReferencePlan {
   assets:DraftAsset[]|null;
   videoKey?:string;
   mode?:'reference';
   notice:string;
 }
-type Limits = Record<MediaKind,number> & {total:number};
+type Limits = Record<MediaKind,number> & {total:number;editImages?:number};
+
+function referenceLimits(profile:VideoProfile,withVideo:boolean):Limits {
+  const editImages=profile.video_edit?.max_images;
+  const image=withVideo && editImages!==undefined ? editImages : profile.images;
+  return {image,video:profile.videos,audio:profile.audio,total:Math.min(profile.total,image+profile.videos+profile.audio),editImages};
+}
 
 function limitMessage(model:string, limits:Limits) {
   if (!limits.video && !limits.audio && limits.image) {
     return `${model} 仅支持图片参考，最多 ${Math.min(limits.image,limits.total)} 张。可以替换或移除已选图片。`;
   }
+  if(limits.editImages!==undefined)return model+' 视频编辑最多使用 1 段视频和 '+limits.editImages+' 张参考图。';
   return '所选素材超出当前模型的数量或类型限制。';
 }
 
 function fits(assets: DraftAsset[], limits: Limits) {
+  if(limits.editImages!==undefined && assets.some(a=>a.kind==='video') && assets.filter(a=>a.kind==='image').length>limits.editImages)return false;
   return assets.length <= limits.total && (Object.keys(kindNames) as MediaKind[]).every(kind =>
     assets.filter(a => a.kind === kind).length <= limits[kind]);
 }
@@ -55,7 +63,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const resolution = profile?.resolutions.includes(requestedResolution) ? requestedResolution : profile?.resolutions[0] || '';
   const duration = profile?.durations.includes(requestedDuration) ? requestedDuration : profile?.durations[0] || 0;
   const limits:Limits = mode === 'frames' ? {image:profile!.frames,video:0,audio:0,total:profile!.frames} :
-    mode === 'reference' ? {image:profile!.images,video:profile!.videos,audio:profile!.audio,total:profile!.total} :
+    mode === 'reference' ? referenceLimits(profile!,!!draft?.some(a=>a.kind==='video')) :
     {image:0,video:0,audio:0,total:0};
   const initial:DraftAsset[] = gallery.slice(0,mode === 'frames' ? 1 : limits.image).map((url,i) => ({key:'product-'+i,url,kind:'image'}));
   const assets:DraftAsset[] = [];
@@ -66,6 +74,8 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   } else if (mode === 'reference' && draft && draft.length > assets.length) {
     selectionNote = `另有 ${draft.length-assets.length} 项素材超出当前模型限制，本次生成仅使用下方所列素材。`;
   }
+  const edit=mode==='reference' && assets.some(a=>a.kind==='video') ? profile?.video_edit : undefined;
+  const missingEditImage=!!edit && assets.filter(a=>a.kind==='image').length<edit.min_images;
   const pending = assets.find(a=>a.reference && !a.url);
 
   const unresolved=assets.find(a=>a.reference && !a.url && !a.lookup);
@@ -75,14 +85,18 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     const key=unresolved.key, controller=new AbortController();
     const {signal}=controller;
     async function resolve(ref:StudioReference) {
-      const extracted=await extractedOriginal(ref,signal).catch(()=>undefined);
+      let lookupError='';
+      const extracted=await extractedOriginal(ref,signal).catch((error:unknown)=>{
+        lookupError=error instanceof Error?error.message:'原片提取失败';
+        return undefined;
+      });
       if(signal.aborted)return;
       const source=extracted || (ref.videoId && await findShopOriginal(ref.videoId,signal,ref.shopId).catch(()=>undefined));
       if(signal.aborted)return;
       let url='', file:File|undefined;
       if(typeof source==='string')url=source;
       else if(source && source.size<=40*1024*1024){file=source;url=URL.createObjectURL(file);urls.current.add(url);}
-      setDraft(items=>items?.map(a=>a.key===key && !a.url ? {...a,url,file,lookup:extracted?'extracted':'fallback'} : a) ?? null);
+      setDraft(items=>items?.map(a=>a.key===key && !a.url ? {...a,url,file,lookupError,lookup:extracted?'extracted':'fallback'} : a) ?? null);
     }
     void resolve(ref);
     return ()=>controller.abort();
@@ -124,7 +138,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!profile?.modes.includes('reference') || !profile.videos) {
       return {assets:draft?.filter(a=>!a.reference || a.reference.url===ref.url) ?? null,notice:'当前模型不支持视频参考。'};
     }
-    const caps={image:profile.images,video:profile.videos,audio:profile.audio,total:profile.total};
+    const caps=referenceLimits(profile,true);
     const source=draft ?? gallery.slice(0,Math.min(caps.image,caps.total-1)).map((url,i):DraftAsset=>({key:'product-'+i,kind:'image',url}));
     const next:DraftAsset[]=[], hidden:DraftAsset[]=[];
     for(const a of source) {
@@ -139,7 +153,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,selectionNote,setDraft,restore,upload,planReference,
+  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,edit,missingEditImage,selectionNote,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 
@@ -232,6 +246,7 @@ export function VideoMaterials({v}:{v:Draft}) {
         {kinds.reduce((sum,k)=>sum+v.limits[k],0)>v.limits.total && <span className="studio-usage-total">合计 {v.assets.length}/{v.limits.total}</span>}
       </div>
     </div>
+    {v.edit && <p className="muted">视频编辑使用 1 段原片，搭配 {v.edit.min_images} 至 {v.edit.max_images} 张参考图。源视频最长约 10 秒。</p>}
     {v.selectionNote && <p className="muted">{v.selectionNote}</p>}
     <DndContext sensors={sensors} collisionDetection={closestCenter}
       accessibility={{screenReaderInstructions:{draggable:'按空格键开始排序，用方向键移动，再按空格键放下，或按 Escape 取消。'},
@@ -262,6 +277,7 @@ export function VideoMaterials({v}:{v:Draft}) {
     {pending && <div className="studio-original-required">
       <div id="studio-missing-original" role="status">
         <strong>{pending.lookup==='fallback'?'缺少参考视频原片，暂时无法生成':'正在提取参考视频原片…'}</strong>
+        {pending.lookupError && <p>{pending.lookupError}</p>}
         <p>{pending.lookup==='fallback'?'请上传原片或填写视频文件直链，也可移除这条参考，保留脚本中的播放地址。':'取得原片后会自动填入素材，也可以手动添加。'}</p>
       </div>
       <div className="studio-original-actions">
