@@ -42,6 +42,9 @@ for attempt in range(40):
 else:
     raise AssertionError("API did not become healthy")
 
+with urllib.request.urlopen(BASE + '/trending', timeout=5) as document:
+    assert document.headers.get('Cache-Control') == 'no-cache' and b'/assets/' in document.read()
+
 for path in ("/shops", "/creators", "/products", "/optimizer", "/opportunities", "/orders", "/trending", "/content-ops", "/assets"):
     status, body = request(path)
     assert status == 200 and 'id="root"' in body, (path, status)

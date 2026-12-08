@@ -219,6 +219,7 @@ async fn main() -> anyhow::Result<()> {
                 // on disk; serve the app shell instead of a 404.
                 .fallback(ServeFile::new(format!("{}/index.html", config.web_dist))),
         )
+        .layer(axum::middleware::map_response(revalidate_html))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -226,6 +227,17 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("listening on {}", config.bind_addr);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+// A cached SPA document can otherwise keep loading a previous deployment's JS bundle.
+async fn revalidate_html(mut response: axum::response::Response) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let headers=response.headers_mut();
+    if !headers.contains_key(header::CACHE_CONTROL)
+        && headers.get(header::CONTENT_TYPE).and_then(|h|h.to_str().ok()).is_some_and(|v|v.starts_with("text/html")) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    response
 }
 
 /// If TIKTOK_APP_KEY / TIKTOK_SERVICE_ID are set in env and no platform app exists
