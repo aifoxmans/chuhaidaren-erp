@@ -429,6 +429,31 @@ fn publish_reason(path: &str, v: &Value) -> String {
     }
 }
 
+fn reference_reason(path: &str, response: &Value) -> Option<String> {
+    if !path.starts_with("discovery/") && !path.starts_with("gmv_max/") && !path.starts_with("symphony/") { return None; }
+    let msg=response["message"].as_str().unwrap_or_default().to_lowercase();
+    let reason=if msg.contains("permission") || msg.contains("scope") || msg.contains("access to") || msg.contains("not authorized") {
+        if path.starts_with("discovery/cml/") { "请核对应用的 Discovery 商用音乐权限和 TikTok 账号授权范围" }
+        else { "请核对应用接口权限与当前授权账号的访问范围" }
+    } else if msg.contains("business account") || msg.contains("account type") {
+        "当前 TikTok 账号类型不满足此接口要求，请切换符合条件的运营账号"
+    } else if msg.contains("access_token") || msg.contains("access token") {
+        "平台未接受访问令牌，请更新该来源的账号授权"
+    } else if msg.contains("region") || msg.contains("country_code") {
+        "平台未接受当前地区，请更换榜单地区"
+    } else if msg.contains("business_id") || msg.contains("open_id") {
+        "平台未接受当前 TikTok 账号身份，请核对账号与授权应用"
+    } else if msg.contains("date_range") { "平台未接受此统计周期，请更换周期" }
+    else {
+        // Plain short provider diagnostics can clarify account-specific prerequisites. Omit identifiers and URLs.
+        let plain=response["message"].as_str()?.trim();
+        if plain.is_empty() || plain.len()>220 || !plain.chars().all(|c|c.is_ascii_alphabetic() || " .,()_-".contains(c))
+            || plain.split_whitespace().any(|word| word.len()>28) { return None; }
+        return Some(format!(" · {plain}"));
+    };
+    Some(format!(" · {reason}"))
+}
+
 async fn business_request(
     client: &reqwest::Client,
     path: &str,
@@ -471,7 +496,7 @@ async fn business_request(
             http: status,
             code,
             request_id: id.to_owned(),
-            detail: publish_reason(path,&v),
+            detail: reference_reason(path,&v).unwrap_or_else(||publish_reason(path,&v)),
         });
     }
     if let Some(data) = v.get("data") {

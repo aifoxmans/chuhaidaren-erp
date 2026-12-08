@@ -120,7 +120,11 @@ pub async fn collaborations(
         Some(&log),
     )
     .await
-    .map_err(|e| ApiError::bad(e.to_string()))?;
+    .map_err(|e| {
+        let msg=e.to_string();
+        if msg.contains("code=105005") { ApiError::forbidden("该店铺的应用尚未获得读取卖家联盟合作权限（seller.affiliate_collaboration.read，TikTok 105005）。请在 Partner Center 核对应用权限后重新授权店铺。") }
+        else { ApiError::bad(msg) }
+    })?;
     Ok(ok(data))
 }
 
