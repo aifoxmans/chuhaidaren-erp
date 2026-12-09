@@ -169,9 +169,9 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
       if(!account){setLoading(false);return;}
       const controller=new AbortController();
       setLoading(true);
-      request<{videos?:{item_id:string;caption?:string;thumbnail_url?:string;video_views?:number;share_url?:string}[]}>(accountPath(account.id)+'/videos',{signal:controller.signal})
+      request<{videos?:{item_id:string;caption?:string;thumbnail_url?:string;poster_url?:string;video_views?:number;share_url?:string}[]}>(accountPath(account.id)+'/videos',{signal:controller.signal})
         .then(data=>{if(active)setRefs([...(data.videos || [])].sort((a,b)=>(b.video_views || 0)-(a.video_views || 0)).slice(0,16)
-          .map(v=>({...referenceSource(v.share_url,rankingSourceUrl({video_id:v.item_id},'videos')),title:v.caption || '账号作品',image:v.thumbnail_url || '',author:accountName(account)})).filter(v=>v.url));})
+          .map(v=>({...referenceSource(v.share_url,rankingSourceUrl({video_id:v.item_id},'videos')),title:v.caption || '账号作品',image:v.poster_url || v.thumbnail_url || '',alternatives:v.thumbnail_url?[v.thumbnail_url]:[],author:accountName(account)})).filter(v=>v.url));})
         .catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);});
       return ()=>{active=false;controller.abort();};
     }

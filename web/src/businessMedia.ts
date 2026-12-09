@@ -25,8 +25,11 @@ export async function ownedMedia(ids:string[],handles:string[]=[]) {
     const missing=wanted.filter(id=>!covers.has(id));
     for(let i=0;i<missing.length;i+=20){
       const batch=missing.slice(i,i+20);
-      const page=await request<{videos?:{item_id:string;thumbnail_url?:string}[]}>(path+'/videos?ids='+batch.join(',')).catch(()=>null);
-      for(const v of page?.videos||[]) if(batch.includes(v.item_id)&&v.thumbnail_url) covers.set(v.item_id,v.thumbnail_url);
+      const page=await request<{videos?:{item_id:string;thumbnail_url?:string;poster_url?:string}[]}>(path+'/videos?ids='+batch.join(',')).catch(()=>null);
+      for(const v of page?.videos||[]) {
+        const cover=v.poster_url || v.thumbnail_url;
+        if(batch.includes(v.item_id)&&cover) covers.set(v.item_id,cover);
+      }
     }
   }
   return {covers,avatars};

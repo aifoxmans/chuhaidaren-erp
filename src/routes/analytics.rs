@@ -225,8 +225,8 @@ pub async fn shop_video_media(
         if let Some(id) = id.filter(|id| ids.contains(&id.as_str())) {
             media.insert(id, serde_json::json!({
                 "play_url":video["play_url"], "thumbnail_url":video["thumbnail_url"],
-                "preview_url":super::shop_video_file::issue(&state.config.jwt_secret,user.tenant_id,q.shop_id,video["play_url"].as_str(),false),
-                "poster_url":super::shop_video_file::issue(&state.config.jwt_secret,user.tenant_id,q.shop_id,video["thumbnail_url"].as_str(),true)
+                "preview_url":super::shop_video_file::issue(&state.config.jwt_secret,user.tenant_id,super::shop_video_file::MediaOwner::Shop(q.shop_id),video["play_url"].as_str(),false),
+                "poster_url":super::shop_video_file::issue(&state.config.jwt_secret,user.tenant_id,super::shop_video_file::MediaOwner::Shop(q.shop_id),video["thumbnail_url"].as_str(),true)
             }));
         }
     }

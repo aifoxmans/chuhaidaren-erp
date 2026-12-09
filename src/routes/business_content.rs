@@ -72,9 +72,15 @@ pub async fn videos(
         fields.extend(["average_time_watched", "full_video_watched_rate"]);
     }
     q.push(("fields", json!(fields).to_string()));
-    Ok(ok(page_data(
-        call(&a.client, "business/video/list", Some(&a.token), &q, None).await?,
-    )))
+    let mut data = page_data(call(&a.client, "business/video/list", Some(&a.token), &q, None).await?);
+    if let Some(videos) = data["videos"].as_array_mut() {
+        for video in videos {
+            let cover = super::shop_video_file::issue(&s.config.jwt_secret, u.tenant_id,
+                super::shop_video_file::MediaOwner::BusinessAccount(id), video["thumbnail_url"].as_str(), true);
+            if let Some(url) = cover { video["poster_url"] = Value::String(url); }
+        }
+    }
+    Ok(ok(data))
 }
 
 fn page_data(mut v: Value) -> Value {

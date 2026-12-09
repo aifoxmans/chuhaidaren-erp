@@ -2,7 +2,7 @@ async page => {
   const origin='http://127.0.0.1:5173';
   const day=n=>new Date(Date.now()-n*86400000).toISOString().slice(0,10);
   const works=Array.from({length:9},(_,i)=>({item_id:String(7713404436013500000n+BigInt(i)),caption:'作品 '+(i+1),media_type:'VIDEO',
-    create_time:String(Math.floor(Date.now()/1000)-i*86400),video_views:72+i,likes:4,comments:1,thumbnail_url:origin+'/frame.svg'}));
+    create_time:String(Math.floor(Date.now()/1000)-i*86400),video_views:72+i,likes:4,comments:1,thumbnail_url:origin+'/unreachable-cdn',poster_url:origin+'/frame.svg'}));
   await page.addInitScript(()=>localStorage.setItem('kxx_token','fixture'));
   await page.route('**/frame.svg',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 150"><rect width="90" height="150" fill="#268f7b"/></svg>'}));
   await page.route(origin+'/api/**',async r=>{
@@ -19,6 +19,8 @@ async page => {
   await page.getByRole('button',{name:'评论互动',exact:true}).click();
   const wall=page.locator('.biz-work-masonry'),comments=page.getByRole('complementary',{name:'所选作品评论'});
   await wall.locator('button').first().waitFor();
+  const cover=wall.locator('img').first();
+  if(!await cover.evaluate(async img=>{await img.decode();return img.naturalWidth>0 && img.currentSrc.endsWith('/frame.svg');}))throw Error('Account work cover did not load');
   const left=await page.locator('.biz-works-pane').boundingBox(),right=await comments.boundingBox();
   if(Math.abs(left.width-right.width)>2 || left.x+left.width>right.x+1)throw Error('Comment workspace must have equal adjacent panes');
   const columns=await wall.locator('button').evaluateAll(el=>new Set(el.map(b=>Math.round(b.getBoundingClientRect().left))).size);
