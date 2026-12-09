@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { closestCenter, DndContext, KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { imgSrc } from './api';
+import { VideoModelPicker } from './VideoModelPicker';
 import type { AiTask, MediaKind, ProductDetail, VideoAsset, VideoMode, VideoProfile } from './api';
 import { SafeImg } from './components';
 import { isHttpUrl } from './validation';
@@ -49,19 +50,23 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const [override,setOverride] = useState<string|null>(null);
   const [requestedMode,setMode] = useState<VideoMode>();
   const [requestedRatio,setRatio] = useState('9:16');
-  const [requestedResolution,setResolution] = useState('720p');
-  const [requestedDuration,setDuration] = useState(5);
+  const [requestedResolution,setResolution] = useState<string>();
+  const [requestedDuration,setDuration] = useState(15);
   const [draft,setDraft] = useState<DraftAsset[]|null>(null);
   const urls = useRef(new Set<string>());
   const gallery = [...new Set([product?.main_image_url,...(product?.images || [])].filter((s):s is string => !!s && isHttpUrl(s)))];
-  const id = override ?? (defaultId || models[0]?.id || '');
-  const profile = models.find(m => m.id === id);
+  const preferred = override || defaultId;
+  const group = models.find(m => m.id === preferred || m.variants?.some(v=>v.model===preferred)) ?? models[0];
+  const preferredResolution = group?.variants?.find(v=>v.model===preferred)?.resolution || '720p';
+  const resolution = [requestedResolution,preferredResolution,'720p'].find((r):r is string=>!!r && !!group?.resolutions.includes(r)) || group?.resolutions[0] || '';
+  const variant = group?.variants?.find(v=>v.resolution===resolution);
+  const profile = group && variant?.capabilities ? {...group,...variant.capabilities} : group;
+  const id = profile?.id || '';
   const modes = profile?.modes || [];
-  const mode = requestedMode && modes.includes(requestedMode) ? requestedMode :
-    !gallery.length && modes.includes('text') ? 'text' : modes[0];
+  const mode = requestedMode && modes.includes(requestedMode) ? requestedMode : modes.includes('reference') ? 'reference' : modes[0];
   const ratio = profile?.ratios.includes(requestedRatio) ? requestedRatio : profile?.ratios[0] || '';
-  const resolution = profile?.resolutions.includes(requestedResolution) ? requestedResolution : profile?.resolutions[0] || '';
-  const duration = profile?.durations.includes(requestedDuration) ? requestedDuration : profile?.durations[0] || 0;
+  const durations = variant?.durations || profile?.durations || [];
+  const duration = durations.includes(requestedDuration) ? requestedDuration : durations.includes(15) ? 15 : durations[0] || 0;
   const limits:Limits = mode === 'frames' ? {image:profile!.frames,video:0,audio:0,total:profile!.frames} :
     mode === 'reference' ? referenceLimits(profile!,!!draft?.some(a=>a.kind==='video')) :
     {image:0,video:0,audio:0,total:0};
@@ -76,6 +81,12 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   }
   const edit=mode==='reference' && assets.some(a=>a.kind==='video') ? profile?.video_edit : undefined;
   const missingEditImage=!!edit && assets.filter(a=>a.kind==='image').length<edit.min_images;
+  const kinds:MediaKind[]=['image','video','audio'];
+  const audioOnly=mode==='reference' && profile?.requires_visual && assets.length>0 && assets.every(a=>a.kind==='audio');
+  const missingMinimum = audioOnly ? '音频需搭配图片或视频' : mode==='reference' ? kinds.flatMap((kind,i)=>{
+    const needed=profile?.minimum?.[i] || 0;
+    return assets.filter(a=>a.kind===kind).length<needed ? [`${kindNames[kind]}至少 ${needed} ${kind==='image'?'张':'段'}`] : [];
+  }).join('、') : '';
   const pending = assets.find(a=>a.reference && !a.url);
 
   const unresolved=assets.find(a=>a.reference && !a.url && !a.lookup);
@@ -153,25 +164,28 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,profile,mode,ratio,resolution,duration,assets,limits,gallery,pending,edit,missingEditImage,selectionNote,setDraft,restore,upload,planReference,
+  return {id,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,missingMinimum,selectionNote,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 
 type Draft = ReturnType<typeof useVideoDraft>;
-export function VideoParameters({v,models,defaultId,onModelChange}:{v:Draft;models:VideoProfile[];defaultId:string;onModelChange:()=>void}) {
+export function VideoParameters({v,models,defaultId,onModelChange,sync,syncing}:{v:Draft;models:VideoProfile[];defaultId:string;onModelChange:()=>void;sync:()=>void;syncing:boolean}) {
   const p = v.profile;
   return <div className="studio-parameters" role="group" aria-labelledby="studio-parameters-title">
-    <h3 id="studio-parameters-title">生成参数</h3>
-    <label className="studio-wide-param">视频模型<select className="input" aria-label="视频模型" value={v.id}
-      onChange={e=>{v.setModel(e.target.value === defaultId ? '' : e.target.value);onModelChange();}}>
-      {!p && <option value={v.id}>{v.id || '正在读取模型…'}</option>}
-      {models.map(m=><option key={m.id} value={m.id}>{m.id}{m.id===defaultId?'（默认）':''}</option>)}</select></label>
+    <div className="video-parameters-heading"><h3 id="studio-parameters-title">生成参数</h3>
+      <button type="button" className="btn small" disabled={syncing} onClick={sync}>{syncing?'正在同步…':'同步模型'}</button></div>
+    <div className="studio-wide-param video-model-row"><span>视频模型</span>
+      <VideoModelPicker models={models} selected={p} defaultId={defaultId} onChange={id=>{
+        const target=models.find(m=>m.id===id);
+        v.setModel(id===defaultId || target?.variants?.some(t=>t.model===defaultId) ? '' : id);
+        onModelChange();
+      }}/></div>
     {p && <>
       <label className="studio-wide-param">生成方式<select className="input" aria-label="生成方式" value={v.mode} onChange={e=>v.setMode(e.target.value as VideoMode)}>
         {p.modes.map(m=><option key={m} value={m}>{m==='frames' && p.frames===1 ? '首帧生成' : modeNames[m]}</option>)}</select></label>
       <label>画面比例<select className="input" aria-label="画面比例" value={v.ratio} onChange={e=>v.setRatio(e.target.value)}>{p.ratios.map(x=><option key={x}>{x}</option>)}</select></label>
       <label>分辨率<select className="input" aria-label="分辨率" value={v.resolution} onChange={e=>v.setResolution(e.target.value)}>{p.resolutions.map(x=><option key={x}>{x}</option>)}</select></label>
-      <label>时长<select className="input" aria-label="时长" value={v.duration} onChange={e=>v.setDuration(Number(e.target.value))}>{p.durations.map(x=><option key={x} value={x}>{x} 秒</option>)}</select></label>
+      <label>时长<select className="input" aria-label="时长" value={v.duration} onChange={e=>v.setDuration(Number(e.target.value))}>{v.durations.map(x=><option key={x} value={x}>{x} 秒</option>)}</select></label>
     </>}
   </div>;
 }
@@ -238,9 +252,13 @@ export function VideoMaterials({v}:{v:Draft}) {
       <strong>{v.mode==='frames'?'首尾帧素材':'参考素材'}</strong>
       <div className="studio-material-usage" role="group" aria-label="当前模型支持的素材及用量" aria-live="polite">
         <span>支持</span>
+        {v.mode==='reference' && v.profile?.reference_doc && v.profile.limit_sources?.some(s=>s!=='description') &&
+          <a href={v.profile.reference_doc} target="_blank" rel="noopener noreferrer" title="查看模型官方素材说明">规格</a>}
         {(['image','audio','video'] as const).filter(k=>v.limits[k]>0).map(k=>{
           const count=v.assets.filter(a=>a.kind===k).length, label=kindNames[k]+' '+count+'/'+v.limits[k];
-          return <span key={k} className="studio-usage-item" role="img" aria-label={label} title={label}>
+          const source=v.mode==='reference' && v.profile?.limit_sources?.[{image:0,video:1,audio:2}[k]];
+          const origin=({description:'上游描述',official:'厂商文档',route:'网关适配规则',inferred:'模型经验值'} as Record<string,string>)[source || ''];
+          return <span key={k} className="studio-usage-item" role="img" aria-label={label} title={origin?label+' · '+origin:label}>
             <MaterialIcon name={({image:'gallery',audio:'sound',video:'film'} as const)[k]}/>{count}/{v.limits[k]}</span>;
         })}
         {kinds.reduce((sum,k)=>sum+v.limits[k],0)>v.limits.total && <span className="studio-usage-total">合计 {v.assets.length}/{v.limits.total}</span>}

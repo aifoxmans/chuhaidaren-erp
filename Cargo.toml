@@ -27,6 +27,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+regex-lite = "0.1"
 
 [profile.release]
 opt-level = 2

@@ -32,6 +32,13 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
+    if std::env::args().nth(1).as_deref() == Some("--sync-video-models") {
+        let base = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("Usage: --sync-video-models GATEWAY_URL"))?;
+        let key = std::env::var("VIDEO_CATALOG_API_KEY").ok().filter(|s| !s.is_empty());
+        let models = routes::video_catalog::fetch(&reqwest::Client::new(), &base, key.as_deref()).await?;
+        println!("{}", serde_json::to_string_pretty(&models)?);
+        return Ok(());
+    }
     let config = Config::from_env();
     let business_http = routes::business::http_client(&routes::business::deployment_proxy_url())?;
     let pool = PgPoolOptions::new()
@@ -124,7 +131,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/studio/play/:kind/:id", post(routes::playback::authorize).get(routes::playback::play))
         .route("/content/studio/:id/action", post(routes::studio::action))
         .route("/ai/videos", post(routes::studio::generate))
-        .route("/ai/video-models", get(routes::video_models::catalog))
+        .route("/ai/video-models", get(routes::video_catalog_store::catalog))
         .route("/ai/videos/with-files", post(routes::studio::generate_with_files).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)))
         .route("/ai/video-assets/:token", get(routes::studio::asset_media))
         .route("/ai/videos/:id/media", get(routes::studio::generation_media))

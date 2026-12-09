@@ -1,13 +1,11 @@
+use super::video_catalog::{self, Variant};
 use crate::{
     ai,
-    auth::AuthUser,
-    error::{ok, ApiError, ApiResult},
-    AppState,
+    error::{ApiError, ApiResult},
 };
-use axum::{extract::State, Json};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, time::Duration};
 
 const PRESETS: &[&str] = &[
     "muse-video",
@@ -33,19 +31,29 @@ pub struct Asset {
     pub url: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct VideoEdit {
     min_images: usize,
     max_images: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
     pub durations: Vec<u8>,
-    pub ratios: Vec<&'static str>,
-    pub resolutions: Vec<&'static str>,
-    pub modes: Vec<&'static str>,
+    pub ratios: Vec<String>,
+    pub resolutions: Vec<String>,
+    pub vendor: String,
+    pub vendor_icon: String,
+    pub icon: String,
+    pub variants: Vec<Variant>,
+    #[serde(flatten)]
+    pub caps: Capabilities,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub modes: Vec<String>,
     pub frames: usize,
     pub images: usize,
     pub videos: usize,
@@ -53,10 +61,14 @@ pub struct Profile {
     pub total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_edit: Option<VideoEdit>,
+    pub minimum: [usize; 3],
+    pub requires_visual: bool,
+    pub limit_sources: [String; 4],
+    pub reference_doc: Option<String>,
 }
 
 fn seedance(id: &str) -> bool {
-    id.contains("seedance") || id.contains("sd-2-5")
+    id.contains("seedance") || id.starts_with("sd-2-")
 }
 
 pub fn profile(id: &str) -> Profile {
@@ -66,6 +78,8 @@ pub fn profile(id: &str) -> Profile {
     // Muse uses the gateway's public model contract, including its strict image limit.
     let (durations, frames, images, videos, audio, total) = if name.contains("muse-video") {
         ((5..=30).collect(), 1, 3, 0, 0, 3)
+    } else if extended && name.contains("flash") {
+        ((4..=30).collect(), 2, 10, 5, 5, 20)
     } else if extended {
         ((5..=30).collect(), 2, 30, 10, 10, 50)
     } else if seedance(&name) {
@@ -80,12 +94,32 @@ pub fn profile(id: &str) -> Profile {
         }
     } else if name.contains("happyhorse") {
         ((5..=15).collect(), 1, 9, 0, 0, 9)
+    } else if name == "omni-flash-1.2" {
+        ((4..=15).collect(), 2, 10, 3, 0, 10)
+    } else if name == "agnes-video-v2.0" {
+        (vec![5, 10], 2, 2, 0, 0, 2)
     } else if name == "gemini-omni" {
         (vec![4, 6, 8, 10], 2, 7, 1, 0, 7)
     } else if name.contains("gemini") || name.contains("omni") {
         (vec![4, 6, 8, 10], 2, 7, 0, 0, 7)
+    } else if name == "grok-imagine-video-1.5-preview" {
+        ((6..=15).collect(), 1, 7, 0, 0, 7)
     } else if name.contains("grok") {
         (vec![6, 10, 12, 16, 20, 30], 0, 3, 0, 0, 3)
+    } else if name == "vidu-q4" {
+        ((3..=16).collect(), 0, 15, 0, 3, 18)
+    } else if name.starts_with("wan-3.0") {
+        ((2..=30).collect(), 2, 10, 5, 5, 20)
+    } else if name == "happywan" {
+        ((4..=45).collect(), 2, 50, 10, 10, 70)
+    } else if name == "magi-2" {
+        ((4..=30).collect(), 2, 10, 5, 5, 20)
+    } else if name == "minimax-h3" {
+        ((5..=15).collect(), 2, 9, 0, 3, 12)
+    } else if name.starts_with("hailuo-2.3") {
+        (vec![6, 10], 1, 0, 0, 0, 0)
+    } else if name.starts_with("kling-4.") {
+        ((4..=30).collect(), 2, 10, 5, 1, 16)
     } else if name.contains("vidu") {
         ((5..=15).collect(), 2, 1, 0, 0, 1)
     } else if name.contains("kling") && name.contains("o3") {
@@ -102,97 +136,59 @@ pub fn profile(id: &str) -> Profile {
     if frames > 0 {
         modes.push("frames");
     }
-    if !(name.contains("veo") && name.contains("components")) {
+    if !(name.contains("veo") && name.contains("components"))
+        && name != "vidu-q4"
+        && !name.starts_with("hailuo-2.3")
+    {
         modes.push("text");
     }
-    let (ratios, resolutions) = if name.contains("muse-video") {
-        (
-            vec!["9:16", "16:9", "1:1", "3:4", "4:3"],
-            vec!["720p", "1080p", "4k"],
-        )
-    } else {
-        (vec!["9:16", "16:9"], vec!["720p"])
-    };
+    match name.as_str() {
+        "happyhorse-1.0-t2v" => modes = vec!["text"],
+        "happyhorse-1.0-i2v" => modes = vec!["frames"],
+        "happyhorse-1.0-r2v" => modes = vec!["reference"],
+        _ => {}
+    }
+    let (origin, doc) = super::video_capabilities::reference_source(&name);
     Profile {
         id: id.to_owned(),
         durations,
-        frames,
-        images,
-        videos,
-        audio,
-        total,
-        video_edit: (name == "gemini-omni").then_some(VideoEdit {
-            min_images: 1,
-            max_images: 5,
-        }),
-        modes,
-        ratios,
-        resolutions,
+        caps: Capabilities {
+            frames,
+            images,
+            videos,
+            audio,
+            total,
+            video_edit: (name == "gemini-omni").then_some(VideoEdit {
+                min_images: 1,
+                max_images: 5,
+            }),
+            modes: modes.into_iter().map(str::to_owned).collect(),
+            minimum: [usize::from(name == "vidu-q4"), 0, 0],
+            requires_visual: seedance(&name) && !extended || name == "minimax-h3",
+            limit_sources: std::array::from_fn(|_| origin.to_owned()),
+            reference_doc: doc.map(str::to_owned),
+        },
+        ratios: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"]
+            .map(str::to_owned)
+            .to_vec(),
+        resolutions: vec![],
+        vendor: String::new(),
+        vendor_icon: String::new(),
+        icon: String::new(),
+        variants: vec![],
     }
 }
 
-pub async fn catalog(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let s = ai::load_settings(&state, user.tenant_id).await?;
-    let mut ids = BTreeSet::new();
-    let mut listed = false;
-    if !s.api_key.is_empty() && !s.base_url.is_empty() {
-        let response = state
-            .http
-            .get(format!("{}/v1/models", s.base_url.trim_end_matches('/')))
-            .bearer_auth(&s.api_key)
-            .timeout(Duration::from_secs(6))
-            .send()
-            .await;
-        if let Ok(r) = response.and_then(|r| r.error_for_status()) {
-            if let Ok(data) = r.json::<Value>().await {
-                if let Some(rows) = data["data"].as_array() {
-                    listed = true;
-                    for row in rows {
-                        let Some(id) = row["id"].as_str() else {
-                            continue;
-                        };
-                        let name = id.to_lowercase();
-                        let tagged = ["supported_endpoint_types", "output_modalities"]
-                            .iter()
-                            .any(|k| {
-                                row[*k].as_array().is_some_and(|a| {
-                                    a.iter()
-                                        .any(|v| v.as_str().is_some_and(|s| s.contains("video")))
-                                })
-                            });
-                        if tagged
-                            || name == "gemini-omni"
-                            || [
-                                "video",
-                                "seedance",
-                                "sd-2-5",
-                                "sora",
-                                "veo",
-                                "hailuo",
-                                "happyhorse",
-                                "vidu",
-                                "kling",
-                            ]
-                            .iter()
-                            .any(|k| name.contains(k))
-                        {
-                            ids.insert(id.to_owned());
-                        }
-                    }
-                }
-            }
-        }
+pub(super) fn presets(settings: &ai::AiSettings) -> Vec<Profile> {
+    let mut ids = PRESETS.to_vec();
+    if !settings.video_model.is_empty() {
+        ids.push(settings.video_model.trim());
     }
-    if !listed {
-        ids.extend(PRESETS.iter().map(|s| s.to_string()));
-    }
-    if !s.video_model.trim().is_empty() {
-        ids.insert(s.video_model.clone());
-    }
-    let models: Vec<_> = ids.iter().map(|id| profile(id)).collect();
-    Ok(ok(
-        json!({"models":models,"source":if listed {"gateway"} else {"presets"}}),
-    ))
+    let rows = ids
+        .iter()
+        .map(|id| json!({"id":id, "output_modalities":["video"]}))
+        .collect::<Vec<_>>();
+    video_catalog::interpret(&rows, &Value::Null)
 }
 
 impl Profile {
@@ -204,16 +200,39 @@ impl Profile {
         duration: u8,
         assets: &[Asset],
     ) -> ApiResult<()> {
-        if !self.modes.contains(&mode)
-            || !self.ratios.contains(&ratio)
-            || !self.resolutions.contains(&resolution)
+        let caps = self
+            .variants
+            .iter()
+            .find(|v| v.resolution == resolution)
+            .map(|v| &v.capabilities)
+            .unwrap_or(&self.caps);
+        if !caps.modes.iter().any(|m| m == mode)
+            || !self.ratios.iter().any(|r| r == ratio)
+            || !self.resolutions.iter().any(|v| v == resolution)
             || !self.durations.contains(&duration)
         {
             return Err(ApiError::bad("该模型不支持所选生成方式或参数"));
         }
         let count = |kind: &str| assets.iter().filter(|a| a.kind == kind).count();
+        if mode == "reference" {
+            if caps.requires_visual && count("audio") > 0 && count("image") + count("video") == 0 {
+                return Err(ApiError::bad("音频参考需搭配图片或视频"));
+            }
+            for ((kind, label), min) in [
+                ("image", "张图片"),
+                ("video", "段视频"),
+                ("audio", "段音频"),
+            ]
+            .into_iter()
+            .zip(caps.minimum)
+            {
+                if count(kind) < min {
+                    return Err(ApiError::bad(format!("参考生成至少需要 {min} {label}")));
+                }
+            }
+        }
         if mode == "reference" && count("video") > 0 {
-            if let Some(edit) = &self.video_edit {
+            if let Some(edit) = &caps.video_edit {
                 if !(edit.min_images..=edit.max_images).contains(&count("image")) {
                     return Err(ApiError::bad(format!(
                         "视频编辑需要搭配 {} 至 {} 张参考图",
@@ -225,24 +244,24 @@ impl Profile {
         let valid = match mode {
             "text" => assets.is_empty(),
             "frames" => {
-                !assets.is_empty() && count("image") == assets.len() && assets.len() <= self.frames
+                !assets.is_empty() && count("image") == assets.len() && assets.len() <= caps.frames
             }
             "reference" => {
                 !assets.is_empty()
-                    && assets.len() <= self.total
-                    && count("image") <= self.images
-                    && count("video") <= self.videos
-                    && count("audio") <= self.audio
+                    && assets.len() <= caps.total
+                    && count("image") <= caps.images
+                    && count("video") <= caps.videos
+                    && count("audio") <= caps.audio
                     && count("image") + count("video") + count("audio") == assets.len()
             }
             _ => false,
         };
         if !valid {
-            if mode == "reference" && self.audio == 0 && self.videos == 0 {
+            if mode == "reference" && caps.audio == 0 && caps.videos == 0 {
                 return Err(ApiError::bad(format!(
                     "{} 仅支持图片参考，请选择 1 至 {} 张图片。",
                     self.id,
-                    self.images.min(self.total)
+                    caps.images.min(caps.total)
                 )));
             }
             return Err(ApiError::bad("素材类型或数量与所选生成方式不符"));
@@ -256,6 +275,12 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
     if id.contains("muse-video") {
         payload["size"] = payload["aspect_ratio"].clone();
     }
+    if id == "agnes-video-v2.0" && !assets.is_empty() {
+        payload["extra_body"] = json!({"image":assets.iter().map(|a|&a.url).collect::<Vec<_>>()});
+        if mode == "frames" && assets.len() > 1 {
+            payload["extra_body"]["mode"] = json!("keyframes");
+        }
+    }
     if mode == "frames" {
         payload["mode"] = json!("i2v");
         if id.contains("vidu") && assets.len() == 2 {
@@ -263,6 +288,10 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
             payload["image_urls"] = json!([assets[0].url, assets[1].url]);
         } else if id.contains("muse-video") {
             payload["image_url"] = json!(assets[0].url);
+            if let Some(last) = assets.get(1) {
+                payload["last_frame_url"] = json!(last.url);
+                payload["end_frame_url"] = json!(last.url);
+            }
         } else {
             for key in ["image", "image_url", "first_frame_url"] {
                 payload[key] = json!(assets[0].url);

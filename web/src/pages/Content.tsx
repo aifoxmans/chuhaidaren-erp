@@ -68,6 +68,9 @@ export default function Content() {
   const [model,setModel] = useState('');
   const [models,setModels] = useState<VideoProfile[]>([]);
   const [catalogSource,setCatalogSource] = useState('');
+  const [catalogRevision,setCatalogRevision] = useState(0);
+  const [syncing,setSyncing] = useState(true);
+  const [catalogStatus,setCatalogStatus]=useState('');
   const [configured,setConfigured] = useState(false);
   const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id);
   const [error,setError] = useState('');
@@ -78,9 +81,25 @@ export default function Content() {
     api.shops().then(s=>{if(active)setShops(s);}).catch(onError);
     api.creators().then(c=>{if(active)setCreators(c);}).catch(onError);
     api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError);
-    api.videoModels().then(c=>{if(active){setModels(c.models);setCatalogSource(c.source);}}).catch(onError);
+
     return ()=>{active=false;};
   },[reload]);
+  useEffect(()=>{
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    setSyncing(true);
+    async function read(cachedOnly:boolean) {
+      try {
+        const c=await api.videoModels(cachedOnly);
+        if(!active)return;
+        setModels(c.models);setCatalogSource(c.source);setSyncing(!!c.syncing);
+        setCatalogStatus(c.error || (c.synced_at ? '最近同步 '+new Date(c.synced_at).toLocaleTimeString()+' · '+((c.duration_ms ?? 0)/1000).toFixed(2)+' 秒' : ''));
+        if(c.syncing)timer=setTimeout(()=>void read(true),800);
+      } catch(e) {if(active){setCatalogStatus(errorMessage(e));setSyncing(false);}}
+    }
+    void read(false);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[reload,catalogRevision]);
   const [productError,setProductError] = useState('');
   useEffect(()=>{
     let active=true;setProduct(null);setProductError('');
@@ -101,12 +120,13 @@ export default function Content() {
     </header>
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
-      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured}
+      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured} catalogStatus={catalogStatus} sync={()=>setCatalogRevision(i=>i+1)} syncing={syncing}
         posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
   </div>;
 }
 
 interface StudioProps {
+  sync:()=>void; syncing:boolean;catalogStatus:string;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
@@ -114,7 +134,7 @@ interface StudioProps {
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({product,shops,creators,model,models,catalogSource,configured,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({product,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -158,10 +178,10 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
   async function generate() {
     if(!product || !prompt.trim()){setMaterialError('请先选择商品并填写视频脚本。');return;}
     if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
-    if(video.pending || video.missingEditImage || needsMaterial || prompt.length>4000)return;
+    if(video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
-    const input = {product_id:product.id,prompt:prompt.trim(),model:video.id,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
+    const input = {product_id:product.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
       assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
     const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
     const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
@@ -261,16 +281,18 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
                 {prompt.length>4000 && <small role="status">脚本超出 4000 字，请缩短后生成。</small>}
                 {remixNotice && <small className="studio-remix-notice" role="status">{remixNotice}</small>}
               </div>
-              <VideoParameters v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
+              <VideoParameters sync={sync} syncing={syncing} v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
             </div>
+            {catalogStatus && <small className="muted" role="status">{catalogStatus}</small>}
             {video.mode && video.mode!=='text' && <VideoMaterials key={video.id+video.mode} v={video}/>}
             <div className="studio-generation-bar">
-              {catalogSource==='presets' && configured && <small className="muted">网关模型目录暂不可用，当前显示预设模型。</small>}
+              {catalogSource==='presets' && configured && <small className="muted">尚未取得此网关的模型目录，当前显示预设。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
               {video.missingEditImage && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
-              {needsMaterial && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
-              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || needsMaterial}
-                aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : needsMaterial ? 'studio-empty-materials' : undefined}
+              {video.missingMinimum && <small id="studio-minimum-materials" role="status">请补充参考素材（{video.missingMinimum}）。</small>}
+              {needsMaterial && !video.missingMinimum && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
+              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial}
+                aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : video.missingMinimum ? 'studio-minimum-materials' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
             {!configured && <p className="studio-notice">请在 AI 设置中配置网关和 API Key。</p>}
