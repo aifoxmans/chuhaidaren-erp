@@ -8,7 +8,7 @@ import { ErrorBox, Loading, SafeImg } from './components';
 import { imgSrc } from './api';
 import { csvText } from './validation';
 
-interface Video {item_id:string; create_time?:string|number; caption?:string; thumbnail_url?:string; share_url?:string; video_views?:number; likes?:number; comments?:number; shares?:number; average_time_watched?:number; full_video_watched_rate?:number}
+interface Video {item_id:string; create_time?:string|number; caption?:string; thumbnail_url?:string; poster_url?:string; share_url?:string; video_views?:number; likes?:number; comments?:number; shares?:number; average_time_watched?:number; full_video_watched_rate?:number}
 interface Comment {comment_id:string; text?:string; display_name?:string; username?:string; profile_image?:string; liked?:boolean; owner?:boolean; status?:string; replies?:number; likes?:number; image_url?:string}
 interface Page {cursor?:number|string; has_more?:boolean}
 interface Metrics {metrics?:{date:string;video_views?:number;profile_views?:number;likes?:number;comments?:number;shares?:number}[]}
@@ -22,7 +22,7 @@ function Pages({page,cursor,onChange}:{page?:Page;cursor:string;onChange:(id:str
 }
 function Prompt({children}:{children:ReactNode}){return <div className="biz-empty">{children} <a href={privacyLink}>管理授权</a></div>;}
 function views(n?:number){return n==null?'—':n.toLocaleString();}
-function cover(v:Video){return <SafeImg className="biz-cover" src={imgSrc(v.thumbnail_url)} alt="作品封面"/>;}
+function cover(v:Video){return <SafeImg className="biz-cover" src={v.poster_url || imgSrc(v.thumbnail_url)} fallbackSrcs={[imgSrc(v.thumbnail_url)]} alt="作品封面"/>;}
 const workCounts = [
   {field:'video_views', label:'观看次数', path:'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'},
   {field:'likes', label:'点赞数', path:'M20.8 4.8a5.5 5.5 0 0 0-7.8 0L12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z'},

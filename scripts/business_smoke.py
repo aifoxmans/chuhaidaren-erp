@@ -93,7 +93,7 @@ def run(first, other, request, sql):
                 if name == 'business/get':
                     data = {'username':'demo', 'display_name':'Demo'} if 'start_date' not in params else {'metrics':[{'date':'2026-01-01','video_views':12}]}
                 elif name == 'business/video/list':
-                    data = {'videos':[{'item_id':'987','caption':'organic'}],'has_more':True,'cursor':9007199254740997}
+                    data = {'videos':[{'item_id':'987','caption':'organic','thumbnail_url':'https://p16-common-sign.tiktokcdn-us.com/cover.jpg'}],'has_more':True,'cursor':9007199254740997}
                 elif name == 'business/comment/list':
                     data = {'comments':[{'comment_id':'321','text':'hello'}]}
                 elif name == 'business/video/settings':
@@ -273,7 +273,10 @@ def run(first, other, request, sql):
         for endpoint in ('videos','comments?video_id=987','privacy','insights'):
             assert request(base+'/'+endpoint,token=second)[0]==404
         sql(f"UPDATE business_accounts SET expires_at=now() WHERE id='{id}'")
-        assert request(base+'/videos',token=token)[1]['data']['cursor']=='9007199254740997'
+        listed=request(base+'/videos',token=token)[1]['data']
+        assert listed['cursor']=='9007199254740997'
+        cover_path=listed['videos'][0]['poster_url']
+        assert cover_path.startswith('/api/business/video-cover/') and 'tiktokcdn' not in cover_path
         assert calls.count('tt_user/oauth2/refresh_token')==1
         assert {'tt_user/oauth2/token','tt_user/oauth2/refresh_token','business/video/list'}<=set(proxied)
         assert request('/api/business/app','PUT',restricted,admin)[0]==200
@@ -281,6 +284,7 @@ def run(first, other, request, sql):
         assert request('/api/references/business/ads?connection='+grants['tto'],token=token)[0]==403
         assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
         assert request(base+'/videos',token=token)[0]==404
+        assert request(cover_path)[0]==404
         assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant],'proxy':{'mode':'direct'}},admin)[0]==200
         used=len(proxied)
         assert request(base+'/insights?days=7',token=token)[1]['data']['metrics'][0]['video_views']==12

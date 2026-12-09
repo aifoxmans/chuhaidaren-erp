@@ -5,10 +5,18 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MediaOwner {
+    Shop(Uuid),
+    BusinessAccount(Uuid),
+}
+
 #[derive(Serialize, Deserialize)]
 struct Ticket {
     tenant: Uuid,
-    shop: Uuid,
+    #[serde(flatten)]
+    owner: MediaOwner,
     url: String,
     poster: bool,
     until: i64,
@@ -24,12 +32,17 @@ fn cdn_url(raw: &str) -> bool {
             host == suffix || host.strip_suffix(suffix).is_some_and(|prefix| prefix.ends_with('.')))
 }
 
-pub(super) fn issue(secret: &str, tenant: Uuid, shop: Uuid, url: Option<&str>, poster: bool) -> Option<String> {
+pub(super) fn issue(secret: &str, tenant: Uuid, owner: MediaOwner, url: Option<&str>, poster: bool) -> Option<String> {
+    let path = match owner {
+        MediaOwner::Shop(_) => "/api/analytics/shop-video-file",
+        MediaOwner::BusinessAccount(_) if poster => "/api/business/video-cover",
+        MediaOwner::BusinessAccount(_) => return None,
+    };
     let url = url.filter(|v| v.len() <= 3000 && cdn_url(v))?;
-    let ticket = Ticket {tenant, shop, url:url.into(), poster, until:Utc::now().timestamp()+900};
+    let ticket = Ticket {tenant, owner, url:url.into(), poster, until:Utc::now().timestamp()+900};
     let payload = serde_json::to_string(&ticket).ok()?;
     let sealed = ai::encrypt_key(&format!("shop-video-cdn-v1:{secret}"), &payload);
-    Some(format!("/api/analytics/shop-video-file/{sealed}"))
+    Some(format!("{path}/{sealed}"))
 }
 
 fn open(secret: &str, sealed: &str) -> Option<Ticket> {
@@ -41,24 +54,22 @@ fn open(secret: &str, sealed: &str) -> Option<Ticket> {
 
 pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
     let t = open(&s.config.jwt_secret, &sealed).ok_or_else(|| ApiError::unauthorized("播放链接已过期，请重新打开视频"))?;
-    let proxy: Option<String> = sqlx::query_scalar(
-        "SELECT a.proxy_enc FROM shops s JOIN platform_apps a ON a.id=s.platform_app_id
-         WHERE s.tenant_id=$1 AND s.id=$2 AND s.status='authorized' AND a.status='active'"
-    ).bind(t.tenant).bind(t.shop).fetch_optional(&s.pool).await?
-        .ok_or_else(|| ApiError::not_found("店铺授权不可用"))?;
-    let shop_client = match proxy.as_deref() {
-        Some(p) => super::business_proxy::client_for(&s, Some(p))?,
-        None => s.business_http.clone(),
+    let (client, allow_direct_retry) = match t.owner {
+        MediaOwner::BusinessAccount(id) => {
+            let account = super::business::account(&s, t.tenant, id).await?;
+            account.check("video.list")?;
+            (account.client, false)
+        }
+        MediaOwner::Shop(id) => shop_client(&s, t.tenant, id).await?,
     };
     let read = |client: reqwest::Client| {
         let mut req = client.get(&t.url);
         if let Some(range) = headers.get(header::RANGE) { req = req.header(header::RANGE, range); }
         super::playback::upstream_file(req, None, t.poster)
     };
-    let (mut response, mime) = match read(shop_client).await {
+    let (mut response, mime) = match read(client).await {
         Ok(file) => file,
-        // Use the deployment media egress first and fall back to direct access only without a shop override.
-        Err(_) if proxy.is_none() => read(s.media_http.clone()).await?,
+        Err(_) if allow_direct_retry => read(s.media_http.clone()).await?,
         Err(error) => return Err(error),
     };
     let mime = if t.poster || matches!(mime.as_str(),"video/webm"|"video/quicktime") {mime.as_str()} else {"video/mp4"};
@@ -71,6 +82,16 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
     Ok(response)
 }
 
+async fn shop_client(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<(reqwest::Client, bool)> {
+    let proxy: Option<String> = sqlx::query_scalar(
+        "SELECT a.proxy_enc FROM shops s JOIN platform_apps a ON a.id=s.platform_app_id
+         WHERE s.tenant_id=$1 AND s.id=$2 AND s.status='authorized' AND a.status='active'"
+    ).bind(tenant).bind(id).fetch_optional(&s.pool).await?
+        .ok_or_else(|| ApiError::not_found("店铺授权不可用"))?;
+    let client = super::business_proxy::client_for(s, proxy.as_deref())?;
+    Ok((client, proxy.is_none()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,12 +99,21 @@ mod tests {
     #[test]
     fn only_official_cdn_urls_receive_scoped_tamper_checked_tickets() {
         let id = Uuid::nil();
-        let link = issue("test", id, id, Some("https://p16.tiktokcdn-us.com/cover"), true).unwrap();
+        let link = issue("test", id, MediaOwner::Shop(id), Some("https://p16.tiktokcdn-us.com/cover"), true).unwrap();
         let sealed = link.rsplit('/').next().unwrap();
         assert!(open("test",sealed).unwrap().poster);
         assert!(open("different",sealed).is_none());
+        let record = serde_json::to_value(open("test",sealed).unwrap()).unwrap();
+        assert_eq!(record["shop"], id.to_string());
+        let account = MediaOwner::BusinessAccount(id);
+        let cover = Some("https://p19-common-sign.tiktokcdn-us.com/cover");
+        assert!(issue("test", id, account, cover, false).is_none());
+        let link = issue("test", id, account, cover, true).unwrap();
+        assert!(link.starts_with("/api/business/video-cover/"));
+        let ticket = open("test",link.rsplit('/').next().unwrap()).unwrap();
+        assert!(matches!(ticket.owner, MediaOwner::BusinessAccount(a) if a == id));
         for url in ["https://nottiktokcdn-us.com/media","https://tiktokcdn-us.com.example.com/media","http://tiktokcdn.com/test","https://user@p16.tiktokcdn-us.com/"] {
-            assert!(issue("test",id,id,Some(url),false).is_none());
+            assert!(issue("test",id,MediaOwner::Shop(id),Some(url),false).is_none());
         }
     }
 }
