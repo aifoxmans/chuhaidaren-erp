@@ -55,3 +55,22 @@ export function metricSeries(days: VideoDay[], metric: DailyMetric) {
     ? values.reduce((sum, n) => sum + n, 0) : null;
   return {currency, values, total};
 }
+
+/** The provider ranks by performance. A page can contain no recent publications. */
+export async function collectShopVideos(load:(token:string)=>Promise<VideoPage>, progress:(count:number)=>void) {
+  const videos=new Map<string,ShopVideo>(), visited=new Set<string>();
+  let token='';
+  do {
+    if(visited.has(token)) throw Error('平台重复返回同一页，请刷新后重试。');
+    visited.add(token);
+    const page=await load(token);
+    for(const video of page.videos || []) if(video.id && !videos.has(video.id)) videos.set(video.id,video);
+    progress(videos.size);
+    token=page.next_page_token || '';
+  } while(token);
+  const stamp=(v:ShopVideo) => {
+    const raw=String(v.video_post_time ?? '');
+    return /^\d+$/.test(raw) ? Number(raw)*(raw.length<=10?1000:1) : Date.parse(raw.replace(' ','T')) || 0;
+  };
+  return [...videos.values()].sort((a,b)=>stamp(b)-stamp(a) || b.id.localeCompare(a.id));
+}

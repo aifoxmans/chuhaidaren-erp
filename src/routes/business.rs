@@ -786,7 +786,7 @@ pub async fn account(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Account>
     })
 }
 
-async fn sync_profile(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Value> {
+pub(super) async fn sync_profile(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Value> {
     let a = account(s, tenant, id).await?;
     let mut fields = Vec::new();
     for (scope, names) in [

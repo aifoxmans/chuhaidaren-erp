@@ -1,3 +1,4 @@
+import { AccountPicker, businessOption } from './AccountPicker';
 import { accountName, accountPath, type BusinessAccount } from './BusinessAccounts';
 import { PhoneFrame } from './PhonePreview';
 import { MaterialActions } from './MaterialActions';
@@ -267,7 +268,7 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
       {traffic ? <button type="button" aria-pressed={group==='account'} className={group==='account'?'active':''} onClick={()=>setGroup('account')}>账号热门作品</button> : <button type="button" aria-pressed={group==='product'} className={group==='product'?'active':''} onClick={()=>setGroup('product')}>当前商品</button>}
       <button type="button" aria-pressed={group==='market'} className={group==='market'?'active':''} disabled={!product?.shop_id && !marketShop} onClick={()=>setGroup('market')}>市场热榜</button>
     </div>
-    {group==='account' && eligible.length>0 && <label>参考账号 <select className="input" value={account?.id || ''} onChange={e=>setAccountId(e.target.value)}>{eligible.map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>)}</select></label>}
+    {group==='account' && eligible.length>0 && <div><label htmlFor="studio-reference-account">参考账号 </label><AccountPicker id="studio-reference-account" label="参考账号" value={account?.id || ''} onChange={setAccountId} options={eligible.map(businessOption)}/></div>}
     {refs.length > 0 && <div ref={rail} className="studio-references">{refs.map(r =>
       <article className="studio-reference-card" key={r.url}>
       <button type="button" className="studio-reference" title={r.title} aria-label={'预览 '+r.title} aria-haspopup="dialog" onClick={() => setSelected(r.url)}>

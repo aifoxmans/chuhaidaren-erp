@@ -2,13 +2,14 @@ import { ReferencePreview } from './StudioMedia';
 import { shopVideoReference, type StudioReference } from './studioReference';
 import { shortVideoTime } from './videoTime';
 import { MaterialIcon } from './StudioMaterialTile';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { request } from './api';
 import type { ContentPost, Shop } from './api';
 import { useRemote } from './BusinessAccounts';
 import { BusinessContent } from './BusinessContent';
 import { ErrorBox, Loading } from './components';
 import { csvText, dateRangeError, localDate } from './validation';
-import { displayMetric, displayRate, metricLabels, metricSeries } from './shopVideoMetrics';
+import { collectShopVideos, displayMetric, displayRate, metricLabels, metricSeries } from './shopVideoMetrics';
 import type { DailyMetric, ShopVideo, VideoOverview, VideoPage } from './shopVideoMetrics';
 import './shopVideoPerformance.css';
 
@@ -41,6 +42,7 @@ function Overview({query, start, end}: {query: string; start: string; end: strin
     .sort((a,b) => a.start_date.localeCompare(b.start_date));
   const {currency, values} = metricSeries(days, metric);
   const peak = Math.max(0, ...values.map(n => n ?? 0));
+  const labelWidth=currency?Math.max(32,...values.map(n=>n?displayMetric(n,currency).replace(currency,'').trim().length*7+10:0)):18;
   const index = days.findIndex(d => d.start_date === activeDate);
   const point = index < 0 ? days.length - 1 : index;
   return <section className="card sv-overview">
@@ -53,16 +55,16 @@ function Overview({query, start, end}: {query: string; start: string; end: strin
         </button>;
       })}</div>
       <div className="sv-trend">
-        <div className="sv-heading"><h4>每日{metricLabels[metric]}</h4>
+        <div className="sv-heading"><h4>每日{metricLabels[metric]}{currency && <small>（{currency}）</small>}</h4>
           <span className="sv-readout">{days[point].start_date} <b>{displayMetric(values[point], currency)}</b></span></div>
-        <div className="sv-plot" role="group" aria-label={'每日' + metricLabels[metric]}>
+        <div className="sv-chart-scroll"><div className="sv-plot" style={{minWidth:days.length*labelWidth}} role="group" aria-label={'每日' + metricLabels[metric]}>
           {days.map((day,i) => <button type="button" key={day.start_date} className={point === i ? 'selected' : ''}
             aria-label={day.start_date + '，' + metricLabels[metric] + ' ' + displayMetric(values[i], currency)}
             onMouseEnter={() => setActiveDate(day.start_date)} onFocus={() => setActiveDate(day.start_date)} onClick={() => setActiveDate(day.start_date)}>
-            {values[i] !== null && <i style={{height: (peak ? Math.max(0, values[i]!) / peak * 100 : 0) + '%'}}/>}
+            {values[i] !== null && <i style={{height: (peak ? Math.max(0, values[i]!) / peak * 100 : 0) + '%'}}>{currency && values[i] !== 0 && <b className="sv-bar-value">{values[i]!.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}</b>}</i>}
           </button>)}
         </div>
-        <div className="sv-axis"><span>{days[0].start_date}</span>{days.length > 1 && <span>{days[days.length-1].start_date}</span>}</div>
+        <div className="sv-axis" style={{minWidth:days.length*labelWidth}}><span>{days[0].start_date}</span>{days.length > 1 && <span>{days[days.length-1].start_date}</span>}</div></div>
       </div>
     </>}
   </section>;
@@ -85,18 +87,29 @@ function VideoDetails({video, preview}: {video: ShopVideo; preview:()=>void}) {
 }
 
 function VideoList({query, shopId, filename}: {query: string; shopId:string; filename: string}) {
-  const [tokens, setTokens] = useState(['']);
+  const [page, setPage] = useState(1);
+  const [report, setReport] = useState<{rows?:ShopVideo[];error?:string;scanned:number}>({scanned:0});
   const [preview, setPreview] = useState<StudioReference | null>(null);
   const [revision, setRevision] = useState(0);
-  const token = tokens[tokens.length-1];
-  const page = useRemote<VideoPage>('/api/analytics/shop-videos?posted_in_range=true&' + query + (token ? '&page_token=' + encodeURIComponent(token) : ''), revision);
-  const videos = page.data?.videos || [];
-  const next = page.data?.next_page_token;
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(1);
+    setReport({scanned:0});
+    collectShopVideos(async token => {
+      const cursor = token ? '&page_token=' + encodeURIComponent(token) : '';
+      return request<VideoPage>('/api/analytics/shop-videos?posted_in_range=true&'+query+cursor,{signal:controller.signal});
+    }, count => { if (!controller.signal.aborted) setReport({scanned:count}); })
+      .then(rows => {if (!controller.signal.aborted) setReport({rows,scanned:rows.length});})
+      .catch(error => {if (!controller.signal.aborted) setReport({scanned:0,error:error.message || '视频读取失败'});});
+    return () => controller.abort();
+  },[query,revision]);
+  const pageSize=20, all=report.rows || [], pages=Math.ceil(all.length/pageSize);
+  const videos=all.slice((page-1)*pageSize,page*pageSize);
   return <section className="card sv-list">
-    <header className="sv-heading"><div><h3>视频明细</h3><small>按作品发布日期筛选 · 本页 {videos.length} 条</small></div>
-      <button className="btn small" disabled={!videos.length} onClick={() => downloadCsv(filename + '-第' + tokens.length + '页.csv', videos.map(v => ({...v})))}>导出本页 CSV</button></header>
-    {page.error ? <LoadError message={page.error} retry={() => setRevision(n => n + 1)}/> : !page.data ? <Loading/> :
-      !videos.length ? <p className="sv-empty">{next?'本批没有在所选日期发布的视频，可继续查找下一页。':'本页没有在所选日期发布的带货视频。'}</p> :
+    <header className="sv-heading"><div><h3>视频明细</h3><small>按发布时间倒序{report.rows && ' · 共 '+all.length+' 条'}</small></div>
+      <button className="btn small" disabled={!videos.length} onClick={() => downloadCsv(filename + '-第' + page + '页.csv', videos.map(v => ({...v})))}>导出本页 CSV</button></header>
+    {report.error ? <LoadError message={report.error} retry={() => setRevision(n => n + 1)}/> : !report.rows ? <p role="status" className="sv-empty">{report.scanned ? '正在整理视频明细，已找到 '+report.scanned+' 条…' : '正在读取视频明细…'}</p> :
+      !videos.length ? <p className="sv-empty">所选日期内没有发布的带货视频。</p> :
       <div className="sv-table-scroll"><table className="sv-table">
         <thead><tr>{['视频 / 达人','归因成交额','观看次数','商品点击','SKU 订单','售出件数'].map(t => <th key={t} scope="col">{t}</th>)}</tr></thead>
         <tbody>{videos.map(v => <tr key={v.id}><td><VideoDetails video={v} preview={() => setPreview(shopVideoReference(v, shopId))}/></td>
@@ -105,9 +118,9 @@ function VideoList({query, shopId, filename}: {query: string; shopId:string; fil
         </tr>)}</tbody>
       </table></div>}
     {preview && <ReferencePreview key={preview.url} item={preview} onClose={()=>setPreview(null)}/>}
-    {(tokens.length > 1 || next) && <footer className="sv-pagination"><span>第 {tokens.length} 页</span>
-      <button className="btn small" disabled={tokens.length === 1} onClick={() => setTokens(tokens.slice(0,-1))}>上一页</button>
-      <button className="btn small" disabled={!next || tokens.includes(next)} onClick={() => next && setTokens([...tokens, next])}>下一页</button></footer>}
+    {pages > 1 && <footer className="sv-pagination"><span>第 {page} / {pages} 页</span>
+      <button className="btn small" disabled={page === 1} onClick={() => setPage(page-1)}>上一页</button>
+      <button className="btn small" disabled={page === pages} onClick={() => setPage(page+1)}>下一页</button></footer>}
   </section>;
 }
 

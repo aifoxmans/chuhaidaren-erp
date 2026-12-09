@@ -696,6 +696,7 @@ function qs(params: Record<string, string | number | undefined | null>): string 
 
 
 export interface ContentPost {
+  linked_product?: {id:string;title:string} | null;
   id: string;
   creator_id: string | null;
   kind: string;

@@ -206,6 +206,7 @@ pub async fn chat(state: &AppState, s: &AiSettings, system: &str, user: &str) ->
 
 pub async fn chat_content(state: &AppState, s: &AiSettings, system: &str, content: Value) -> Result<String, ApiError> {
     let base = gateway_base(s)?;
+    let stream = s.text_model.eq_ignore_ascii_case("muse-spark");
     let resp = state
         .http
         .post(format!("{base}/v1/chat/completions"))
@@ -213,6 +214,7 @@ pub async fn chat_content(state: &AppState, s: &AiSettings, system: &str, conten
         .json(&json!({
             "model": s.text_model,
             "max_tokens": 2048,
+            "stream": stream,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
@@ -221,9 +223,41 @@ pub async fn chat_content(state: &AppState, s: &AiSettings, system: &str, conten
         .send()
         .await
         .map_err(|e| ApiError::bad(format!("AI 网关请求失败: {e}")))?;
+    if stream && resp.status().is_success() && resp.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v|v.to_str().ok()).is_some_and(|v|v.starts_with("text/event-stream")) {
+        let mut resp = resp;
+        let mut buffer = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::bad("AI 网关响应中断，请重试"))? {
+            if buffer.len()+chunk.len()>2*1024*1024 { return Err(ApiError::bad("AI 网关响应过长")); }
+            buffer.extend_from_slice(&chunk);
+        }
+        let events = std::str::from_utf8(&buffer).map_err(|_| ApiError::bad("AI 网关返回无效文字"))?;
+        return streamed_chat_text(events, &s.api_key);
+    }
     let v = gateway_json(resp, &s.api_key).await?;
     extract_chat_content(&v)
         .ok_or_else(|| ApiError::bad("AI 网关响应缺少 choices[0].message.content"))
+}
+
+fn streamed_chat_text(events: &str, key: &str) -> Result<String, ApiError> {
+    let mut text = String::new();
+    let mut finished = false;
+    for line in events.lines().filter_map(|l| l.strip_prefix("data:").map(str::trim)) {
+        if line == "[DONE]" { finished=true; break; }
+        if line.is_empty() { continue; }
+        let frame: Value = serde_json::from_str(line).map_err(|_| ApiError::bad("AI 网关返回了无效的流式响应"))?;
+        if frame.get("error").is_some_and(|v| !v.is_null()) {
+            let detail=gateway_message(&frame,key).unwrap_or_else(||"模型暂不可用".into());
+            return Err(ApiError::bad(format!("AI 网关生成失败：{detail}")));
+        }
+        if let Some(delta)=frame.pointer("/choices/0/delta/content").and_then(Value::as_str) { text.push_str(delta); }
+        if let Some(reason)=frame.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+            if reason!="stop" { return Err(ApiError::bad("模型未完成文本生成，请缩短原文后重试")); }
+            finished=true;
+        }
+    }
+    if !finished || text.trim().is_empty() { return Err(ApiError::bad("AI 网关未返回完整文本，请重试")); }
+    Ok(text)
 }
 
 /// Extract assistant text from a chat-completions response, tolerating the
@@ -377,6 +411,15 @@ pub fn is_terminal(status: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn muse_stream_joins_content_and_rejects_incomplete_or_error_frames() {
+        let start = r#"data: {"choices":[{"delta":{"content":"旅行"}}]}"#;
+        let end = r#"data: {"choices":[{"delta":{"content":"包"},"finish_reason":"stop"}]}"#;
+        assert_eq!(super::streamed_chat_text(&format!(": keepalive\n{start}\n\n{end}\ndata: [DONE]"),"").unwrap(),"旅行包");
+        assert!(super::streamed_chat_text(start,"").is_err());
+        assert!(super::streamed_chat_text(&format!("{start}\ndata: {{\"error\":{{\"message\":\"unavailable\"}}}}"),"").is_err());
+    }
+
     use super::*;
 
     #[test]

@@ -1,3 +1,4 @@
+import { AccountPicker, businessOption, creatorOption } from '../AccountPicker';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, imgSrc } from '../api';
@@ -7,7 +8,7 @@ import { AiCopyLabel } from '../AiCopyLabel';
 import type { CaptionSource } from '../captionMedia';
 import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import '../studio.css';
-import { accountName, useRemote, type BusinessAccount, type Registry } from '../BusinessAccounts';
+import { useRemote, type BusinessAccount, type Registry } from '../BusinessAccounts';
 import { useStudioHistory } from '../useStudioHistory';
 import { useVideoDraft, VideoMaterials, VideoParameters } from '../StudioVideo';
 import { playbackPage, remixPrefix, type StudioReference } from '../studioReference';
@@ -345,10 +346,8 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
             </div>
             <div className="studio-publish-account">
               <label htmlFor="studio-account">发布账号</label>
-              <select id="studio-account" className="input" value={creator} onChange={e => setCreator(e.target.value)}>
-                <option value="">由运营分配</option>
-                {traffic ? accounts.filter(a=>a.ready && a.scopes.includes('video.publish')).map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>) : creators.map(c => <option key={c.id} value={c.id}>{c.nickname || c.username || c.creator_open_id}</option>)}
-              </select>
+              <AccountPicker id="studio-account" label="发布账号" value={creator} onChange={setCreator} empty="由运营分配"
+                options={traffic?accounts.filter(a=>a.ready && a.scopes.includes('video.publish')).map(businessOption):creators.map(creatorOption)}/>
               {!traffic && <><div className="studio-field-head"><AiCopyLabel id="studio-anchor" label="商品锚点" scope={product?.id} value={anchor} onApply={setAnchor} context={copyContext} limit={30} disabled={locked}/>
                 <small className="studio-count">{Array.from(anchor).length} / 30</small></div>
               <input id="studio-anchor" className="input" value={anchor} onChange={e => setAnchor(clip(e.target.value,30))}/></>}

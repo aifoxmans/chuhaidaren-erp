@@ -94,6 +94,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/business/accounts/:id", delete(routes::business::disconnect))
         .route("/business/accounts/:id/record", delete(routes::business::remove_record))
         .route("/business/authorize", post(routes::business::start))
+        .route("/business/accounts/:id/avatar", get(routes::account_avatar::business))
+        .route("/creators/:id/avatar", get(routes::account_avatar::creator))
         .route("/business/accounts/:id/profile", post(routes::business::profile))
         .route("/business/video-cover/:ticket", get(routes::shop_video_file::stream))
         .route("/business/accounts/:id/videos", get(routes::business_content::videos))

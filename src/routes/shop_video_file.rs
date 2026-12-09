@@ -22,7 +22,7 @@ struct Ticket {
     until: i64,
 }
 
-fn cdn_url(raw: &str) -> bool {
+pub(super) fn cdn_url(raw: &str) -> bool {
     let Ok(url) = Url::parse(raw) else { return false };
     let host = url.host_str().unwrap_or("");
     url.scheme() == "https" && url.username().is_empty() && url.password().is_none()

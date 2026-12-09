@@ -1,8 +1,9 @@
+import { AccountPicker, businessOption } from './AccountPicker';
 import { shortVideoTime } from './videoTime';
 import { AiCopyLabel } from './AiCopyLabel';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { accountName, accountPath, message, post, useRemote } from './BusinessAccounts';
+import { accountPath, message, post, useRemote } from './BusinessAccounts';
 import type { BusinessAccount, Registry } from './BusinessAccounts';
 import { ErrorBox, Loading, SafeImg } from './components';
 import { imgSrc } from './api';
@@ -139,7 +140,7 @@ export function BusinessContent({mode}:{mode:'comments'|'perf'}){
   const a=reg.data?.accounts.find(a=>a.id===chosen)||reg.data?.accounts.find(a=>a.ready)||reg.data?.accounts[0];
   return <section className="card biz-panel"><header className="biz-heading"><div><h3>{{comments:'账号作品评论',perf:'自然流量表现'}[mode]}</h3>
     <p>{{comments:'按作品查看、回复和管理评论。',perf:'查看账号与公开作品的 TikTok 指标。'}[mode]}</p></div>
-    {a && <select aria-label="运营账号" className="input" value={a.id} onChange={e=>setChosen(e.target.value)}>{reg.data?.accounts.map(v=><option key={v.id} value={v.id}>{accountName(v)}</option>)}</select>}</header>
+    {a && <AccountPicker label="运营账号" value={a.id} onChange={setChosen} options={(reg.data?.accounts || []).map(businessOption)}/>}</header>
     <ErrorBox message={reg.error||''}/>{!reg.data&&!reg.error&&<Loading/>}
     {reg.data && (!a || !a.ready ? <Prompt>{a?'当前账号需重新授权。':reg.data.configured?'连接 TikTok 账号后可在此操作。':'平台尚未配置 Business 开发者应用。'}</Prompt> :
       <Videos key={a.id+mode} a={a} comments={mode==='comments'}/>)}
