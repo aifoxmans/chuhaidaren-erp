@@ -19,6 +19,9 @@ async page => {
   posts.unshift({id:'archive-preview',kind:'video',caption:'归档视频样本',status:'pending_publish',created_at:'2026-01-02T00:00:00Z',payload:{studio:true,catalog_id:'product'}});
   let referenceReads=0, trafficSubmitted=0, planned=0, submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
     created_at:'2026-01-02T00:00:00Z',studio_input:{prompt:'生成视频样本'},result_url:origin+'/expired-result.webm'}], remixInput;
+  const failureText='参考图数量超出模型限制';
+  tasks.push({id:'failure-demo',kind:'video',status:'failed',input_ref:product.id,model:muse.id,created_at:'2026-01-03T00:00:00Z',studio_input:{prompt:'失败样本'},error:failureText});
+  let materialDeletes=0;
   let stallPreview=false, stalledRoute;
   const playerBase='https://www.tiktok.com/player/v1/';
   const resolveCalls=[];
@@ -72,7 +75,8 @@ async page => {
     else if(path==='/api/business/accounts')data={configured:true,accounts:[{id:'business',ready:true,profile:{username:'fixture'},scopes:['video.publish','video.upload']}]};
     else if(path==='/api/assets/works'){
       const available=new URL(req.url()).searchParams.get('usage')==='unused';
-      data={more:false,items:[{source:'post',id:available?'photo-new':'old-13',kind:'photo',title:available?'未使用图文':'历史图文 13',publishable:true,used:!available,created_at:'2026-01-01T00:00:00Z'}]};
+      data={more:false,items:[{source:'post',id:available?'photo-new':'old-13',kind:'photo',title:available?'未使用图文':'历史图文 13',publishable:true,used:!available,created_at:'2026-01-01T00:00:00Z'},
+        {source:'post',id:'archive-preview',kind:'video',title:'素材库视频',publishable:true,created_at:'2026-01-02T00:00:00Z'}]};
     }
     else if(path.startsWith('/api/assets/materials/post/'))data={id:path.split('/').pop(),kind:'photo',caption:'素材图文文案',urls:[product.main_image_url]};
     else if(path==='/api/business/accounts/business/privacy')data={privacy_level_options:['SELF_ONLY','PUBLIC_TO_EVERYONE'],comment_disabled:false};
@@ -106,6 +110,9 @@ async page => {
         }
       }else remixInput=input;
       data={id:input.request_id};
+    }
+    else if(path==='/api/assets/works/ai_task/failure-demo' && req.method()==='DELETE'){
+      materialDeletes++;tasks=tasks.filter(task=>task.id!=='failure-demo');data=true;
     }
     else if(path==='/api/ai/tasks')data={items:tasks};
     else if(path==='/api/ai/settings')data={base_url:'https://gateway.example',has_api_key:true,video_model:muse.id};
@@ -161,6 +168,19 @@ async page => {
   await candidate.click();
   await page.waitForURL(origin+'/content?product=product');
   const history=page.getByRole('complementary',{name:'历史创作素材'});
+  const failedRow=history.locator('.history-row').filter({hasText:'失败样本'});
+  const failureButton=failedRow.getByRole('button',{name:'失败',exact:true});
+  await failureButton.hover();
+  if(await failureButton.getAttribute('title')!==failureText)throw Error('Failure reason missing on hover');
+  await failureButton.click();
+  await failedRow.getByText(failureText,{exact:true}).waitFor();
+  page.once('dialog',d=>d.dismiss());
+  await failedRow.getByRole('button',{name:'删除创作素材'}).click();
+  if(materialDeletes!==0 || !await failedRow.isVisible())throw Error('Cancellation removed the work');
+  page.once('dialog',d=>d.accept());
+  await failedRow.getByRole('button',{name:'删除创作素材'}).click();
+  await failedRow.waitFor({state:'detached'});
+  if(materialDeletes!==1)throw Error('Expected one material deletion');
   const detailVideo=history.getByLabel('视频预览');
   for(const [title,source] of [['归档视频样本','archive/archive-preview'],['生成视频样本','generation/history-ai']]){
     await history.getByRole('button',{name:new RegExp(title)}).click();
@@ -213,6 +233,9 @@ async page => {
     if(!box || Math.abs(box.height - box.width * 16 / 9)>1)throw Error('Reference media must use a 9:16 frame');
   };
   await reference.click();
+  await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin});
+  await page.getByRole('dialog',{name:'参考视频预览'}).getByRole('button',{name:'复制作品链接'}).click();
+  if(await page.evaluate(()=>navigator.clipboard.readText())!=='https://www.tiktok.com/@shop/video/12345678901234567')throw Error('Copied link should open the original TikTok post');
   const player=page.locator('.studio-reference-view iframe');
   for(const width of [1440,390,320]){
     await page.setViewportSize({width,height:950});
@@ -447,8 +470,17 @@ async page => {
   await page.getByRole('button',{name:/从素材库选择作品/}).click();
   const library=page.getByRole('dialog',{name:'选择素材库作品'});
   if(await library.getByLabel('使用状态').inputValue()!=='unused')throw Error('Wrong default library filter');
+  const phone=library.getByRole('complementary',{name:'作品手机预览'});
+  await phone.getByAltText('素材图片 1').waitFor();
+  await library.getByRole('button',{name:/素材库视频/}).click();
+  await page.waitForFunction(()=>document.querySelector('.library-phone video')?.videoWidth>0);
+  if(await phone.getByAltText('素材图片 1').count() || !await library.isVisible())throw Error('Switching works must replace the preview inside the picker');
+  await library.getByRole('button',{name:'关闭'}).click();
+  await page.getByRole('button',{name:/从素材库选择作品/}).click();
+  await phone.getByAltText('素材图片 1').waitFor();
   await library.getByLabel('使用状态').selectOption('used');
   await library.getByRole('button',{name:/历史图文 13/}).click();
+  await library.getByRole('button',{name:'使用此作品'}).click();
   await page.getByLabel('作品文案',{exact:true}).waitFor();
   if(await page.getByLabel('作品文案',{exact:true}).inputValue()!=='素材图文文案' || !await page.getByRole('checkbox',{name:/带货作品/}).isDisabled())throw Error('Photo selection must use traffic fields');
   if(await page.getByLabel(/视频原片网址|图片网址/).count() || await page.getByRole('button',{name:'＋ 选择商品'}).count())throw Error('Library-only editor exposed legacy inputs');

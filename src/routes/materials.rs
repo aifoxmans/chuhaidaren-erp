@@ -73,7 +73,7 @@ async fn post_object(s: &AppState, tenant: Uuid, post: Uuid) -> ApiResult<Uuid> 
 
 pub async fn archive_next(s: &AppState) -> ApiResult<bool> {
     let task: Option<(Uuid, Uuid)> = sqlx::query_as("UPDATE ai_tasks SET archive_retry_at=now()+interval '15 minutes'
-        WHERE id=(SELECT id FROM ai_tasks WHERE media_object_id IS NULL AND studio_input IS NOT NULL AND gateway_task_id IS NOT NULL
+        WHERE id=(SELECT id FROM ai_tasks WHERE work_deleted_at IS NULL AND media_object_id IS NULL AND studio_input IS NOT NULL AND gateway_task_id IS NOT NULL
           AND kind='video' AND status IN ('completed','succeeded') AND (archive_retry_at IS NULL OR archive_retry_at<=now())
           ORDER BY archive_retry_at NULLS FIRST, created_at DESC FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING tenant_id,id").fetch_optional(&s.pool).await?;
@@ -230,7 +230,18 @@ pub async fn resolve(
     user: AuthUser,
     Path((source, id)): Path<(String, Uuid)>,
 ) -> Output {
+    {
+        let mut db=s.pool.acquire().await?;
+        super::assets::lock_work(&mut db,user.tenant_id,&source,id).await?;
+    }
     Ok(ok(library_material(&s, user.tenant_id, &source, id).await?.0))
+}
+
+pub async fn task_material(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> Output {
+    let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM content_posts WHERE id=$1 AND tenant_id=$2 AND task_deleted_at IS NULL)")
+        .bind(id).bind(user.tenant_id).fetch_one(&s.pool).await?;
+    if !found {return Err(ApiError::not_found("找不到运营任务"));}
+    Ok(ok(library_material(&s,user.tenant_id,"post",id).await?.0))
 }
 
 pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, id: Uuid) -> ApiResult<(Value, Option<Uuid>)> {
@@ -344,7 +355,7 @@ pub async fn upload(State(s): State<AppState>, user: AuthUser, mut fields: Multi
             .map_err(|_| ApiError::bad("请上传 JPG、WebP 图片或 MP4、MOV、WebM 视频"))?,
     };
     let id = media_store::store(&s, user.tenant_id, mime, bytes).await?;
-    sqlx::query("INSERT INTO library_uploads(object_id,title) VALUES($1,$2) ON CONFLICT(object_id) DO NOTHING")
+    sqlx::query("INSERT INTO library_uploads(object_id,title) VALUES($1,$2) ON CONFLICT(object_id) DO UPDATE SET title=EXCLUDED.title,created_at=now(),work_deleted_at=NULL WHERE library_uploads.work_deleted_at IS NOT NULL")
         .bind(id).bind(title).execute(&s.pool).await?;
     resolve(State(s), user, Path(("upload".into(), id))).await
 }

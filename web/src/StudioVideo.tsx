@@ -1,3 +1,4 @@
+import { CopyWorkLink, sourceWorkLink } from './WorkActions';
 import { useEffect, useRef, useState } from 'react';
 import { closestCenter, DndContext, KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
@@ -311,7 +312,7 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
     {error && !dialog && <div className="alert error" role="alert">{error}</div>}
     {dialog && <div className="modal-mask studio-material-mask" onClick={closeDialog}>
       <div ref={panel} className="modal studio-material-dialog" aria-label={title} onClick={e=>e.stopPropagation()}>
-        <header><h3>{title}</h3><button type="button" className="studio-dialog-close" aria-label="关闭" onClick={closeDialog}><MaterialIcon name="close"/></button></header>
+        <header><h3>{title}</h3>{preview && (dialog==='preview' || dialog==='original') && <CopyWorkLink url={sourceWorkLink(preview.reference?.url || preview.url,preview.reference?.videoId,preview.reference?.shareUrl) || preview.reference?.sourceLink || ''}/>}<button type="button" className="studio-dialog-close" aria-label="关闭" onClick={closeDialog}><MaterialIcon name="close"/></button></header>
         {dialog==='preview' && preview && (preview.kind==='video'?<video src={preview.url} controls autoPlay playsInline/>:<audio src={preview.url} controls autoPlay/>)}
         {dialog==='original' && preview?.reference && <>
           <p className="studio-original-note">《{preview.reference.title}》的榜单仅提供播放页。可上传原片或填写视频文件直链。</p>

@@ -12,6 +12,7 @@ export interface StudioReference {
   author?: string;
   shopId?: string;
   shareUrl?: string;
+  sourceLink?: string;
   prompt?: string;
   productIds?: string[];
   alternatives?: string[];

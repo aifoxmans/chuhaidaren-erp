@@ -1,3 +1,4 @@
+import { CopyWorkLink, sourceWorkLink } from '../WorkActions';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
 import type { OppFavorite, Shop } from '../api';
@@ -534,6 +535,8 @@ export default function Trending() {
               </details>
             </div>
             <div className="sc-drawer-foot">
+              {detail.kind==='lives' && <CopyWorkLink url={sourceWorkLink(String(detail.raw.share_url || detail.raw.live_url || ''))}/>}
+              {detail.kind==='videos' && <CopyWorkLink url={sourceWorkLink(String(detail.raw.share_url || detail.raw.video_url || ''),String(detail.raw.video_id || detail.raw.id || ''))}/>}
               {rankingSourceUrl(detail.raw, detail.kind) && <a className="btn" href={rankingSourceUrl(detail.raw, detail.kind)} target="_blank" rel="noopener noreferrer">{detail.kind === 'videos' ? '在 TikTok 查看视频 ↗' : '查看 TikTok 主页 ↗'}</a>}
               <button className="btn" onClick={() => setDetail(null)}>
                 关闭

@@ -114,6 +114,7 @@ pub async fn create(
         "ai_generated":material["ai_generated"],"photo_object":if kind=="photo" {object} else {None},
         "image_urls":if kind=="photo" {material["urls"].clone()} else {Value::Null}});
     let mut tx = s.pool.begin().await?;
+    super::assets::lock_work(&mut tx,tenant,&p.source,p.material_id).await?;
     let inserted=sqlx::query("INSERT INTO content_posts (id,tenant_id,creator_id,kind,caption,product_id_external,anchor_title,status,payload,precheck_status)
         VALUES($1,$2,$3,$4,$5,$6,$7,'pending_publish',$8,$9) ON CONFLICT(id) DO NOTHING")
         .bind(p.request_id).bind(tenant).bind(p.creator_id).bind(kind).bind(p.caption.trim()).bind(p.product_id.trim()).bind(p.anchor.trim())
@@ -173,7 +174,7 @@ pub(super) async fn operate(
     creator: Option<Uuid>,
     business: Option<Uuid>,
 ) -> ApiResult<()> {
-    let row:Option<(String,String,String,Value)>=sqlx::query_as("SELECT kind,caption,status,payload FROM content_posts WHERE id=$1 AND tenant_id=$2 AND payload->>'studio'='true'")
+    let row:Option<(String,String,String,Value)>=sqlx::query_as("SELECT kind,caption,status,payload FROM content_posts WHERE id=$1 AND tenant_id=$2 AND task_deleted_at IS NULL AND payload->>'studio'='true'")
         .bind(id).bind(tenant).fetch_optional(&s.pool).await?;
     let (kind, caption, status, data) = row.ok_or_else(|| ApiError::not_found("找不到运营任务"))?;
     if data["flow"] != "traffic" {

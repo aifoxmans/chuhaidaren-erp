@@ -386,3 +386,11 @@
 .studio-disclosure strong { font-size: 15px; }
 .studio-disclosure span { font-size: 12px; color: #397165; }
 .studio-reference-disclosure .studio-shelf { border-top: 1px solid #dae4df; margin-top: 12px; padding-top: 10px; }
+
+.studio-history-list .history-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; border-bottom:1px solid #e1e9e4; }
+.studio-history-list .history-open { width:100%; border:0; min-width:0; padding:9px 2px; }
+.history-row-actions { display:flex; align-items:center; gap:3px; }
+.studio-history-list button.work-delete,.studio-history-list button.failure-trigger { display:inline-grid; grid-template-columns:auto; place-items:center; gap:0; padding:4px; width:auto; min-width:26px; height:29px; border:0; border-radius:5px; }
+.history-row .work-delete:hover { color:#a63c2c; background:#fff2eb; }
+.history-reason { grid-column:1/-1; margin:0 2px 9px; padding:8px 10px; border-radius:6px; background:#fff1ec; color:#8a3429; font-size:12px; overflow-wrap:anywhere; }
+.history-detail-actions { display:flex; justify-content:flex-end; gap:6px; }.history-detail-actions .badge { margin-right:auto; }

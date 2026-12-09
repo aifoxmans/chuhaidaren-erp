@@ -645,7 +645,7 @@ pub async fn enqueue(
     };
     super::content_plan::check_business_account(&state, tenant, m.business_account_id).await?;
     if m.mode == "ai" {
-        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_tasks WHERE tenant_id=$1 AND id=$2 AND input_ref IS NOT DISTINCT FROM $3 AND studio_input IS NOT NULL AND kind='video' AND status IN ('completed','succeeded'))")
+        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_tasks WHERE tenant_id=$1 AND id=$2 AND work_deleted_at IS NULL AND input_ref IS NOT DISTINCT FROM $3 AND studio_input IS NOT NULL AND kind='video' AND status IN ('completed','succeeded'))")
             .bind(tenant).bind(m.ai_task_id).bind(m.product_id.map(|id| id.to_string())).fetch_one(&state.pool).await?;
         if !owned {
             return Err(ApiError::bad("该创作模式的 AI 视频尚未完成"));
@@ -670,6 +670,7 @@ pub async fn enqueue(
     let mime = video_type(&bytes)?;
     let object = crate::media_store::store(&state, tenant, mime, bytes.into()).await?;
     let mut tx = state.pool.begin().await?;
+    if let Some(task)=m.ai_task_id { super::assets::lock_work(&mut tx, tenant, "ai_task", task).await?; }
     let inserted = sqlx::query("INSERT INTO content_posts (id,tenant_id,creator_id,kind,caption,product_id_external,anchor_title,status,payload,cover_url,precheck_status)
         VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_publish',$8,$9,$10) ON CONFLICT(id) DO NOTHING")
         .bind(m.request_id).bind(tenant).bind(m.creator_id).bind("video").bind(m.title.trim()).bind(external).bind(m.anchor.trim()).bind(payload)
@@ -754,7 +755,7 @@ pub(crate) async fn process(
     }
     let mut tx = state.pool.begin().await?;
     let mut row: QueuedVideo = sqlx::query_as("SELECT creator_id,caption,product_id_external,anchor_title,file_id,precheck_status,precheck_task_id,payload
-        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' AND COALESCE(payload->>'flow','shoppable')='shoppable' FOR UPDATE NOWAIT")
+        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND task_deleted_at IS NULL AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' AND COALESCE(payload->>'flow','shoppable')='shoppable' FOR UPDATE NOWAIT")
         .bind(id).bind(tenant).fetch_optional(&mut *tx).await.map_err(|e| {
             if e.as_database_error().and_then(|d| d.code()).as_deref()==Some("55P03") { ApiError::bad("另一项操作正在处理该任务，请稍后刷新") } else { e.into() }
         })?.ok_or_else(|| ApiError::bad("任务已处理或不可发布"))?;

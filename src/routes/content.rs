@@ -340,6 +340,7 @@ pub async fn retired_photo_task(_: AuthUser) -> ApiResult<Json<Value>> {
 
 #[derive(Deserialize)]
 pub struct ListPostsQuery {
+    #[serde(default)] pub history: bool,
     pub flow: Option<String>,
     pub status: Option<String>,
     pub kind: Option<String>,
@@ -363,7 +364,7 @@ pub async fn list_posts(
                    (NULLIF(c.payload->>'shop_id','') IS NULL OR p.shop_id::text=c.payload->>'shop_id')))
              ) m WHERE m.exact OR m.candidates=1 LIMIT 1) AS linked_product
              FROM content_posts c
-             WHERE tenant_id = $1
+             WHERE tenant_id = $1 AND (CASE WHEN $8 THEN c.work_deleted_at IS NULL AND COALESCE(c.payload->>'mode','')<>'library' ELSE c.task_deleted_at IS NULL END)
                AND ($2::text IS NULL OR status = $2)
                AND ($3::text IS NULL OR kind = $3)
                AND ($4::uuid IS NULL OR payload->>'catalog_id'=$4::uuid::text OR
@@ -376,7 +377,7 @@ pub async fn list_posts(
         .bind(q.kind.as_deref())
         .bind(q.product_id)
         .bind(q.offset.unwrap_or(0).max(0))
-        .bind(q.tiktok_video_id.as_deref()).bind(q.flow.as_deref())
+        .bind(q.tiktok_video_id.as_deref()).bind(q.flow.as_deref()).bind(q.history)
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(rows
@@ -390,6 +391,13 @@ pub async fn list_posts(
             "created_at": r.13, "linked_product": r.14
         }))
         .collect::<Vec<_>>()))
+}
+
+pub async fn delete_task(State(s): State<AppState>, user: AuthUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
+    let result=sqlx::query("UPDATE content_posts SET task_deleted_at=COALESCE(task_deleted_at,now()) WHERE id=$1 AND tenant_id=$2")
+        .bind(id).bind(user.tenant_id).execute(&s.pool).await?;
+    if result.rows_affected()==0 { return Err(ApiError::not_found("找不到运营任务")); }
+    Ok(ok(true))
 }
 
 /// Query the platform for one post's status and persist it. Shared by the

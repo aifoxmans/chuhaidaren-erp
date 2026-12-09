@@ -895,3 +895,13 @@ button.co-product-thumb { cursor: zoom-in; }
   .product-phone-content { display: none; }
   .product-phone-content.expanded { display: block; padding-top: 12px; }
 }
+
+.work-icon-action { flex:none; display:inline-grid; place-items:center; box-sizing:border-box; width:32px; height:32px; padding:6px; border:1px solid #d4dfd9; background:white; border-radius:7px; color:#466457; cursor:pointer; }
+.work-icon-action svg { width:16px; height:16px; }
+.work-icon-action:hover,.work-icon-action:focus-visible { color:#096f60; border-color:#7db3a6; background:#edf8f3; }
+.work-icon-action.work-delete:hover,.work-icon-action.work-delete:focus-visible { background:#fff3ef; color:#a63427; border-color:#dcafa5; }
+.work-icon-action:disabled { opacity:.5; cursor:default; }
+.work-link-action,.history-detail-actions { display:inline-flex; align-items:center; gap:6px; }
+.work-link-action small { color:#196650; font-size:11px; white-space:nowrap; }
+.work-link-action input { width:9em; max-width:18vw; }
+.studio-reference-view header h3,.work-preview-panel header h2,.studio-material-dialog header h3 { margin-right:auto; }

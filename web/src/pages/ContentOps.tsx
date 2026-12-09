@@ -1,3 +1,4 @@
+import { CopyWorkLink, DeleteAction, sourceWorkLink } from '../WorkActions';
 import { AccountAvatar, AccountPicker, businessOption, creatorOption } from '../AccountPicker';
 import { shortVideoTime } from '../videoTime';
 import { ShopVideoPerformance } from '../ShopVideoPerformance';
@@ -483,6 +484,8 @@ function PublishTab(props: {
                         </button>
                       )}
                       {!p.tiktok_video_id && !(p.payload?.studio && p.status==='pending_publish') && <button className="btn small" onClick={()=>setPreviewPost(p)}>预览</button>}
+                      <DeleteAction label="删除运营任务" confirmText={'删除运营任务「'+title+'」？创作素材和已提交到平台的作品将保留。'} disabled={!!busy} onError={setError}
+                        remove={async()=>{setBusy(p.id);setError('');try{await api.deleteTask(p.id);await reload();setSuccess('运营任务已删除。');}finally{setBusy('');}}}/>
                     </div></td>
                   </tr>;
                 })}
@@ -544,11 +547,11 @@ function PublishTab(props: {
           <div className="sc-drawer-mask" onClick={() => setPreviewPost(null)} />
           <div ref={previewRef} aria-label="内容手机预览" className="sc-drawer" style={{ width: 400 }}>
             <div className="sc-drawer-head">
-              <span>手机端展示效果</span>
+              <span>手机端展示效果</span><CopyWorkLink url={sourceWorkLink(previewPost.payload?.source_url,previewPost.tiktok_video_id)}/>
               <button className="btn" onClick={() => setPreviewPost(null)}>×</button>
             </div>
             <div className="sc-drawer-body">
-              {previewPost.payload?.studio ? <><PostMedia key={previewPost.id} post={previewPost}/><h3>{previewPost.caption}</h3><p>{previewPost.payload.flow==='traffic'?'自然流量作品':[previewPost.payload.shop_name,previewPost.anchor_title].filter(Boolean).join(' · ')}</p></> : <ContentPhonePreview
+              {previewPost.payload?.studio ? <><PostMedia key={previewPost.id} post={previewPost} task/><h3>{previewPost.caption}</h3><p>{previewPost.payload.flow==='traffic'?'自然流量作品':[previewPost.payload.shop_name,previewPost.anchor_title].filter(Boolean).join(' · ')}</p></> : <ContentPhonePreview
                 coverUrl={previewPost.cover_url ?? undefined}
                 caption={previewPost.caption || previewPost.anchor_title || ''}
                 authorName={creatorName(creatorById.get(previewPost.creator_id || ''))}
