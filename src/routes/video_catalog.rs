@@ -179,11 +179,27 @@ pub fn interpret(rows: &[Value], pricing: &Value) -> Vec<Profile> {
         .filter_map(|r| Some((r["id"].as_str().or_else(|| r["model_name"].as_str())?, r)))
         .collect();
     for (id, row) in ordered {
-        let meta = metadata.get(id).copied().unwrap_or(row);
+        let (base, resolution) = split_id(id);
+        // Older gateway IDs share the public alias's description and branding.
+        // Keep the authorized ID itself for submission.
+        let public = match base {
+            "doubao-seedance-2-0-260128" => Some("sd-2-0"),
+            "doubao-seedance-2-0-fast-260128" => Some("sd-2-0-fast"),
+            "doubao-seedance-2-0-mini-260615" => Some("sd-2-0-mini"),
+            "happyhorse-1.0-t2v" | "happyhorse-1.0-i2v" | "happyhorse-1.0-r2v" => {
+                Some("happyhorse-1.0")
+            }
+            _ => None,
+        };
+        let alias = public.map(|name| format!("{}{}", name, &id[base.len()..]));
+        let meta = metadata
+            .get(id)
+            .or_else(|| alias.as_deref().and_then(|name| metadata.get(name)))
+            .copied()
+            .unwrap_or(row);
         if !video(row, id, meta) {
             continue;
         }
-        let (base, resolution) = split_id(id);
         let group = groups
             .entry(base.to_owned())
             .or_insert_with(|| profile(base));

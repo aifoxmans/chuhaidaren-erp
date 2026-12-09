@@ -70,13 +70,14 @@ def run(base, request, sql, tenant, token, other_token, product):
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == '/v1/models':
-                self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'sd-2-5-1080p', 'minimax-h3', 'minimax-h3-768p', 'gemini-omni', 'ci-text']]})
+                self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'sd-2-5-1080p', 'doubao-seedance-2-0-260128-1080p', 'minimax-h3', 'minimax-h3-768p', 'gemini-omni', 'ci-text']]})
             elif path == '/api/pricing':
                 self.reply({'data': [
                     {'model_name':'sd-2-5-1080p','description':'参考音频 2～30 秒；支持生成 4～18 秒视频。','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'sd-2-5','description':'支持生成 4~30 秒','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'minimax-h3','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
                     {'model_name':'minimax-h3-768p','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
+                    {'model_name':'sd-2-0-1080p','description':'生成 4～15 秒','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'public-only-video','tags':'视频'}],
                     'vendors':[{'id':1,'name':'字节跳动','icon':'Doubao.Color'},{'id':2,'name':'MiniMax','icon':'Minimax.Color'}]})
             elif path in ('/affiliate_creator/202405/showcases/products', '/affiliate_creator/202509/shop_products'):
@@ -213,6 +214,8 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert 'public-only-video' not in profiles and 'sd-2-5-1080p' not in profiles
         sd = profiles['sd-2-5']
         assert sd['images'] == 30 and sd['vendor'] == '字节跳动' and sd['icon'] == sd['vendor_icon'] == 'Doubao.Color'
+        alias = profiles['doubao-seedance-2-0-260128']
+        assert alias['vendor'] == sd['vendor'] and alias['variants'] == [{'model':'doubao-seedance-2-0-260128-1080p','resolution':'1080p','durations':list(range(4,16))}]
         assert sd['resolutions'] == ['720p','1080p'] and sd['variants'][1]['durations'] == list(range(4,19))
         assert profiles['minimax-h3']['resolutions'] == ['768p','2k']
         if Path('target/debug/chuhaidaren-erp').is_file():

@@ -126,6 +126,12 @@ pub fn profile(id: &str) -> Profile {
     {
         modes.push("text");
     }
+    match name.as_str() {
+        "happyhorse-1.0-t2v" => modes = vec!["text"],
+        "happyhorse-1.0-i2v" => modes = vec!["frames"],
+        "happyhorse-1.0-r2v" => modes = vec!["reference"],
+        _ => {}
+    }
     Profile {
         id: id.to_owned(),
         durations,
