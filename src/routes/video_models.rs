@@ -1,3 +1,4 @@
+use super::video_catalog::{self, Variant};
 use crate::{
     ai,
     auth::AuthUser,
@@ -7,7 +8,6 @@ use crate::{
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, time::Duration};
 
 const PRESETS: &[&str] = &[
     "muse-video",
@@ -44,7 +44,11 @@ pub struct Profile {
     pub id: String,
     pub durations: Vec<u8>,
     pub ratios: Vec<&'static str>,
-    pub resolutions: Vec<&'static str>,
+    pub resolutions: Vec<String>,
+    pub vendor: String,
+    pub vendor_icon: String,
+    pub icon: String,
+    pub variants: Vec<Variant>,
     pub modes: Vec<&'static str>,
     pub frames: usize,
     pub images: usize,
@@ -56,7 +60,7 @@ pub struct Profile {
 }
 
 fn seedance(id: &str) -> bool {
-    id.contains("seedance") || id.contains("sd-2-5")
+    id.contains("seedance") || id.starts_with("sd-2-")
 }
 
 pub fn profile(id: &str) -> Profile {
@@ -86,6 +90,20 @@ pub fn profile(id: &str) -> Profile {
         (vec![4, 6, 8, 10], 2, 7, 0, 0, 7)
     } else if name.contains("grok") {
         (vec![6, 10, 12, 16, 20, 30], 0, 3, 0, 0, 3)
+    } else if name == "vidu-q4" {
+        ((3..=16).collect(), 0, 15, 0, 3, 18)
+    } else if name.starts_with("wan-3.0") {
+        ((2..=30).collect(), 0, 10, 5, 5, 20)
+    } else if name == "happywan" {
+        ((4..=45).collect(), 2, 50, 10, 10, 70)
+    } else if name == "magi-2" {
+        ((4..=30).collect(), 2, 10, 5, 5, 20)
+    } else if name == "minimax-h3" {
+        ((5..=15).collect(), 0, 1, 0, 1, 2)
+    } else if name.starts_with("hailuo-2.3") {
+        (vec![6, 10], 1, 0, 0, 0, 0)
+    } else if name.starts_with("kling-4.") {
+        ((4..=30).collect(), 2, 10, 5, 1, 16)
     } else if name.contains("vidu") {
         ((5..=15).collect(), 2, 1, 0, 0, 1)
     } else if name.contains("kling") && name.contains("o3") {
@@ -102,17 +120,12 @@ pub fn profile(id: &str) -> Profile {
     if frames > 0 {
         modes.push("frames");
     }
-    if !(name.contains("veo") && name.contains("components")) {
+    if !(name.contains("veo") && name.contains("components"))
+        && name != "vidu-q4"
+        && !name.starts_with("hailuo-2.3")
+    {
         modes.push("text");
     }
-    let (ratios, resolutions) = if name.contains("muse-video") {
-        (
-            vec!["9:16", "16:9", "1:1", "3:4", "4:3"],
-            vec!["720p", "1080p", "4k"],
-        )
-    } else {
-        (vec!["9:16", "16:9"], vec!["720p"])
-    };
     Profile {
         id: id.to_owned(),
         durations,
@@ -126,73 +139,40 @@ pub fn profile(id: &str) -> Profile {
             max_images: 5,
         }),
         modes,
-        ratios,
-        resolutions,
+        ratios: vec!["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+        resolutions: vec![],
+        vendor: String::new(),
+        vendor_icon: String::new(),
+        icon: String::new(),
+        variants: vec![],
     }
 }
 
 pub async fn catalog(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
     let s = ai::load_settings(&state, user.tenant_id).await?;
-    let mut ids = BTreeSet::new();
-    let mut listed = false;
-    if !s.api_key.is_empty() && !s.base_url.is_empty() {
-        let response = state
-            .http
-            .get(format!("{}/v1/models", s.base_url.trim_end_matches('/')))
-            .bearer_auth(&s.api_key)
-            .timeout(Duration::from_secs(6))
-            .send()
-            .await;
-        if let Ok(r) = response.and_then(|r| r.error_for_status()) {
-            if let Ok(data) = r.json::<Value>().await {
-                if let Some(rows) = data["data"].as_array() {
-                    listed = true;
-                    for row in rows {
-                        let Some(id) = row["id"].as_str() else {
-                            continue;
-                        };
-                        let name = id.to_lowercase();
-                        let tagged = ["supported_endpoint_types", "output_modalities"]
-                            .iter()
-                            .any(|k| {
-                                row[*k].as_array().is_some_and(|a| {
-                                    a.iter()
-                                        .any(|v| v.as_str().is_some_and(|s| s.contains("video")))
-                                })
-                            });
-                        if tagged
-                            || name == "gemini-omni"
-                            || [
-                                "video",
-                                "seedance",
-                                "sd-2-5",
-                                "sora",
-                                "veo",
-                                "hailuo",
-                                "happyhorse",
-                                "vidu",
-                                "kling",
-                            ]
-                            .iter()
-                            .any(|k| name.contains(k))
-                        {
-                            ids.insert(id.to_owned());
-                        }
-                    }
-                }
-            }
+    let (models, listed) = load(&state.http, &s).await;
+    Ok(ok(
+        json!({"models": models, "source": if listed { "gateway" } else { "presets" }}),
+    ))
+}
+
+pub async fn load(client: &reqwest::Client, settings: &ai::AiSettings) -> (Vec<Profile>, bool) {
+    if !settings.api_key.is_empty() && !settings.base_url.is_empty() {
+        if let Ok(models) =
+            video_catalog::fetch(client, &settings.base_url, Some(&settings.api_key)).await
+        {
+            return (models, true);
         }
     }
-    if !listed {
-        ids.extend(PRESETS.iter().map(|s| s.to_string()));
+    let mut ids = PRESETS.to_vec();
+    if !settings.video_model.is_empty() {
+        ids.push(settings.video_model.trim());
     }
-    if !s.video_model.trim().is_empty() {
-        ids.insert(s.video_model.clone());
-    }
-    let models: Vec<_> = ids.iter().map(|id| profile(id)).collect();
-    Ok(ok(
-        json!({"models":models,"source":if listed {"gateway"} else {"presets"}}),
-    ))
+    let rows = ids
+        .iter()
+        .map(|id| json!({"id":id, "output_modalities":["video"]}))
+        .collect::<Vec<_>>();
+    (video_catalog::interpret(&rows, &Value::Null), false)
 }
 
 impl Profile {
@@ -204,9 +184,12 @@ impl Profile {
         duration: u8,
         assets: &[Asset],
     ) -> ApiResult<()> {
+        if self.id == "vidu-q4" && !assets.iter().any(|a| a.kind == "image") {
+            return Err(ApiError::bad("Vidu Q4 至少需要一张参考图"));
+        }
         if !self.modes.contains(&mode)
             || !self.ratios.contains(&ratio)
-            || !self.resolutions.contains(&resolution)
+            || !self.resolutions.iter().any(|v| v == resolution)
             || !self.durations.contains(&duration)
         {
             return Err(ApiError::bad("该模型不支持所选生成方式或参数"));

@@ -2,10 +2,15 @@
 async page => {
   const origin = 'http://127.0.0.1:5173';
   const product = { id:'product', title:'Studio fixture', main_image_url:origin+'/fixture-product.svg', shop_id:'shop',shop_name:'Fixture shop',tiktok_product_id:'12345',images:[],skus:[] };
+  async function chooseModel(id) {
+    await page.getByRole('button',{name:'视频模型',exact:true}).click();
+    await page.getByRole('option',{name:new RegExp('^'+id+'(?: 默认)?$')}).click();
+  }
   const creator = { id:'creator',nickname:'Fixture creator' };
   const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:3,videos:0,audio:0,total:3};
   const omni={...muse,id:'gemini-omni',images:7,videos:1,total:7,video_edit:{min_images:1,max_images:5}};
-  const seedance = {...muse,id:'sd-2-5',frames:2,images:30,videos:10,audio:10,total:50};
+  const seedance = {...muse,id:'sd-2-5',vendor:'字节跳动',vendor_icon:'Doubao.Color',icon:'Doubao.Color',
+    variants:[{model:'sd-2-5',resolution:'720p',durations:[5,15,30]},{model:'sd-2-5-1080p',resolution:'1080p',durations:[6,8]}],frames:2,images:30,videos:10,audio:10,total:50};
   const productImages = Array.from({length:4},(_,i)=>product.main_image_url+'?gallery='+i);
   let multiImageProduct=true;
   const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
@@ -213,7 +218,19 @@ async page => {
   await page.getByRole('button',{name:'关闭预览'}).click();
   const script=page.getByRole('textbox',{name:'视频脚本',exact:true}), modeChoice=page.getByLabel('生成方式');
   const usage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
-  await page.getByLabel('视频模型').selectOption(seedance.id);
+  await chooseModel(seedance.id);
+  const seconds=page.getByLabel('时长',{exact:true}), resolution=page.getByLabel('分辨率',{exact:true});
+  if(await seconds.inputValue()!=='15')throw Error('Expected 15 seconds by default');
+  await resolution.selectOption('1080p');
+  if(await seconds.inputValue()!=='6' || await seconds.locator('option').count()!==2)throw Error('Expected HD variant durations');
+  await resolution.selectOption('720p');
+  if(await seconds.inputValue()!=='15')throw Error('Expected to restore preferred duration');
+  await page.getByRole('button',{name:'视频模型',exact:true}).click();
+  await page.getByRole('group',{name:'字节跳动'}).getByRole('option',{name:seedance.id}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'同步模型',exact:true}).click();
+  await page.getByRole('button',{name:'同步模型',exact:true}).waitFor();
+
   await usage.getByRole('img',{name:'图片 1/30'}).waitFor();
   await usage.getByRole('img',{name:'音频 0/10'}).waitFor();
   if(resolveCalls.length)throw Error('Browsing or unsupported models triggered paid extraction');
@@ -261,7 +278,7 @@ async page => {
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await generation;
   if(remixInput.prompt!==prefix || remixInput.assets[1]?.url!==clipUrl)throw Error('Incorrect resolved remix payload');
-  await page.getByLabel('视频模型').selectOption(omni.id);
+  await chooseModel(omni.id);
   await page.getByRole('button',{name:'复刻 Extractable reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?resolved=1'));
   if(await script.inputValue()!==direction+'\n\n保留原有脚本' || !await generate.isEnabled())throw Error('Resolved video must retain the script and unlock generation');
@@ -270,7 +287,7 @@ async page => {
   const extracted=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
   await generate.click();await extracted;
   if(remixInput.model!==omni.id || remixInput.assets[1]?.url!==clipUrl+'?resolved=1' || resolveCalls.filter(url=>url===playerBase+'7713404436013518093').length!==1)throw Error('Resolved material did not reach generation exactly once');
-  await page.getByLabel('视频模型').selectOption(seedance.id);
+  await chooseModel(seedance.id);
   await page.getByRole('button',{name:'复刻 Archived reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
   if(!await generate.isEnabled() || await missing.count())throw Error('A matched shop original should unlock generation');
@@ -302,21 +319,21 @@ async page => {
   if(await script.inputValue()!==custom)throw Error('Removing the earlier video must renumber the reference');
   await page.getByRole('button',{name:'移除素材 2'}).click();
   await usage.getByRole('img',{name:'视频 0/10'}).waitFor();
-  await page.getByLabel('视频模型').selectOption(sora.id);
+  await chooseModel(sora.id);
   await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
   if(await usage.getByRole('img').count()!==1 || await page.locator('.material-video').count() || await script.inputValue()!==withoutVideo)throw Error('Unsupported video model must only receive the text instructions');
   await script.fill('a'.repeat(4000));
   await page.getByRole('button',{name:'复刻 Direct reference'}).click();
   if((await script.inputValue()).length!==4000 || !(await script.inputValue()).startsWith('aaaa'))throw Error('Remix must preserve long scripts');
-  await page.getByLabel('视频模型').selectOption(muse.id);
+  await chooseModel(muse.id);
   await history.getByText('历史图文 13',{exact:true}).click();
   await history.getByRole('button',{name:'返回素材列表'}).click();
   if(!await history.locator('.studio-history-scroll').evaluate(e=>e.scrollHeight>e.clientHeight))throw Error('History list should scroll');
   if(await page.getByRole('button',{name:'图文编辑',exact:true}).count())throw Error('Retired shoppable photo editor is still available');
   await page.getByRole('button',{name:'AI 视频',exact:true}).click();
   const model=page.getByLabel('视频模型',{exact:true});
-  if(await model.inputValue()!==muse.id)throw Error('Expected configured default model');
-  await model.selectOption(seedance.id);
+  if(!(await model.innerText()).includes(muse.id))throw Error('Expected configured default model');
+  await chooseModel(seedance.id);
   if(await page.getByAltText('素材 1',{exact:true}).getAttribute('src')!==product.main_image_url)throw Error('Missing default product cover');
   const upload=page.getByLabel('上传参考素材',{exact:true});
   await upload.setInputFiles({name:'clip.webm',mimeType:'video/webm',buffer:Buffer.from(clip)});
@@ -356,7 +373,7 @@ async page => {
   await linkDialog.getByLabel('素材网址',{exact:true}).fill('https://example.test/item.jpg');
   await linkDialog.getByRole('button',{name:'添加素材'}).click();
   await page.getByRole('button',{name:'移除素材 2'}).click();
-  await model.selectOption(sora.id);
+  await chooseModel(sora.id);
   if(await page.getByLabel('时长',{exact:true}).inputValue()!=='4' || await page.getByLabel('生成方式').locator('option').count()!==2)throw Error('Stale model parameters');
   await page.getByLabel('生成方式').selectOption('text');
   if(await page.locator('.studio-asset-panel').count())throw Error('Text mode must omit materials');

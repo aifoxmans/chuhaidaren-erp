@@ -187,7 +187,7 @@ async fn generate_task(
     uploads: Vec<Upload>,
 ) -> ApiResult<Json<Value>> {
     let settings = ai::load_settings(state, user.tenant_id).await?;
-    let model = input
+    let mut model = input
         .model
         .as_deref()
         .unwrap_or(&settings.video_model)
@@ -224,8 +224,26 @@ async fn generate_task(
         );
         files.push((token, upload));
     }
+    let prior: Option<Value> = sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
+        .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
+    if let Some(prior) = prior {
+        if prior != json!(&input) {
+            return Err(ApiError::bad("生成请求已变更，请重新生成"));
+        }
+        return Ok(ok(json!({"id":id})));
+    }
     if let Some(mode) = &input.mode {
-        video_models::profile(&model).check(
+        let (models, _) = video_models::load(&state.http, &settings).await;
+        let (base, _) = super::video_catalog::split_id(&model);
+        let profile = models.iter().find(|p| p.id == base)
+            .ok_or_else(|| ApiError::bad("此模型已不在当前网关目录中，请刷新模型列表"))?;
+        let variant = profile.variants.iter().find(|v| v.resolution == input.resolution && (model == base || v.model == model))
+            .ok_or_else(|| ApiError::bad("该模型没有对应分辨率的上游版本，请刷新模型列表"))?;
+        if !variant.durations.contains(&input.duration) {
+            return Err(ApiError::bad("该分辨率的上游模型不支持所选时长"));
+        }
+        model = variant.model.clone();
+        profile.check(
             mode,
             &input.ratio,
             &input.resolution,
@@ -241,7 +259,10 @@ async fn generate_task(
     } else if input.assets.is_empty() && model.to_lowercase().contains("muse-video") {
         // Legacy callers supply up to two frame URLs separately. Validate their
         // output settings against the same Muse contract as the current editor.
-        video_models::profile(&model).check("text", &input.ratio, &input.resolution, input.duration, &[])?;
+        let (base, _) = super::video_catalog::split_id(&model);
+        let mut legacy = video_models::profile(base);
+        legacy.resolutions = vec!["720p".into(), "1080p".into(), "4k".into()];
+        legacy.check("text", &input.ratio, &input.resolution, input.duration, &[])?;
     } else if !input.assets.is_empty()
         || !matches!(input.ratio.as_str(), "9:16" | "16:9" | "1:1")
         || !matches!(input.resolution.as_str(), "720p" | "1080p")
@@ -262,16 +283,6 @@ async fn generate_task(
     }
     let product = product_context(state, user.tenant_id, input.product_id).await?;
     let mut stored_files = Vec::with_capacity(files.len());
-    if !files.is_empty() {
-        let prior:Option<Value>=sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
-            .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
-        if let Some(prior) = prior {
-            if prior != json!(&input) {
-                return Err(ApiError::bad("生成请求已变更，请重新生成"));
-            }
-            return Ok(ok(json!({"id":id})));
-        }
-    }
     for (token, upload) in files {
         let object =
             crate::media_store::store(state, user.tenant_id, &upload.mime, upload.bytes).await?;
@@ -326,7 +337,7 @@ async fn generate_task(
         }
     }
     if let Some(mode) = &input.mode {
-        video_models::apply_assets(&mut payload, &model, mode, &input.assets);
+        video_models::apply_assets(&mut payload, super::video_catalog::split_id(&model).0, mode, &input.assets);
     }
     match ai::submit_task(state, &settings, "video", payload).await {
         Ok(remote) => {

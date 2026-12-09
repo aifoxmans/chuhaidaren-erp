@@ -68,6 +68,8 @@ export default function Content() {
   const [model,setModel] = useState('');
   const [models,setModels] = useState<VideoProfile[]>([]);
   const [catalogSource,setCatalogSource] = useState('');
+  const [catalogRevision,setCatalogRevision] = useState(0);
+  const [syncing,setSyncing] = useState(true);
   const [configured,setConfigured] = useState(false);
   const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id);
   const [error,setError] = useState('');
@@ -78,9 +80,17 @@ export default function Content() {
     api.shops().then(s=>{if(active)setShops(s);}).catch(onError);
     api.creators().then(c=>{if(active)setCreators(c);}).catch(onError);
     api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError);
-    api.videoModels().then(c=>{if(active){setModels(c.models);setCatalogSource(c.source);}}).catch(onError);
+
     return ()=>{active=false;};
   },[reload]);
+  useEffect(()=>{
+    let active=true;
+    setSyncing(true);
+    api.videoModels().then(c=>{if(active){setModels(c.models);setCatalogSource(c.source);}})
+      .catch(e=>{if(active)setError(errorMessage(e));})
+      .finally(()=>{if(active)setSyncing(false);});
+    return ()=>{active=false;};
+  },[reload,catalogRevision]);
   const [productError,setProductError] = useState('');
   useEffect(()=>{
     let active=true;setProduct(null);setProductError('');
@@ -101,12 +111,13 @@ export default function Content() {
     </header>
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
-      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured}
+      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured} sync={()=>setCatalogRevision(i=>i+1)} syncing={syncing}
         posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
   </div>;
 }
 
 interface StudioProps {
+  sync:()=>void; syncing:boolean;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
@@ -114,7 +125,7 @@ interface StudioProps {
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({product,shops,creators,model,models,catalogSource,configured,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({product,shops,creators,model,models,catalogSource,configured,sync,syncing,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -161,7 +172,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
     if(video.pending || video.missingEditImage || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
-    const input = {product_id:product.id,prompt:prompt.trim(),model:video.id,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
+    const input = {product_id:product.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
       assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
     const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
     const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
@@ -261,7 +272,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,po
                 {prompt.length>4000 && <small role="status">脚本超出 4000 字，请缩短后生成。</small>}
                 {remixNotice && <small className="studio-remix-notice" role="status">{remixNotice}</small>}
               </div>
-              <VideoParameters v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
+              <VideoParameters sync={sync} syncing={syncing} v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
             </div>
             {video.mode && video.mode!=='text' && <VideoMaterials key={video.id+video.mode} v={video}/>}
             <div className="studio-generation-bar">

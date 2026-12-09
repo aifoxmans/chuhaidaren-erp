@@ -1,5 +1,8 @@
 """Exercise creation, precheck, manual release and AI contracts with local providers."""
 import json
+import os
+from pathlib import Path
+import sys
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,7 +70,15 @@ def run(base, request, sql, tenant, token, other_token, product):
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == '/v1/models':
-                self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'gemini-omni', 'ci-text']]})
+                self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'sd-2-5-1080p', 'minimax-h3', 'minimax-h3-768p', 'gemini-omni', 'ci-text']]})
+            elif path == '/api/pricing':
+                self.reply({'data': [
+                    {'model_name':'sd-2-5-1080p','description':'参考音频 2～30 秒；支持生成 4～18 秒视频。','vendor_id':1,'icon':'Doubao.Color'},
+                    {'model_name':'sd-2-5','description':'支持生成 4~30 秒','vendor_id':1,'icon':'Doubao.Color'},
+                    {'model_name':'minimax-h3','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
+                    {'model_name':'minimax-h3-768p','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
+                    {'model_name':'public-only-video','tags':'视频'}],
+                    'vendors':[{'id':1,'name':'字节跳动','icon':'Doubao.Color'},{'id':2,'name':'MiniMax','icon':'Minimax.Color'}]})
             elif path in ('/affiliate_creator/202405/showcases/products', '/affiliate_creator/202509/shop_products'):
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 assert query['page_size'] == ['20']
@@ -199,7 +210,16 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert catalog['source'] == 'gateway'
         profiles = {m['id']: m for m in catalog['models']}
         assert 'ci-text' not in profiles and profiles['sora-2']['durations'] == [4, 8, 12]
-        assert profiles['sd-2-5']['images'] == 30
+        assert 'public-only-video' not in profiles and 'sd-2-5-1080p' not in profiles
+        sd = profiles['sd-2-5']
+        assert sd['images'] == 30 and sd['vendor'] == '字节跳动' and sd['icon'] == sd['vendor_icon'] == 'Doubao.Color'
+        assert sd['resolutions'] == ['720p','1080p'] and sd['variants'][1]['durations'] == list(range(4,19))
+        assert profiles['minimax-h3']['resolutions'] == ['768p','2k']
+        if Path('target/debug/chuhaidaren-erp').is_file():
+            output = subprocess.check_output([sys.executable, 'scripts/sync_video_models.py', gateway],
+                env={**os.environ,'ERP_BINARY':str(Path('target/debug/chuhaidaren-erp').resolve()),'VIDEO_CATALOG_API_KEY':'ci-only'})
+            assert json.loads(output) == catalog['models']
+        assert sd['ratios'] == ['9:16','16:9','1:1','3:4','4:3','21:9']
         omni=profiles['gemini-omni']
         assert omni['videos']==1 and omni['video_edit']=={'min_images':1,'max_images':5}
         profile = profiles['muse-video']
@@ -319,6 +339,11 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert request('/api/ai/videos', 'POST', custom, token)[0] == 200
         sent = json.loads(calls[-1][1])
         assert sent['model'] == 'sd-2-5' and sent['mode'] == 'reference_material' and sent['duration'] == 30
+        hd = {**custom,'request_id':str(uuid4()),'resolution':'1080p','duration':18,'ratio':'21:9'}
+        assert request('/api/ai/videos','POST',hd,token)[0] == 200
+        hd_payload = json.loads(calls[-1][1])
+        assert hd_payload['model']=='sd-2-5-1080p' and hd_payload['duration']==18 and hd_payload['aspect_ratio']=='21:9'
+        assert request('/api/ai/videos','POST',{**hd,'request_id':str(uuid4()),'duration':19},token)[0] == 400
         assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio', 'reference_video']
         assert request('/api/ai/videos', 'POST', {**custom, 'model':'sora-2'}, token)[0] == 400
         assert request('/api/ai/settings', token=token)[1]['data']['video_model'] == 'ci-video'
