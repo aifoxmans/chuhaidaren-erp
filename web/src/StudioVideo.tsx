@@ -252,6 +252,8 @@ export function VideoMaterials({v}:{v:Draft}) {
       <strong>{v.mode==='frames'?'首尾帧素材':'参考素材'}</strong>
       <div className="studio-material-usage" role="group" aria-label="当前模型支持的素材及用量" aria-live="polite">
         <span>支持</span>
+        {v.mode==='reference' && v.profile?.reference_doc && v.profile.limit_sources?.some(s=>s!=='description') &&
+          <a href={v.profile.reference_doc} target="_blank" rel="noopener noreferrer" title="查看模型官方素材说明">规格</a>}
         {(['image','audio','video'] as const).filter(k=>v.limits[k]>0).map(k=>{
           const count=v.assets.filter(a=>a.kind===k).length, label=kindNames[k]+' '+count+'/'+v.limits[k];
           const source=v.mode==='reference' && v.profile?.limit_sources?.[{image:0,video:1,audio:2}[k]];

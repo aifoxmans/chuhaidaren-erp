@@ -275,6 +275,12 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
     if id.contains("muse-video") {
         payload["size"] = payload["aspect_ratio"].clone();
     }
+    if id == "agnes-video-v2.0" && !assets.is_empty() {
+        payload["extra_body"] = json!({"image":assets.iter().map(|a|&a.url).collect::<Vec<_>>()});
+        if mode == "frames" && assets.len() > 1 {
+            payload["extra_body"]["mode"] = json!("keyframes");
+        }
+    }
     if mode == "frames" {
         payload["mode"] = json!("i2v");
         if id.contains("vidu") && assets.len() == 2 {

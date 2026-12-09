@@ -228,6 +228,10 @@ pub fn apply(caps: &mut Capabilities, description: &str) {
             let prefix = &clause[..m.get(0).unwrap().start()];
             // A model version such as “Hailuo 2.3 视频生成模型” is not a reference count.
             if prefix.ends_with(['.', '-', '_'])
+                || prefix
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
                 || any(
                     prefix.trim_end().split_whitespace().last().unwrap_or(""),
                     &["每次输出", "每次生成"],
@@ -353,6 +357,17 @@ mod tests {
             "MiniMax Hailuo 2.3 视频生成模型，需要首帧图片，仅提交 6 秒或 10 秒",
         );
         assert_eq!(c.modes, ["frames"]);
+        let mut h3 = profile("minimax-h3").caps;
+        apply(
+            &mut h3,
+            "MiniMax H3 视频生成模型，支持文生视频、图片与音频参考",
+        );
+        assert_eq!([h3.images, h3.videos, h3.audio, h3.total], [9, 0, 3, 12]);
+        let flash = profile("sd-2-5-flash").caps;
+        assert_eq!(
+            [flash.images, flash.videos, flash.audio, flash.total],
+            [10, 5, 5, 20]
+        );
         let mut c = profile("new-video").caps;
         apply(&mut c, "支持10图5音频5视频。");
         assert_eq!([c.images, c.videos, c.audio, c.total], [10, 5, 5, 20]);
