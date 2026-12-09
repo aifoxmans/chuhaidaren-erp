@@ -195,6 +195,7 @@ export interface OppKeyword {
 }
 
 export interface PublishMaterial {
+  source_url?: string | null;
   id: string;
   kind: 'video' | 'photo';
   caption: string;

@@ -109,7 +109,7 @@ pub async fn create(
             return Err(ApiError::bad("直接发布需选择 TikTok 运营账号"));
         }
     }
-    let payload = json!({"studio":true,"mode":"library","flow":p.flow,"signature":signature,"material_source":p.source,"material_id":p.material_id,
+    let payload = json!({"studio":true,"mode":"library","flow":p.flow,"signature":signature,"material_source":p.source,"material_id":p.material_id,"source_url":material["source_url"],
         "direct":direct,"precheck":p.precheck,"business_account_id":p.business_account_id,"options":p.options,
         "ai_generated":material["ai_generated"],"photo_object":if kind=="photo" {object} else {None},
         "image_urls":if kind=="photo" {material["urls"].clone()} else {Value::Null}});

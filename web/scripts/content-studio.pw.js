@@ -78,7 +78,7 @@ async page => {
       data={more:false,items:[{source:'post',id:available?'photo-new':'old-13',kind:'photo',title:available?'未使用图文':'历史图文 13',publishable:true,used:!available,created_at:'2026-01-01T00:00:00Z'},
         {source:'post',id:'archive-preview',kind:'video',title:'素材库视频',publishable:true,created_at:'2026-01-02T00:00:00Z'}]};
     }
-    else if(path.startsWith('/api/assets/materials/post/'))data={id:path.split('/').pop(),kind:'photo',caption:'素材图文文案',urls:[product.main_image_url]};
+    else if(path.startsWith('/api/assets/materials/post/'))data={id:path.split('/').pop(),kind:'photo',caption:'素材图文文案',source_url:'https://www.tiktok.com/@shop/photo/12345678901234567',urls:[product.main_image_url]};
     else if(path==='/api/business/accounts/business/privacy')data={privacy_level_options:['SELF_ONLY','PUBLIC_TO_EVERYONE'],comment_disabled:false};
     else if(path==='/api/content/plans'){const input=req.postDataJSON();if(input.source!=='post' || input.material_id!=='old-13' || input.flow!=='traffic' || input.product_id || input.intent!=='queue')throw Error('Unexpected publication plan');planned++;data={status:'pending_publish'};}
     else if(path==='/api/business/accounts/business/posts')data=[];
@@ -482,6 +482,11 @@ async page => {
   await library.getByRole('button',{name:/历史图文 13/}).click();
   await library.getByRole('button',{name:'使用此作品'}).click();
   await page.getByLabel('作品文案',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'手机预览',exact:true}).click();
+  const pickedWork=page.getByRole('dialog',{name:'素材手机预览'});
+  await pickedWork.getByRole('button',{name:'复制作品链接'}).click();
+  if(await page.evaluate(()=>navigator.clipboard.readText())!=='https://www.tiktok.com/@shop/photo/12345678901234567')throw Error('Selected work lost its TikTok source');
+  await pickedWork.getByRole('button',{name:'关闭预览'}).click();
   if(await page.getByLabel('作品文案',{exact:true}).inputValue()!=='素材图文文案' || !await page.getByRole('checkbox',{name:/带货作品/}).isDisabled())throw Error('Photo selection must use traffic fields');
   if(await page.getByLabel(/视频原片网址|图片网址/).count() || await page.getByRole('button',{name:'＋ 选择商品'}).count())throw Error('Library-only editor exposed legacy inputs');
   await page.getByRole('button',{name:'预发到运营任务'}).click();

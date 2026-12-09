@@ -246,7 +246,7 @@ pub async fn task_material(State(s): State<AppState>, user: AuthUser, Path(id): 
 
 pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, id: Uuid) -> ApiResult<(Value, Option<Uuid>)> {
     let missing = || ApiError::not_found("找不到该创作素材");
-    let (object, kind, title, product, anchor) = match source {
+    let (object, kind, title, product, anchor, source_url) = match source {
         "ai_task" => {
             let (title,product): (String,Option<String>) = sqlx::query_as("SELECT COALESCE(p.title,t.studio_input->>'prompt',''),p.tiktok_product_id FROM ai_tasks t
                 LEFT JOIN products p ON p.id::text=t.input_ref AND p.tenant_id=t.tenant_id
@@ -258,17 +258,19 @@ pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, i
                 title,
                 product,
                 None,
+                None,
             )
         }
         "post" => {
-            let (kind, title, product, anchor, payload): (
+            let (kind, title, product, anchor, payload, source_url): (
                 String,
                 String,
                 Option<String>,
                 Option<String>,
                 Value,
+                Option<String>,
             ) = sqlx::query_as(
-                "SELECT kind,caption,product_id_external,anchor_title,COALESCE(payload,'{}'::jsonb)
+                "SELECT kind,caption,product_id_external,anchor_title,COALESCE(payload,'{}'::jsonb),COALESCE(NULLIF(tiktok_video_id,''),NULLIF(payload->>'source_url',''))
                     FROM content_posts WHERE tenant_id=$1 AND id=$2",
             )
             .bind(tenant)
@@ -279,7 +281,7 @@ pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, i
             if kind == "photo" {
                 if let Some(object) = payload["photo_object"].as_str().and_then(|id| id.parse().ok()) {
                     let (url, expiry) = object_link(s,tenant,object).await?;
-                    return Ok((json!({"id":id,"kind":kind,"caption":title,"urls":[url],"expires_at":expiry}),Some(object)));
+                    return Ok((json!({"id":id,"kind":kind,"caption":title,"source_url":source_url,"urls":[url],"expires_at":expiry}),Some(object)));
                 }
                 let urls = payload["image_urls"]
                     .as_array()
@@ -294,7 +296,7 @@ pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, i
                         "历史图片缺少有效的 HTTPS 原图链接，请在图文发布表单上传原图",
                     ));
                 }
-                return Ok((json!({"id":id,"kind":kind,"caption":title,"urls":urls,"expires_at":null}),None));
+                return Ok((json!({"id":id,"kind":kind,"caption":title,"source_url":source_url,"urls":urls,"expires_at":null}),None));
             }
             (
                 post_object(&s, tenant, id).await?,
@@ -302,6 +304,7 @@ pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, i
                 title,
                 product,
                 anchor,
+                source_url,
             )
         }
         "upload" => {
@@ -317,13 +320,14 @@ pub(super) async fn library_material(s: &AppState, tenant: Uuid, source: &str, i
                 title,
                 None,
                 None,
+                None,
             )
         }
         _ => return Err(missing()),
     };
     let ai = kind == "video" && is_ai_video(&s, tenant, object).await?;
     let (url, expiry) = object_link(&s, tenant, object).await?;
-    Ok((json!({"id":id,"kind":kind,"caption":title,"urls":[url],"product_id":product,"anchor":anchor,"ai_generated":ai,"expires_at":expiry}), Some(object)))
+    Ok((json!({"id":id,"kind":kind,"caption":title,"source_url":source_url,"urls":[url],"product_id":product,"anchor":anchor,"ai_generated":ai,"expires_at":expiry}), Some(object)))
 }
 
 pub async fn upload(State(s): State<AppState>, user: AuthUser, mut fields: Multipart) -> Output {
