@@ -1,5 +1,6 @@
 //! Interpret the gateway's authorized model list and public model descriptions.
-use super::video_models::{profile, Profile};
+use super::video_capabilities;
+use super::video_models::{profile, Capabilities, Profile};
 use regex_lite::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -7,6 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 #[derive(Serialize)]
 pub struct Variant {
+    pub capabilities: Capabilities,
     pub model: String,
     pub resolution: String,
     pub durations: Vec<u8>,
@@ -227,8 +229,19 @@ pub fn interpret(rows: &[Value], pricing: &Value) -> Vec<Profile> {
             .into_iter()
             .find(|s| !s.is_empty())
             .unwrap_or("");
-        let durations = seconds(description, &group.durations);
+        let parent = metadata
+            .get(public.unwrap_or(base))
+            .map(|row| field(row, "description"))
+            .unwrap_or("");
+        let mut caps = group.caps.clone();
+        if parent != description {
+            video_capabilities::apply(&mut caps, parent);
+        }
+        video_capabilities::apply(&mut caps, description);
+        video_capabilities::restrict_mode_alias(&mut caps, base);
+        let durations = seconds(description, &seconds(parent, &group.durations));
         group.variants.push(Variant {
+            capabilities: caps,
             model: id.to_owned(),
             resolution,
             durations,
@@ -239,6 +252,14 @@ pub fn interpret(rows: &[Value], pricing: &Value) -> Vec<Profile> {
             g.vendor = "其他供应商".into();
         }
         g.variants.sort_by_key(|v| resolution_order(&v.resolution));
+        if let Some(default) = g
+            .variants
+            .iter()
+            .find(|v| v.model == g.id)
+            .or_else(|| g.variants.first())
+        {
+            g.caps = default.capabilities.clone();
+        }
         g.resolutions = g.variants.iter().map(|v| v.resolution.clone()).collect();
         g.durations = g
             .variants

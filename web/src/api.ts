@@ -749,12 +749,14 @@ export interface VideoGeneration {
 export type VideoMode = 'text' | 'frames' | 'reference';
 export type MediaKind = 'image' | 'video' | 'audio';
 export interface VideoAsset { kind: MediaKind; url: string }
-export interface VideoVariant { model:string; resolution:string; durations:number[] }
-export interface VideoProfile {
+export interface VideoVariant { model:string; resolution:string; durations:number[]; capabilities?:VideoCapabilities }
+export interface VideoCapabilities {
+  modes:VideoMode[]; frames:number; images:number; videos:number; audio:number; total:number;
+  minimum?:[number,number,number]; video_edit?:{min_images:number;max_images:number};
+}
+export interface VideoProfile extends VideoCapabilities {
   variants?: VideoVariant[]; vendor?:string; vendor_icon?:string; icon?:string;
-  id: string; modes: VideoMode[]; ratios: string[]; resolutions: string[]; durations: number[];
-  frames: number; images: number; videos: number; audio: number; total: number;
-  video_edit?: {min_images:number;max_images:number};
+  id: string; ratios: string[]; resolutions: string[]; durations: number[];
 }
 
 export async function studioVideo(id: string, generated: boolean, signal?: AbortSignal): Promise<Blob> {

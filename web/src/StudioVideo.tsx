@@ -56,15 +56,15 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const urls = useRef(new Set<string>());
   const gallery = [...new Set([product?.main_image_url,...(product?.images || [])].filter((s):s is string => !!s && isHttpUrl(s)))];
   const preferred = override || defaultId;
-  const profile = models.find(m => m.id === preferred || m.variants?.some(v=>v.model===preferred)) ?? models[0];
+  const group = models.find(m => m.id === preferred || m.variants?.some(v=>v.model===preferred)) ?? models[0];
+  const preferredResolution = group?.variants?.find(v=>v.model===preferred)?.resolution || '720p';
+  const resolution = [requestedResolution,preferredResolution,'720p'].find((r):r is string=>!!r && !!group?.resolutions.includes(r)) || group?.resolutions[0] || '';
+  const variant = group?.variants?.find(v=>v.resolution===resolution);
+  const profile = group && variant?.capabilities ? {...group,...variant.capabilities} : group;
   const id = profile?.id || '';
   const modes = profile?.modes || [];
-  const mode = requestedMode && modes.includes(requestedMode) ? requestedMode :
-    !gallery.length && modes.includes('text') ? 'text' : modes[0];
+  const mode = requestedMode && modes.includes(requestedMode) ? requestedMode : modes.includes('reference') ? 'reference' : modes[0];
   const ratio = profile?.ratios.includes(requestedRatio) ? requestedRatio : profile?.ratios[0] || '';
-  const preferredResolution = profile?.variants?.find(v=>v.model===preferred)?.resolution || '720p';
-  const resolution = [requestedResolution,preferredResolution,'720p'].find((r):r is string=>!!r && !!profile?.resolutions.includes(r)) || profile?.resolutions[0] || '';
-  const variant = profile?.variants?.find(v=>v.resolution===resolution);
   const durations = variant?.durations || profile?.durations || [];
   const duration = durations.includes(requestedDuration) ? requestedDuration : durations.includes(15) ? 15 : durations[0] || 0;
   const limits:Limits = mode === 'frames' ? {image:profile!.frames,video:0,audio:0,total:profile!.frames} :
@@ -81,6 +81,11 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   }
   const edit=mode==='reference' && assets.some(a=>a.kind==='video') ? profile?.video_edit : undefined;
   const missingEditImage=!!edit && assets.filter(a=>a.kind==='image').length<edit.min_images;
+  const kinds:MediaKind[]=['image','video','audio'];
+  const missingMinimum = mode==='reference' ? kinds.flatMap((kind,i)=>{
+    const needed=profile?.minimum?.[i] || 0;
+    return assets.filter(a=>a.kind===kind).length<needed ? [`${kindNames[kind]}至少 ${needed} ${kind==='image'?'张':'段'}`] : [];
+  }).join('、') : '';
   const pending = assets.find(a=>a.reference && !a.url);
 
   const unresolved=assets.find(a=>a.reference && !a.url && !a.lookup);
@@ -158,7 +163,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,selectionNote,setDraft,restore,upload,planReference,
+  return {id,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,missingMinimum,selectionNote,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 

@@ -10,7 +10,7 @@ async page => {
   const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:3,videos:0,audio:0,total:3};
   const omni={...muse,id:'gemini-omni',images:7,videos:1,total:7,video_edit:{min_images:1,max_images:5}};
   const seedance = {...muse,id:'sd-2-5',vendor:'字节跳动',vendor_icon:'Doubao.Color',icon:'Doubao.Color',
-    variants:[{model:'sd-2-5',resolution:'720p',durations:[5,15,30]},{model:'sd-2-5-1080p',resolution:'1080p',durations:[6,8]}],frames:2,images:30,videos:10,audio:10,total:50};
+    variants:[{model:'sd-2-5',resolution:'720p',durations:[5,15,30]},{model:'sd-2-5-1080p',resolution:'1080p',durations:[6,8],capabilities:{modes:['frames','text'],frames:1,images:0,videos:0,audio:0,total:0}}],frames:2,images:30,videos:10,audio:10,total:50};
   const productImages = Array.from({length:4},(_,i)=>product.main_image_url+'?gallery='+i);
   let multiImageProduct=true;
   const sora = {...muse,id:'sora-2',modes:['reference','text'],resolutions:['720p'],durations:[4,8,12],frames:0,images:1,videos:0,audio:0,total:1};
@@ -139,6 +139,8 @@ async page => {
   const candidate=page.getByRole('button',{name:/Studio fixture/});
   const cover=candidate.locator('img');
   await cover.waitFor();
+  await page.getByLabel('生成方式',{exact:true}).waitFor();
+  if(await page.getByLabel('生成方式',{exact:true}).inputValue()!=='reference')throw Error('Expected reference mode even before selecting a product');
   await cover.evaluate(img=>img.decode());
   if(await cover.evaluate(img=>img.naturalWidth)!==64)throw Error('Product picker did not load the catalog thumbnail');
   const placeholder=page.getByRole('button',{name:/Without cover/}).locator('img');
@@ -222,6 +224,7 @@ async page => {
   const seconds=page.getByLabel('时长',{exact:true}), resolution=page.getByLabel('分辨率',{exact:true});
   if(await seconds.inputValue()!=='15')throw Error('Expected 15 seconds by default');
   await resolution.selectOption('1080p');
+  if(await page.getByLabel('生成方式',{exact:true}).inputValue()!=='frames')throw Error('Resolution-specific modes were ignored');
   if(await seconds.inputValue()!=='6' || await seconds.locator('option').count()!==2)throw Error('Expected HD variant durations');
   await resolution.selectOption('720p');
   if(await seconds.inputValue()!=='15')throw Error('Expected to restore preferred duration');

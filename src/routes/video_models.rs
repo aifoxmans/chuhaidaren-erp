@@ -33,7 +33,7 @@ pub struct Asset {
     pub url: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct VideoEdit {
     min_images: usize,
     max_images: usize,
@@ -49,6 +49,12 @@ pub struct Profile {
     pub vendor_icon: String,
     pub icon: String,
     pub variants: Vec<Variant>,
+    #[serde(flatten)]
+    pub caps: Capabilities,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Capabilities {
     pub modes: Vec<&'static str>,
     pub frames: usize,
     pub images: usize,
@@ -57,6 +63,7 @@ pub struct Profile {
     pub total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_edit: Option<VideoEdit>,
+    pub minimum: [usize; 3],
 }
 
 fn seedance(id: &str) -> bool {
@@ -135,16 +142,19 @@ pub fn profile(id: &str) -> Profile {
     Profile {
         id: id.to_owned(),
         durations,
-        frames,
-        images,
-        videos,
-        audio,
-        total,
-        video_edit: (name == "gemini-omni").then_some(VideoEdit {
-            min_images: 1,
-            max_images: 5,
-        }),
-        modes,
+        caps: Capabilities {
+            frames,
+            images,
+            videos,
+            audio,
+            total,
+            video_edit: (name == "gemini-omni").then_some(VideoEdit {
+                min_images: 1,
+                max_images: 5,
+            }),
+            modes,
+            minimum: [usize::from(name == "vidu-q4"), 0, 0],
+        },
         ratios: vec!["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
         resolutions: vec![],
         vendor: String::new(),
@@ -190,10 +200,13 @@ impl Profile {
         duration: u8,
         assets: &[Asset],
     ) -> ApiResult<()> {
-        if self.id == "vidu-q4" && !assets.iter().any(|a| a.kind == "image") {
-            return Err(ApiError::bad("Vidu Q4 至少需要一张参考图"));
-        }
-        if !self.modes.contains(&mode)
+        let caps = self
+            .variants
+            .iter()
+            .find(|v| v.resolution == resolution)
+            .map(|v| &v.capabilities)
+            .unwrap_or(&self.caps);
+        if !caps.modes.contains(&mode)
             || !self.ratios.contains(&ratio)
             || !self.resolutions.iter().any(|v| v == resolution)
             || !self.durations.contains(&duration)
@@ -201,8 +214,22 @@ impl Profile {
             return Err(ApiError::bad("该模型不支持所选生成方式或参数"));
         }
         let count = |kind: &str| assets.iter().filter(|a| a.kind == kind).count();
+        if mode == "reference" {
+            for ((kind, label), min) in [
+                ("image", "张图片"),
+                ("video", "段视频"),
+                ("audio", "段音频"),
+            ]
+            .into_iter()
+            .zip(caps.minimum)
+            {
+                if count(kind) < min {
+                    return Err(ApiError::bad(format!("参考生成至少需要 {min} {label}")));
+                }
+            }
+        }
         if mode == "reference" && count("video") > 0 {
-            if let Some(edit) = &self.video_edit {
+            if let Some(edit) = &caps.video_edit {
                 if !(edit.min_images..=edit.max_images).contains(&count("image")) {
                     return Err(ApiError::bad(format!(
                         "视频编辑需要搭配 {} 至 {} 张参考图",
@@ -214,24 +241,24 @@ impl Profile {
         let valid = match mode {
             "text" => assets.is_empty(),
             "frames" => {
-                !assets.is_empty() && count("image") == assets.len() && assets.len() <= self.frames
+                !assets.is_empty() && count("image") == assets.len() && assets.len() <= caps.frames
             }
             "reference" => {
                 !assets.is_empty()
-                    && assets.len() <= self.total
-                    && count("image") <= self.images
-                    && count("video") <= self.videos
-                    && count("audio") <= self.audio
+                    && assets.len() <= caps.total
+                    && count("image") <= caps.images
+                    && count("video") <= caps.videos
+                    && count("audio") <= caps.audio
                     && count("image") + count("video") + count("audio") == assets.len()
             }
             _ => false,
         };
         if !valid {
-            if mode == "reference" && self.audio == 0 && self.videos == 0 {
+            if mode == "reference" && caps.audio == 0 && caps.videos == 0 {
                 return Err(ApiError::bad(format!(
                     "{} 仅支持图片参考，请选择 1 至 {} 张图片。",
                     self.id,
-                    self.images.min(self.total)
+                    caps.images.min(caps.total)
                 )));
             }
             return Err(ApiError::bad("素材类型或数量与所选生成方式不符"));
@@ -252,6 +279,10 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
             payload["image_urls"] = json!([assets[0].url, assets[1].url]);
         } else if id.contains("muse-video") {
             payload["image_url"] = json!(assets[0].url);
+            if let Some(last) = assets.get(1) {
+                payload["last_frame_url"] = json!(last.url);
+                payload["end_frame_url"] = json!(last.url);
+            }
         } else {
             for key in ["image", "image_url", "first_frame_url"] {
                 payload[key] = json!(assets[0].url);

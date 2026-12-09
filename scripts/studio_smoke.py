@@ -73,7 +73,7 @@ def run(base, request, sql, tenant, token, other_token, product):
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'sd-2-5-1080p', 'doubao-seedance-2-0-260128-1080p', 'minimax-h3', 'minimax-h3-768p', 'gemini-omni', 'ci-text']]})
             elif path == '/api/pricing':
                 self.reply({'data': [
-                    {'model_name':'sd-2-5-1080p','description':'参考音频 2～30 秒；支持生成 4～18 秒视频。','vendor_id':1,'icon':'Doubao.Color'},
+                    {'model_name':'sd-2-5-1080p','description':'参考音频 2～30 秒；支持生成 4～18 秒视频。最多 3 张图片、1 段视频和 1 段音频，共 4 份素材。','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'sd-2-5','description':'支持生成 4~30 秒','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'minimax-h3','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
                     {'model_name':'minimax-h3-768p','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
@@ -215,13 +215,15 @@ def run(base, request, sql, tenant, token, other_token, product):
         sd = profiles['sd-2-5']
         assert sd['images'] == 30 and sd['vendor'] == '字节跳动' and sd['icon'] == sd['vendor_icon'] == 'Doubao.Color'
         alias = profiles['doubao-seedance-2-0-260128']
-        assert alias['vendor'] == sd['vendor'] and alias['variants'] == [{'model':'doubao-seedance-2-0-260128-1080p','resolution':'1080p','durations':list(range(4,16))}]
+        assert alias['vendor'] == sd['vendor'] and alias['variants'][0]['model'] == 'doubao-seedance-2-0-260128-1080p' and alias['variants'][0]['durations'] == list(range(4,16))
         assert sd['resolutions'] == ['720p','1080p'] and sd['variants'][1]['durations'] == list(range(4,19))
         assert profiles['minimax-h3']['resolutions'] == ['768p','2k']
         if Path('target/debug/chuhaidaren-erp').is_file():
             output = subprocess.check_output([sys.executable, 'scripts/sync_video_models.py', gateway],
                 env={**os.environ,'ERP_BINARY':str(Path('target/debug/chuhaidaren-erp').resolve()),'VIDEO_CATALOG_API_KEY':'ci-only'})
             assert json.loads(output) == catalog['models']
+        hd_caps = sd['variants'][1]['capabilities']
+        assert (hd_caps['images'],hd_caps['videos'],hd_caps['audio'],hd_caps['total']) == (3,1,1,4)
         assert sd['ratios'] == ['9:16','16:9','1:1','3:4','4:3','21:9']
         omni=profiles['gemini-omni']
         assert omni['videos']==1 and omni['video_edit']=={'min_images':1,'max_images':5}
@@ -345,6 +347,7 @@ def run(base, request, sql, tenant, token, other_token, product):
         hd = {**custom,'request_id':str(uuid4()),'resolution':'1080p','duration':18,'ratio':'21:9'}
         assert request('/api/ai/videos','POST',hd,token)[0] == 200
         hd_payload = json.loads(calls[-1][1])
+        assert request('/api/ai/videos','POST',{**hd,'request_id':str(uuid4()),'assets':[custom['assets'][0]]*4},token)[0] == 400
         assert hd_payload['model']=='sd-2-5-1080p' and hd_payload['duration']==18 and hd_payload['aspect_ratio']=='21:9'
         assert request('/api/ai/videos','POST',{**hd,'request_id':str(uuid4()),'duration':19},token)[0] == 400
         assert [part.get('role') for part in sent['content'][1:]] == ['reference_image', 'reference_audio', 'reference_video']

@@ -17,6 +17,7 @@ pub mod playback;
 pub mod shop_video_file;
 pub mod video_models;
 pub mod video_catalog;
+mod video_capabilities;
 pub mod finance;
 pub mod ops;
 pub mod support;
