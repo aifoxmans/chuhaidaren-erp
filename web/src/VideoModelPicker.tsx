@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { useEffect, useId, useRef, useState } from 'react';
+import agnes from './assets/video-models/agnes.png';
 import sandai from './assets/video-models/sandai.svg';
 import happyhorse from './assets/video-models/happyhorse.svg';
 import type { VideoProfile } from './api';
@@ -10,7 +11,7 @@ const artwork = import.meta.glob<string>(
 );
 const icons = Object.fromEntries(Object.entries(artwork).map(([path,url])=>[path.split('/').pop()!.replace(/(-color)?\.svg$/,''),url]));
 
-Object.assign(icons,{sandai,happyhorse});
+Object.assign(icons,{agnes,sandai,happyhorse});
 
 function Mark({icon,name}:{icon?:string;name:string}) {
   const src=icons[(icon || '').split('.')[0].toLowerCase()];
