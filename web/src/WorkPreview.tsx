@@ -1,3 +1,4 @@
+import { CopyWorkLink, sourceWorkLink } from './WorkActions';
 import { useEffect, useRef, useState } from 'react';
 import { api, imgSrc, type PublishMaterial, type WorkAsset } from './api';
 import { SafeImg } from './components';
@@ -93,15 +94,20 @@ function Original({ work, retry }: { work: WorkAsset; retry: () => void }) {
   </div>;
 }
 
+export function WorkPhone({work}:{work:WorkAsset}) {
+  const [attempt,setAttempt]=useState(0);
+  return <PhoneFrame dark><div className="work-preview-screen"><Original key={work.source+work.id+':'+attempt} work={work} retry={()=>setAttempt(n=>n+1)}/></div></PhoneFrame>;
+}
+
 export function WorkPreview({ work, onClose }: { work: WorkAsset; onClose: () => void }) {
   const panel = useDialog(true, onClose);
-  const [attempt, setAttempt] = useState(0);
+
   return <div className="modal-mask work-preview-mask" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div ref={panel} className="work-preview-panel" aria-labelledby="work-preview-title">
       <header><h2 id="work-preview-title">素材手机预览</h2>
-        <button type="button" className="studio-dialog-close" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button>
+        <CopyWorkLink url={sourceWorkLink(work.url)}/><button type="button" className="studio-dialog-close" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button>
       </header>
-      <PhoneFrame dark><div className="work-preview-screen"><Original key={attempt} work={work} retry={() => setAttempt(n => n + 1)}/></div></PhoneFrame>
+      <WorkPhone work={work}/>
       <footer title={work.title}>{work.title || '无标题素材'}</footer>
     </div>
   </div>;

@@ -79,7 +79,7 @@ pub async fn list_tasks(State(state): State<AppState>, user: AuthUser, Query(q):
     let rows: Vec<(uuid::Uuid, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>, Option<Value>)> =
         sqlx::query_as(
             "SELECT id, kind, model, gateway_task_id, status, input_ref, result_url, error, created_at, studio_input
-             FROM ai_tasks WHERE tenant_id = $1 AND ($2::text IS NULL OR input_ref=$2)
+             FROM ai_tasks WHERE tenant_id = $1 AND work_deleted_at IS NULL AND ($2::text IS NULL OR input_ref=$2)
              AND (NOT $3 OR studio_input IS NOT NULL) AND ($5::text IS NULL OR COALESCE(studio_input->>'flow','shoppable')=$5) ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET $4",
         )
         .bind(user.tenant_id)

@@ -669,7 +669,7 @@ pub fn spawn(state: AppState) {
                     Err(e) => tracing::warn!("content post {post_id} status poll failed: {e}"),
                 }
             }
-            let checks: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id,tenant_id FROM content_posts WHERE status='pending_publish' AND precheck_status='checking' AND precheck_task_id IS NOT NULL ORDER BY updated_at LIMIT 10")
+            let checks: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id,tenant_id FROM content_posts WHERE task_deleted_at IS NULL AND status='pending_publish' AND precheck_status='checking' AND precheck_task_id IS NOT NULL ORDER BY updated_at LIMIT 10")
                 .fetch_all(&s5.pool).await.unwrap_or_default();
             for (id,tenant) in checks {
                 let _ = crate::routes::studio::process(&s5,tenant,id,"precheck",None).await;
@@ -685,7 +685,7 @@ pub fn spawn(state: AppState) {
             tick.tick().await;
             let pending: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
                 "SELECT id, tenant_id, kind, gateway_task_id FROM ai_tasks
-                 WHERE status IN ('queued','running','in_progress') AND gateway_task_id IS NOT NULL
+                 WHERE work_deleted_at IS NULL AND status IN ('queued','running','in_progress') AND gateway_task_id IS NOT NULL
                  ORDER BY updated_at LIMIT 20",
             )
             .fetch_all(&s6.pool)

@@ -1,3 +1,4 @@
+import { CopyWorkLink, DeleteAction, sourceWorkLink } from './WorkActions';
 import { AccountPicker, businessOption } from './AccountPicker';
 import { accountName, accountPath, type BusinessAccount } from './BusinessAccounts';
 import { PhoneFrame } from './PhonePreview';
@@ -108,7 +109,7 @@ export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioRefer
       if(e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)onClose();
     }}>
       <header><h3 id="studio-preview-title">{onRemix ? '参考视频预览' : '视频手机预览'}</h3>
-        <button className="studio-dialog-close" type="button" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button></header>
+        <CopyWorkLink url={sourceWorkLink(item.url,item.videoId,item.shareUrl) || item.sourceLink || ''}/><button className="studio-dialog-close" type="button" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button></header>
       {onRemix ? player : <PhoneFrame dark>{player}</PhoneFrame>}
       <footer><div><strong title={item.title}>{item.title}</strong>{item.author && <small>{item.author}</small>}</div>
         {onRemix && <button type="button" className="btn teal" disabled={locked} onClick={onRemix}><MaterialIcon name="remix"/>复刻</button>}</footer>
@@ -172,7 +173,7 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
       setLoading(true);
       request<{videos?:{item_id:string;caption?:string;thumbnail_url?:string;poster_url?:string;video_views?:number;share_url?:string}[]}>(accountPath(account.id)+'/videos',{signal:controller.signal})
         .then(data=>{if(active)setRefs([...(data.videos || [])].sort((a,b)=>(b.video_views || 0)-(a.video_views || 0)).slice(0,16)
-          .map(v=>({...referenceSource(v.share_url,rankingSourceUrl({video_id:v.item_id},'videos')),title:v.caption || '账号作品',image:v.poster_url || v.thumbnail_url || '',alternatives:v.thumbnail_url?[v.thumbnail_url]:[],author:accountName(account)})).filter(v=>v.url));})
+          .map(v=>({...referenceSource(v.share_url,rankingSourceUrl({video_id:v.item_id},'videos')),shareUrl:v.share_url,title:v.caption || '账号作品',image:v.poster_url || v.thumbnail_url || '',alternatives:v.thumbnail_url?[v.thumbnail_url]:[],author:accountName(account)})).filter(v=>v.url));})
         .catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);});
       return ()=>{active=false;controller.abort();};
     }
@@ -226,7 +227,7 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
         const linked=Array.isArray(row.product_infos)?row.product_infos:[];
         const links=[row.play_url,row.video_url].filter((v):v is string=>typeof v==='string' && /^https?:\/\//.test(v));
         const source=referenceSource(links.find(url=>!isTikTokPage(url)) || links[0],rankingSourceUrl(row,'videos'));
-        return {...source,title:String(row.video_title || row.title || linked[0]?.product_name || rankingTitle(row)),
+        return {...source,videoId:source.videoId || (typeof row.video_id==='string'?row.video_id:undefined),shareUrl:typeof row.share_url==='string'?row.share_url:links.find(isTikTokPage),title:String(row.video_title || row.title || linked[0]?.product_name || rankingTitle(row)),
           prompt:typeof row.remix_prompt==='string'?row.remix_prompt:undefined,
           image:extractImageUrl({cover_url:row.cover_url || row.video_cover}),
           author:typeof row.nick_name==='string'?row.nick_name:undefined,
@@ -291,7 +292,7 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
   </div>;
 }
 
-export function PostMedia({ post }: { post: ContentPost }) {
+export function PostMedia({ post, task=false }: { post: ContentPost; task?:boolean }) {
   const [index,setIndex] = useState(0);
   const [fresh,setFresh]=useState<ReadonlyArray<string>>([]);
   const [error,setError]=useState('');
@@ -300,9 +301,9 @@ export function PostMedia({ post }: { post: ContentPost }) {
     if(!storedPhoto)return;
     const controller=new AbortController();
     setFresh([]);setError('');
-    api.material('post',post.id,controller.signal).then(m=>{if(!controller.signal.aborted)setFresh(m.urls);}).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));});
+    (task?api.taskMaterial(post.id,controller.signal):api.material('post',post.id,controller.signal)).then(m=>{if(!controller.signal.aborted)setFresh(m.urls);}).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));});
     return ()=>controller.abort();
-  },[post.id,storedPhoto]);
+  },[post.id,storedPhoto,task]);
   const photos=storedPhoto?fresh:post.payload?.image_urls || [];
   if(storedPhoto && !photos.length)return error?<ErrorBox message={error}/>:<p role="status">正在读取图片…</p>;
   const external = rankingSourceUrl({video_id:post.tiktok_video_id},'videos');
@@ -316,9 +317,10 @@ export function PostMedia({ post }: { post: ContentPost }) {
 export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scope,traffic }: {
   traffic:boolean;
   posts:ContentPost[];tasks:AiTask[];product:ProductDetail|null;onUse:(t:AiTask)=>void;error:string;onRefresh:()=>void;
-  scope:{all:boolean;setAll:(all:boolean)=>void;more:boolean;loadMore:()=>void};
+  scope:{all:boolean;setAll:(all:boolean)=>void;more:boolean;loadMore:()=>void;reset:()=>Promise<void>};
 }) {
   const {all,setAll}=scope;
+  const [failure,setFailure]=useState(''),[removeError,setRemoveError]=useState('');
   const [selected,setSelected] = useState('');
   const postsHere = posts.filter(p=>p.payload?.studio && (p.payload.flow==='traffic')===traffic && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
   const tasksHere = tasks.filter(t=>t.studio_input && (t.studio_input.flow==='traffic')===traffic && (all || !product || t.input_ref===product.id));
@@ -347,23 +349,30 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
   }
   const entries=[...byMaterial.values()].sort((a,b)=>b.at.localeCompare(a.at));
   const entry = entries.find(e=>e.id===selected);
+  function deleteAction(e:Entry){
+    return <DeleteAction label="删除创作素材" confirmText={'从历史创作和素材库删除「'+(e.title || '无标题素材')+'」？已创建的运营任务将保留。'} onError={setRemoveError}
+      remove={async()=>{setRemoveError('');await api.deleteWork(e.task?'ai_task':'post',e.task?.id || e.post!.id);setSelected('');setFailure('');await scope.reset();}}/>;
+  }
+  const reason=(e:Entry)=>e.task?.error || e.post?.error || '平台未提供具体的失败原因。';
   return <aside className="studio-history" aria-label="历史创作素材"><div className="studio-section-head"><h2>历史创作素材</h2><MaterialLink to="/assets">素材库</MaterialLink><button className="btn small" onClick={onRefresh}>刷新</button></div>
     <div className="studio-history-toolbar">{entry ? <button className="btn small" onClick={()=>setSelected('')}>返回素材列表</button>
       : traffic ? <span>流量创作素材</span> : <label>素材范围<select className="input" value={all || !product?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product" disabled={!product}>当前商品</option><option value="all">全部商品</option></select></label>}</div>
     <div className="studio-history-scroll">
-      <ErrorBox message={error} />
+      <ErrorBox message={removeError || error} />
       {entry ? <article className="studio-history-detail">
         {entry.task && finishedVideo(entry.task) ? <VideoPlayer key={entry.id} post={entry.post} task={entry.task}/> : entry.post ? <PostMedia key={entry.id} post={entry.post}/> : null}
-        {entry.task && <StatusBadge status={entry.status}/>}<h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
+        <div className="history-detail-actions">{entry.task && <StatusBadge status={entry.status}/>}<CopyWorkLink url={sourceWorkLink(entry.post?.payload?.source_url,entry.post?.tiktok_video_id)}/>{deleteAction(entry)}</div><h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
         {entry.task && <p>视频模型 · {entry.task.model}</p>}
         {entry.post && !traffic && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
         <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
         {(entry.post || (entry.task && finishedVideo(entry.task))) && <MaterialActions publishLinks={false}
           source={entry.post?'post':'ai_task'} id={entry.post?.id || entry.task!.id} kind={entry.post?.kind || 'video'}/>}
         {entry.task && finishedVideo(entry.task) && (traffic?!entry.task.input_ref:!!product && entry.task.input_ref===product.id) && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
-      </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
+      </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><div className="history-row" key={e.id}><button type="button" className="history-open" onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
-        <span><strong>{e.title || '无标题'}</strong><small>{e.task || e.post?.payload?.mode==='ai'?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && <StatusBadge status={e.status}/>}</span></button>)}</div>
+        <span><strong>{e.title || '无标题'}</strong><small>{e.task || e.post?.payload?.mode==='ai'?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && e.status!=='failed' && <StatusBadge status={e.status}/>}</span></button>
+        <div className="history-row-actions">{e.task && e.status==='failed' && <button className="failure-trigger" type="button" title={reason(e)} aria-expanded={failure===e.id} onClick={()=>setFailure(failure===e.id?'':e.id)}><StatusBadge status="failed"/></button>}{deleteAction(e)}</div>
+        {failure===e.id && <div className="history-reason" role="status">{reason(e)}</div>}</div>)}</div>
         : <div className="studio-material-empty"><i className="studio-empty-film" aria-hidden="true"/><strong>暂无创作素材</strong><p>生成的视频和提交运营的素材会显示在这里。</p></div>}
       {!entry && scope.more && <button className="btn small" onClick={scope.loadMore}>加载更早记录</button>}
     </div>

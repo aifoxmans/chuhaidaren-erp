@@ -37,7 +37,7 @@ function metric(label:string, value:number|string|null|undefined,percent=false):
 function clip(id:string,title:string,image='',author='',direct='',share=''):StudioReference {
   const player=rankingSourceUrl({video_id:id},'videos');
   const source=referenceSource(direct || share,player);
-  return {...source,title,image,author,shareUrl:share.startsWith('https://')?share:undefined};
+  return {...source,videoId:source.videoId || (/^\d{15,25}$/.test(id)?id:undefined),sourceLink:direct.startsWith('https://')?direct:undefined,title,image,author,shareUrl:share.startsWith('https://')?share:undefined};
 }
 function videoCard(key:string,v:StudioReference,metrics:Metric[]):Card {
   return {key,title:v.title,image:v.image,sub:v.author,metrics,preview:v.url?v:undefined};

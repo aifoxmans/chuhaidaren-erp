@@ -470,6 +470,35 @@ def run(base, request, sql, tenant, token, other_token, product):
             assert status==200,result
             media='/api/content/studio/'+result['data']['id']+'/media'
             assert request(media,token=token)[1].encode()==video and request(media,token=other_token)[0]==404
+        # Removing a work hides its archive and generation together, while its queued task remains usable.
+        archive_id=traffic_meta['request_id']
+        work_path='/api/assets/works/post/'+archive_id
+        assert request(work_path,'DELETE',token=other_token)[0]==404
+        for _ in range(2):
+            assert request(work_path,'DELETE',token=token)[0]==200
+        history_ids=lambda: {p['id'] for p in request('/api/content/posts?history=true',token=token)[1]['data']}
+        task_ids=lambda: {p['id'] for p in request('/api/content/posts',token=token)[1]['data']}
+        assert archive_id not in history_ids() and archive_id in task_ids()
+        assert not ({traffic_job,archive_id} & {w['id'] for w in works()})
+        assert not any(t['id']==traffic_job for t in request('/api/ai/tasks?flow=traffic&studio=true',token=token)[1]['data']['items'])
+        # Removing a task leaves the original work intact and blocks subsequent publication attempts.
+        task_id=manual['request_id']
+        task_path='/api/content/posts/'+task_id
+        assert request(task_path,'DELETE',token=other_token)[0]==404
+        for _ in range(2):
+            assert request(task_path,'DELETE',token=token)[0]==200
+        assert task_id not in task_ids() and task_id in history_ids()
+        assert request('/api/content/studio/'+task_id+'/action','POST',{'action':'publish'},token)[0]==404
+        # Asset deletion blocks new use. The queued copy retains its own material reference.
+        upload_id=photo_plan['material_id']
+        assert request('/api/assets/works/upload/'+upload_id,'DELETE',token=token)[0]==200
+        assert request('/api/assets/materials/upload/'+upload_id,'POST',{},token)[0]==404
+        assert request('/api/content/plans','POST',{**photo_plan,'request_id':str(uuid4())},token)[0]==404
+        queued_material='/api/content/posts/'+photo_plan['request_id']+'/material'
+        assert request(queued_material,token=other_token)[0]==404
+        assert request(queued_material,token=token)[1]['data']['urls']
+        assert upload_material(jpg)['data']['id']==upload_id
+        assert request('/api/assets/materials/upload/'+upload_id,'POST',{},token)[0]==200
     finally:
         server.shutdown()
         server.server_close()

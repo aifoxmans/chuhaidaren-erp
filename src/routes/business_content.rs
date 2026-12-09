@@ -326,8 +326,14 @@ pub(super) async fn send(s:&AppState, tenant:Uuid, id:Uuid, p:&Publish, studio:O
         settings(&a).await?
     };
     let body = post_body(&a, &p, &policy)?;
+    let mut tx=s.pool.begin().await?;
+    if let Some(task)=studio {
+        sqlx::query("SELECT id FROM content_posts WHERE id=$1 AND tenant_id=$2 AND task_deleted_at IS NULL FOR UPDATE")
+            .bind(task).bind(tenant).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("运营任务已删除"))?;
+    }
     let inserted=sqlx::query("INSERT INTO business_posts(id,account_id,kind,caption,video_url,draft,studio_post_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
-        .bind(p.id).bind(id).bind(&p.kind).bind(&p.caption).bind(if p.kind=="video"{p.urls.first()}else{None}).bind(p.draft).bind(studio).execute(&s.pool).await?.rows_affected();
+        .bind(p.id).bind(id).bind(&p.kind).bind(&p.caption).bind(if p.kind=="video"{p.urls.first()}else{None}).bind(p.draft).bind(studio).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
     if inserted == 0 {
         let status: Option<String> =
             sqlx::query_scalar("SELECT status FROM business_posts WHERE id=$1 AND account_id=$2 AND studio_post_id IS NOT DISTINCT FROM $3")

@@ -1,3 +1,4 @@
+import { DeleteAction } from '../WorkActions';
 import { AiCopyLabel } from '../AiCopyLabel';
 import { WorkPreview, WorkPreviewButton } from '../WorkPreview';
 import { MaterialActions } from '../MaterialActions';
@@ -127,7 +128,7 @@ export default function Assets() {
 
   async function deleteBrand(b: BrandProfile) {
     if (busy) return;
-    if (!window.confirm(`删除品牌资料「${b.name}」？`)) return;
+
     setBusy('brand');
     setError('');
     setSuccess('');
@@ -198,13 +199,13 @@ export default function Assets() {
                 <th>类型</th>
                 <th>状态</th>
                 <th>素材链接 / 发布</th>
-                <th>时间</th>
+                <th>时间</th><th aria-label="删除素材"/>
               </tr>
             </thead>
             <tbody>
               {works.length === 0 && (
                 <tr>
-                  <td colSpan={6}>
+                  <td colSpan={7}>
                     <div className="empty">暂无创作素材。完成创作或上传发布素材后可在这里查看。</div>
                   </td>
                 </tr>
@@ -233,6 +234,8 @@ export default function Assets() {
                     )}
                   </td>
                   <td>{formatTime(w.created_at)}</td>
+                  <td><DeleteAction label="删除创作素材" confirmText={'从素材库和历史创作删除「'+(w.title || '无标题素材')+'」？已创建的运营任务将保留。'} disabled={!!busy} onError={setError}
+                    remove={async()=>{setError('');await api.deleteWork(w.source,w.id);await loadWorks();setSuccess('素材已删除。');}}/></td>
                 </tr>
               ))}
             </tbody>
@@ -299,9 +302,7 @@ export default function Assets() {
                       >
                         编辑
                       </button>
-                      <button className="btn" disabled={!!busy} onClick={() => void deleteBrand(b)}>
-                        删除
-                      </button>
+                      <DeleteAction label="删除品牌资料" confirmText={'删除品牌资料「'+b.name+'」？'} disabled={!!busy} onError={setError} remove={()=>deleteBrand(b)}/>
                       <span className="muted">更新于 {formatDateTime(b.updated_at)}</span>
                     </div>
                   </div>
@@ -398,6 +399,8 @@ export default function Assets() {
                 </option>
               ))}
             </select>
+            {knowledge?.updated_at && <DeleteAction label="删除商品知识档案" confirmText="删除该商品的知识档案？商品本身将保留。" disabled={!!busy} onError={setKnowledgeError}
+              remove={async()=>{setBusy('knowledge');try{await api.deleteKnowledge(productId);setKnowledgeRetry(n=>n+1);setSuccess('知识档案已删除。');}finally{setBusy('');}}}/>}
             {knowledge?.updated_at && <span className="muted">上次保存：{formatDateTime(knowledge.updated_at)}</span>}
           </div>
           <ErrorBox message={knowledgeError} />

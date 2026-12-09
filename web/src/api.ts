@@ -195,6 +195,7 @@ export interface OppKeyword {
 }
 
 export interface PublishMaterial {
+  source_url?: string | null;
   id: string;
   kind: 'video' | 'photo';
   caption: string;
@@ -849,7 +850,11 @@ export const api = {
     }
     return body.data;
   },
-  contentPosts: (params?: { flow?:StudioFlow; status?: string; kind?: string; product_id?: string; tiktok_video_id?: string; offset?: number }) =>
+  deleteWork: (source:string,id:string) => request('/api/assets/works/'+encodeURIComponent(source)+'/'+encodeURIComponent(id),{method:'DELETE'}),
+  deleteTask: (id:string) => request('/api/content/posts/'+encodeURIComponent(id),{method:'DELETE'}),
+  deleteKnowledge: (id:string) => request('/api/assets/knowledge/'+encodeURIComponent(id),{method:'DELETE'}),
+  taskMaterial: (id:string,signal:AbortSignal) => request<PublishMaterial>('/api/content/posts/'+encodeURIComponent(id)+'/material',{signal}),
+  contentPosts: (params?: { history?:'true'; flow?:StudioFlow; status?: string; kind?: string; product_id?: string; tiktok_video_id?: string; offset?: number }) =>
     request<ContentPost[]>(`/api/content/posts${qs(params ?? {})}`),
   studioSubmit: (form: FormData) => request<{ id: string; status: string; warning?: string }>('/api/content/studio', { method: 'POST', body: form }),
   studioAction: (id: string, action: 'publish' | 'precheck', creator_id?: string,business_account_id?:string) =>
