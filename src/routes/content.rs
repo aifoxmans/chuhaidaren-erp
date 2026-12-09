@@ -340,6 +340,7 @@ pub async fn retired_photo_task(_: AuthUser) -> ApiResult<Json<Value>> {
 
 #[derive(Deserialize)]
 pub struct ListPostsQuery {
+    pub flow: Option<String>,
     pub status: Option<String>,
     pub kind: Option<String>,
     pub product_id: Option<Uuid>,
@@ -361,7 +362,7 @@ pub async fn list_posts(
                AND ($3::text IS NULL OR kind = $3)
                AND ($4::uuid IS NULL OR payload->>'catalog_id'=$4::uuid::text OR
                  product_id_external=(SELECT NULLIF(tiktok_product_id,'') FROM products WHERE id=$4 AND tenant_id=$1))
-               AND ($6::text IS NULL OR tiktok_video_id = $6)
+               AND ($6::text IS NULL OR tiktok_video_id = $6) AND ($7::text IS NULL OR COALESCE(payload->>'flow','shoppable')=$7)
              ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET $5",
         )
         .bind(user.tenant_id)
@@ -369,7 +370,7 @@ pub async fn list_posts(
         .bind(q.kind.as_deref())
         .bind(q.product_id)
         .bind(q.offset.unwrap_or(0).max(0))
-        .bind(q.tiktok_video_id.as_deref())
+        .bind(q.tiktok_video_id.as_deref()).bind(q.flow.as_deref())
         .fetch_all(&state.pool)
         .await?;
     Ok(ok(rows

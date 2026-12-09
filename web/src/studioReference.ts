@@ -40,8 +40,8 @@ export function playbackPage(ref:StudioReference) {
   return page.href;
 }
 
-export function remixPrefix(videoNumber:number, instructions='', page='') {
-  const direction=videoNumber
+export function remixPrefix(videoNumber:number, instructions='', page='', traffic=false) {
+  const direction=traffic ? (videoNumber?'参考 @视频'+videoNumber+' 的开场、叙事节奏和镜头语言，围绕当前主题重新设计画面与旁白。':'围绕当前主题设计开场、叙事节奏和镜头语言，重新编排画面与旁白。') : videoNumber
     ? '参考 @视频'+videoNumber+' 的开场、镜头节奏和卖点展示顺序，用当前商品重新设计画面与旁白。'
     : '围绕当前商品设计开场、镜头节奏和卖点展示顺序，重新编排画面与旁白。';
   return [direction,instructions,page && '参考视频播放地址：'+page].filter(Boolean).join('\n');

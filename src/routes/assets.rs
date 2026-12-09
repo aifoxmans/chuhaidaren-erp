@@ -17,6 +17,7 @@ use uuid::Uuid;
 #[derive(FromRow)]
 struct WorkRow {
     publishable: bool,
+    used: bool,
     source: String,
     id: Uuid,
     kind: String,
@@ -29,19 +30,19 @@ struct WorkRow {
 
 /// GET /api/assets/works — 创作作品资产库：内容发布记录 + AI 生成结果。
 #[derive(Deserialize)]
-pub struct WorkPage { #[serde(default)] offset: u32 }
+pub struct WorkPage { #[serde(default)] offset: u32, usage: Option<String>, q: Option<String>, kind: Option<String> }
 
 pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Query<WorkPage>) -> ApiResult<Json<Value>> {
     let rows: Vec<WorkRow> = sqlx::query_as(
-        "SELECT 'post' AS source,p.id,p.kind,p.caption AS title,COALESCE(NULLIF(p.tiktok_video_id,''),NULLIF(p.payload->>'source_url','')) AS url,p.cover_url,p.status,p.created_at,
+        "WITH works AS (SELECT 'post' AS source,p.id,p.kind,p.caption AS title,COALESCE(NULLIF(p.tiktok_video_id,''),NULLIF(p.payload->>'source_url','')) AS url,p.cover_url,p.status,p.created_at,
                 (m.post_id IS NOT NULL OR (p.kind='photo' AND COALESCE(jsonb_typeof(p.payload->'image_urls')='array',false)
-                 AND p.payload->'image_urls'->>0 IS NOT NULL)) AS publishable
-           FROM content_posts p LEFT JOIN content_video_media m ON m.post_id=p.id WHERE p.tenant_id=$1
+                 AND p.payload->'image_urls'->>0 IS NOT NULL)) AS publishable,m.object_id, (p.status <> 'draft') AS issued
+           FROM content_posts p LEFT JOIN content_video_media m ON m.post_id=p.id WHERE p.tenant_id=$1 AND COALESCE(p.payload->>'mode','')<>'library'
          UNION ALL
          SELECT 'ai_task',t.id,t.kind,COALESCE(NULLIF(t.studio_input->>'prompt',''),p.title,t.input_ref,t.kind),
                 CASE WHEN t.studio_input IS NULL THEN t.result_url END,p.main_image_url,t.status,t.created_at,
                 (t.studio_input IS NOT NULL AND t.kind='video' AND t.status IN ('completed','succeeded')
-                 AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL))
+                 AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL)),t.media_object_id,false
            FROM ai_tasks t LEFT JOIN products p ON p.id::text=t.input_ref AND p.tenant_id=t.tenant_id
            WHERE t.tenant_id=$1 AND (t.result_url IS NOT NULL OR (t.studio_input IS NOT NULL AND t.kind='video'
              AND t.status IN ('completed','succeeded') AND (t.gateway_task_id IS NOT NULL OR t.media_object_id IS NOT NULL)))
@@ -49,12 +50,20 @@ pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Q
                  WHERE cp.tenant_id=t.tenant_id AND cp.payload->>'ai_task_id'=t.id::text)
          UNION ALL
          SELECT 'upload',u.object_id,CASE WHEN o.mime LIKE 'image/%' THEN 'photo' ELSE 'video' END,
-                u.title,NULL,NULL,'completed',u.created_at,true FROM library_uploads u JOIN media_objects o ON o.id=u.object_id
+                u.title,NULL,NULL,'completed',u.created_at,true,u.object_id,false FROM library_uploads u JOIN media_objects o ON o.id=u.object_id
            WHERE o.tenant_id=$1 AND o.committed
+         ), availability AS (SELECT w.*, (w.issued OR EXISTS(SELECT 1 FROM content_posts cp WHERE cp.tenant_id=$1 AND
+            ((cp.payload->>'material_source'=w.source AND cp.payload->>'material_id'=w.id::text)
+              OR (w.source='ai_task' AND cp.payload->>'ai_task_id'=w.id::text)
+              OR (w.object_id IS NOT NULL AND cp.payload->>'source_url' LIKE '%/api/assets/files/'||w.object_id::text||'.%')))
+            OR (w.object_id IS NOT NULL AND (EXISTS(SELECT 1 FROM content_video_media cm JOIN content_posts cp ON cp.id=cm.post_id WHERE cp.tenant_id=$1 AND cp.status<>'draft' AND cm.object_id=w.object_id)
+               OR EXISTS(SELECT 1 FROM business_posts bp JOIN business_accounts ba ON ba.id=bp.account_id WHERE ba.tenant_id=$1 AND bp.video_url LIKE '%/api/assets/files/'||w.object_id::text||'.%')))) AS used FROM works w)
+         SELECT * FROM availability WHERE ($3::text IS NULL OR (publishable AND ($3='all' OR ($3='unused' AND NOT used AND status IN ('completed','succeeded','success')) OR ($3='used' AND used))))
+           AND ($4::text IS NULL OR title ILIKE '%'||$4||'%') AND ($5::text IS NULL OR kind=$5)
          ORDER BY created_at DESC,source,id LIMIT 201 OFFSET $2",
     )
     .bind(user.tenant_id)
-    .bind(i64::from(page.offset))
+    .bind(i64::from(page.offset)).bind(page.usage.as_deref()).bind(page.q.as_deref()).bind(page.kind.as_deref())
     .fetch_all(&state.pool)
     .await?;
     let more = rows.len() > 200;
@@ -62,7 +71,7 @@ pub async fn works(State(state): State<AppState>, user: AuthUser, Query(page): Q
         .into_iter().take(200)
         .map(|r| {
             json!({
-                "publishable": r.publishable, "source": r.source, "id": r.id, "kind": r.kind,
+                "publishable": r.publishable, "used":r.used, "source": r.source, "id": r.id, "kind": r.kind,
                 "title": r.title, "url": r.url, "cover_url": r.cover_url, "status": r.status,
                 "created_at": r.created_at,
             })

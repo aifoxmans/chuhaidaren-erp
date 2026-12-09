@@ -304,7 +304,11 @@ pub async fn publish(
     Path(id): Path<Uuid>,
     Json(p): Json<Publish>,
 ) -> Output {
-    let a = account(&s, u.tenant_id, id).await?;
+    Ok(ok(send(&s,u.tenant_id,id,&p,None).await?))
+}
+
+pub(super) async fn send(s:&AppState, tenant:Uuid, id:Uuid, p:&Publish, studio:Option<Uuid>) -> ApiResult<Value> {
+    let a = account(s, tenant, id).await?;
     a.check(if p.draft {
         "video.upload"
     } else {
@@ -316,18 +320,16 @@ pub async fn publish(
         settings(&a).await?
     };
     let body = post_body(&a, &p, &policy)?;
-    let inserted=sqlx::query("INSERT INTO business_posts(id,account_id,kind,caption,video_url,draft) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING")
-        .bind(p.id).bind(id).bind(&p.kind).bind(&p.caption).bind(if p.kind=="video"{p.urls.first()}else{None}).bind(p.draft).execute(&s.pool).await?.rows_affected();
+    let inserted=sqlx::query("INSERT INTO business_posts(id,account_id,kind,caption,video_url,draft,studio_post_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
+        .bind(p.id).bind(id).bind(&p.kind).bind(&p.caption).bind(if p.kind=="video"{p.urls.first()}else{None}).bind(p.draft).bind(studio).execute(&s.pool).await?.rows_affected();
     if inserted == 0 {
         let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM business_posts WHERE id=$1 AND account_id=$2")
+            sqlx::query_scalar("SELECT status FROM business_posts WHERE id=$1 AND account_id=$2 AND studio_post_id IS NOT DISTINCT FROM $3")
                 .bind(p.id)
-                .bind(id)
+                .bind(id).bind(studio)
                 .fetch_optional(&s.pool)
                 .await?;
-        return Ok(ok(
-            json!({"status":status.ok_or_else(||ApiError::bad("任务编号冲突，请刷新页面"))?}),
-        ));
+        return Ok(json!({"status":status.ok_or_else(||ApiError::bad("任务编号冲突，请刷新页面"))?}));
     }
     let path = if p.kind == "video" {
         "business/video/publish"
@@ -355,7 +357,7 @@ pub async fn publish(
         .bind(reason)
         .execute(&s.pool)
         .await?;
-    Ok(ok(json!({"status":status,"reason":reason})))
+    Ok(json!({"status":status,"reason":reason}))
 }
 pub async fn history(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
     let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'kind',kind,'caption',caption,'draft',draft,'status',status,'reason',reason,'created_at',created_at,

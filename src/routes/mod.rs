@@ -10,6 +10,7 @@ pub mod media;
 pub mod catalog;
 pub mod analytics;
 pub mod content;
+pub mod content_plan;
 pub mod captions;
 pub mod copywriting;
 pub mod studio;

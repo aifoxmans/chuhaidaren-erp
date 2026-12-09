@@ -2,9 +2,10 @@ import { ShopVideoPerformance } from '../ShopVideoPerformance';
 import { MaterialIcon } from '../StudioMaterialTile';
 import { AiCopyLabel } from '../AiCopyLabel';
 import type { CaptionSource } from '../captionMedia';
-import { materialInfo } from '../MaterialActions';
+import PublishLibraryPicker from '../PublishLibraryPicker';
+import '../publishLibrary.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BusinessAccounts, useRemote } from '../BusinessAccounts';
+import { BusinessAccounts, accountName, accountPath, useRemote, type Registry } from '../BusinessAccounts';
 import { BusinessContent } from '../BusinessContent';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, extractImageUrl, formatTime, imgSrc } from '../api';
@@ -13,7 +14,7 @@ import { ErrorBox, Loading, SafeImg, StatusBadge } from '../components';
 import { ContentPhonePreview } from '../PhonePreview';
 import { PostMedia, errorMessage } from '../StudioMedia';
 import { useDialog, useLatestRequest } from '../hooks';
-import { isHttpUrl } from '../validation';
+
 
 type Tab = 'publish' | 'perf' | 'comments' | 'accounts';
 type FlowType = 'shoppable' | 'traffic';
@@ -89,7 +90,7 @@ export default function ContentOps() {
   const [busy, setBusy] = useState('');
 
   const loadPosts = useCallback(async () => {
-    try { setPosts(await api.contentPosts({kind:'video'})); }
+    try { setPosts(await api.contentPosts()); }
     catch (err) { setError(err instanceof Error ? err.message : '刷新任务失败，请重试'); }
   }, []);
 
@@ -145,7 +146,7 @@ export default function ContentOps() {
           goAccounts={() => setTab('accounts')}
         />
       )}
-      {tab === 'perf' && <ShopVideoPerformance posts={posts} />}
+      {tab === 'perf' && <ShopVideoPerformance posts={posts.filter(p=>p.kind==='video' && p.payload?.flow!=='traffic')} />}
       {tab === 'comments' && (
         <BusinessContent mode="comments"/>
       )}
@@ -180,8 +181,19 @@ function PublishTab(props: {
   const { material } = props;
   const params = new URLSearchParams(location.search);
   const [flow, setFlow] = useState<FlowType>(() => params.get('kind') === 'photo' || params.get('flow') === 'traffic' || material?.kind==='photo' ? 'traffic' : 'shoppable');
-  const archive = useRemote<ContentPost[]>(flow === 'traffic' ? '/api/content/posts?kind=photo' : '');
-  const [naturalSource,setNaturalSource]=useState<PublishMaterial | undefined>(material);
+  const navigate=useNavigate();
+  const shop=flow==='shoppable';
+  const photo=material?.kind==='photo';
+  const published=useRemote<Registry>('/api/business/accounts');
+  const accounts=(published.data?.accounts || []).filter(a=>a.ready && a.scopes.includes('video.publish'));
+  const accountLabels=new Map(published.data?.accounts.map(a=>[a.id,accountName(a)]));
+  const [business,setBusiness]=useState<string|null>(null);
+  const businessId=business ?? accounts[0]?.id ?? '';
+  const policy=useRemote<{privacy_level_options?:string[];comment_disabled?:boolean}>(!shop && businessId?accountPath(businessId)+'/privacy':'');
+  const [photoTitle,setPhotoTitle]=useState(''),[level,setLevel]=useState('');
+  const [allow,setAllow]=useState(true),[ai,setAi]=useState(!!material?.ai_generated),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
+  const [sent,setSent]=useState(false);
+  const retry=useRef({signature:'',id:''});
   const [creatorId, setCreatorId] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<ShopProduct | null>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
@@ -201,21 +213,13 @@ function PublishTab(props: {
   }, [productId, productName]);
   const [anchorTitle, setAnchorTitle] = useState('');
   const [title, setTitle] = useState(material?.caption || '');
-  const [fileId, setFileId] = useState('');
-  const [fileName, setFileName] = useState('');
-  const [linkMode, setLinkMode] = useState(material?.kind==='video');
-  const [linkUrl, setLinkUrl] = useState(material?.kind==='video' ? material.urls[0] : '');
   const usedProductPreset = useRef(false);
-  const [precheck, setPrecheck] = useState(true);
+  const [precheck, setPrecheck] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
   const [productCursor, setProductCursor] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [localFile,setLocalFile]=useState<File>();
-
   const copyContext = {商品:productName,商品锚点:anchorTitle,视频标题:title,素材文案:material?.caption};
-  const captionSource: CaptionSource = {kind:'video',identity:productId,file:linkMode?undefined:localFile,urls:linkMode&&linkUrl.trim()?[linkUrl.trim()]:[]};
-
+  const captionSource: CaptionSource = {kind:photo?'photo':'video',urls:material?.urls || []};
   // task list state
   const [view, setView] = useState<'list' | 'calendar'>('list');
   const [acctScope, setAcctScope] = useState<'all' | 'current'>('all');
@@ -225,10 +229,11 @@ function PublishTab(props: {
   const checking = posts.some(p=>p.status==='pending_publish' && p.precheck_status==='checking');
   useEffect(()=>{if(!checking)return;const timer=setInterval(()=>void reload(),15000);return ()=>clearInterval(timer);},[checking,reload]);
   async function operate(p:ContentPost,action:'precheck'|'publish') {
-    if(action==='publish' && !window.confirm('确认将这条带货视频发布到所选达人账号？'))return;
+    const traffic=p.payload?.flow==='traffic';
+    if(action==='publish' && !window.confirm(traffic?'确认将流量作品发布到所选 TikTok 账号？':'确认将这条带货视频发布到所选达人账号？'))return;
     setBusy(p.id);setError('');setSuccess('');
     try {
-      await api.studioAction(p.id,action,p.creator_id || assignees[p.id]);
+      await api.studioAction(p.id,action,traffic?undefined:p.creator_id || assignees[p.id],traffic?assignees[p.id] || p.payload?.business_account_id || undefined:undefined);
       setSuccess(action==='publish'?'视频已提交平台处理。':'已更新平台预检状态。');
     }catch(e){setError(errorMessage(e));}finally{await reload();setBusy('');}
   }
@@ -250,11 +255,7 @@ function PublishTab(props: {
     setManualId('');
     setZoom(null);
     setAnchorTitle(usePreset ? material.anchor || '' : '');
-    setFileId('');
-    setFileName('');
     setPickerError('');
-    setLocalFile(undefined);
-    if (fileRef.current) fileRef.current.value = '';
     return () => setBusy(previous => previous === 'products' ? '' : previous);
   }, [creatorId, beginProducts, material, setBusy]);
 
@@ -298,92 +299,26 @@ function PublishTab(props: {
     }
   }
 
-  async function upload() {
-    const f = fileRef.current?.files?.[0];
-    if (!f || !creatorId) {
-      setError('先选账号和视频文件');
-      return;
-    }
-    if (f.size > 100 * 1024 * 1024) { setError('视频文件不能超过 100 MB'); return; }
-    setBusy('upload');
-    setError('');
-    setSuccess('');
+  const visibility=policy.data?.privacy_level_options || [];
+  const privacy=visibility.includes(level)?level:visibility[0] || '';
+  const ready=!!material && !!title.trim() && (!shop || (!!productId && !!anchorTitle.trim()));
+  const canDirect=ready && (shop?!!creatorId && !precheck:!!businessId && (photo?!!privacy:visibility.includes('PUBLIC_TO_EVERYONE')));
+  async function submitPlan(intent:'queue'|'publish') {
+    if(!ready || !material || busy || sent || (intent==='publish' && !canDirect))return;
+    if(intent==='publish' && !window.confirm(shop?'确认向所选达人账号发布这条带货视频？':'确认向所选 TikTok 账号发布这条流量作品？'))return;
+    const body={source:params.get('source'),material_id:material.id,intent,flow,caption:title.trim(),
+      creator_id:shop?creatorId || null:null,business_account_id:shop?null:businessId || null,
+      product_id:shop?productId:'',anchor:shop?anchorTitle.trim():'',precheck:shop && precheck,
+      options:shop?{}:{title:photo?photoTitle:'',privacy_level:photo?privacy:'PUBLIC_TO_EVERYONE',brand,branded,ai,allow_comment:allow}};
+    const signature=JSON.stringify(body);
+    if(signature!==retry.current.signature)retry.current={signature,id:crypto.randomUUID()};
+    setBusy(intent);setError('');setSuccess('');
     try {
-      const r = await api.uploadContentVideo(creatorId, f);
-      setFileId(r.file_id);
-      setFileName(f.name);
-      setSuccess(`视频已上传到 TikTok（file_id: ${r.file_id}），可以创建发布任务了。`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '上传失败');
-    } finally {
-      setBusy('');
-    }
-  }
-
-  async function createTask() {
-    setError('');
-    setSuccess('');
-    if (!creatorId) {
-      setError('先选择授权账号');
-      return;
-    }
-    if (anchorTitle.trim().length > 30) { setError('商品锚点标题不能超过 30 字'); return; }
-    if (!productId) {
-      setError('带货视频必须选择商品');
-      return;
-    }
-    if (linkMode) {
-      if (!isHttpUrl(linkUrl.trim())) {
-        setError('请输入有效的 HTTP 或 HTTPS 视频链接');
-        return;
-      }
-      if (!window.confirm('确认用该链接发布带货视频？服务器会先下载视频再走平台发布链路。')) return;
-      setBusy('create');
-      try {
-        await api.createContentPostFromLink({
-          creator_id: creatorId,
-          url: linkUrl.trim(),
-          title,
-          product_id: productId,
-          anchor_title: anchorTitle,
-          precheck,
-        });
-        setSuccess('链接发布任务已提交，进入队列处理中。');
-        setLinkUrl('');
-        await reload();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : '链接发布失败');
-        await reload().catch(() => {});
-      } finally {
-        setBusy('');
-      }
-      return;
-    }
-    if (!fileId) {
-      setError('先上传视频文件（或切换到链接发布）');
-      return;
-    }
-    if (!window.confirm('确认向该账号发布这条带货视频？发布后将进入平台审核/处理流程。')) return;
-    setBusy('create');
-    try {
-      await api.createContentPost({
-        creator_id: creatorId,
-        file_id: fileId,
-        title,
-        product_id: productId,
-        anchor_title: anchorTitle,
-        precheck,
-      });
-      setSuccess('发布任务已提交，状态处理中，可在右侧任务列表刷新状态。');
-      setFileId('');
-      setFileName('');
+      const r=await api.post<{status:string;warning?:string}>('/api/content/plans',{...body,request_id:retry.current.id});
+      setSent(true);
+      setSuccess(r.warning?'任务已保存。'+r.warning:intent==='queue'?'作品已预发到运营任务。':r.status==='pending_publish'?'任务已保存，请到任务列表继续处理。':'已提交发布，可在运营任务查看状态。');
       await reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '发布失败');
-      await reload().catch(() => {});
-    } finally {
-      setBusy('');
-    }
+    }catch(e){setError(errorMessage(e));}finally{setBusy('');}
   }
 
   async function refreshStatus(id: string) {
@@ -400,39 +335,26 @@ function PublishTab(props: {
 
   const visible = useMemo(() => {
     return posts.filter((p) => {
-      if (acctScope === 'current' && creatorId && p.creator_id !== creatorId) return false;
+      if(p.kind==='photo' && p.payload?.flow!=='traffic')return false;
+      if (acctScope==='current' && (shop ? p.creator_id!==creatorId : p.payload?.business_account_id!==businessId)) return false;
       if (statusFilter && p.status !== statusFilter) return false;
       if (dateFilter && localDay(p.created_at) !== dateFilter) return false;
       if (search && !p.product_id_external.includes(search) && !(p.caption || '').includes(search)) return false;
       return true;
     });
-  }, [posts, acctScope, creatorId, statusFilter, dateFilter, search]);
-
-  if (flow === 'traffic') return <div>
-    <div className="toolbar">
-      <div className="seg-ctrl"><button onClick={() => setFlow('shoppable')}>带货视频</button><button className="active">流量内容</button></div>
-      {!!archive.data?.length && <label>历史图文草稿 <select className="input" value={archive.data?.some(p=>p.id===naturalSource?.id)?naturalSource?.id:''}
-        onChange={e => {
-          const p=archive.data?.find(p => p.id === e.target.value);
-          setNaturalSource(p ? {id:p.id,kind:'photo',caption:p.caption,urls:p.payload?.image_urls || [],expires_at:null} : material);
-        }}>
-        <option value="">选择草稿带入图片和文案</option>
-        {archive.data.map(p => <option key={p.id} value={p.id}>{p.caption || '无标题'} · {formatTime(p.created_at)}</option>)}
-      </select></label>}
-    </div>
-    {archive.error && <ErrorBox message={archive.error}/>}
-    <BusinessContent mode="publish" source={naturalSource}/>
-  </div>;
+  }, [posts, acctScope, creatorId, statusFilter, dateFilter, search,shop,businessId]);
 
   return (
     <div className="co-publish-grid">
-      {/* left: create form */}
       <div className="card co-form">
-        <div className="seg-ctrl" style={{ width: '100%' }}>
-          <button className={flow === 'shoppable' ? 'active' : ''} onClick={() => setFlow('shoppable')}>带货视频</button>
-          <button onClick={() => {setLocalFile(undefined);setFileId('');setFileName('');setNaturalSource(material);setFlow('traffic');}}>流量内容</button>
-        </div>
-
+        <PublishLibraryPicker material={material} disabled={!!busy} onPick={w=>{
+          const next=new URLSearchParams({source:w.source,material:w.id,flow:w.kind==='photo'?'traffic':flow});
+          navigate('/content-ops?'+next);setSent(false);retry.current={signature:'',id:''};
+        }}/>
+        <label className="publish-flow-check"><input type="checkbox" checked={shop} disabled={photo || !!busy}
+          onChange={e=>{setFlow(e.target.checked?'shoppable':'traffic');setError('');}}/>
+          <span><strong>带货作品</strong><small>{photo?'图文使用自然流量发布':shop?'关联商品并使用达人账号':'自然流量 · 使用 TikTok 运营账号'}</small></span></label>
+        {shop ? <>
             <div className="co-field">
               <label>选择账号</label>
               <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
@@ -470,44 +392,27 @@ function PublishTab(props: {
               </div>
             </div>
 
-            <div className="co-field">
-              <AiCopyLabel id="post-caption" label="视频标题 / 文案" scope={creatorId+productId} value={title} onApply={setTitle} context={copyContext} limit={2200} disabled={!!busy} captionSource={captionSource}/>
-              <textarea id="post-caption" className="input" rows={3} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="请输入标题或文案" style={{ width: '100%' }} />
-            </div>
-
-            <div className="co-field">
-              <label className="req">选择视频</label>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button className={`sc-chip${!linkMode ? ' active' : ''}`} onClick={() => setLinkMode(false)}>本地上传</button>
-                <button className={`sc-chip${linkMode ? ' active' : ''}`} onClick={() => {setLocalFile(undefined);setFileId('');setFileName('');setLinkMode(true);}}>链接发布</button>
-              </div>
-              {!linkMode ? (
-                <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input ref={fileRef} type="file" aria-label="选择视频文件" accept="video/*" disabled={!!busy} onChange={e => {setLocalFile(e.target.files?.[0]);setFileId(''); setFileName(''); }} className="input" style={{ flex: 1, minWidth: 160 }} />
-                  <button className="btn" onClick={() => void upload()} disabled={!creatorId || busy !== ''}>
-                    {busy === 'upload' ? '上传中…' : '上传到 TikTok'}
-                  </button>
-                  {fileId && <span className="muted">已上传：{fileName}</span>}
-                </div>
-              ) : (
-                <><small className="muted">ERP 读取原片后上传到 TikTok Shop，再关联所选商品。{material && materialInfo(material)}</small>
-                <input className="input" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="视频文件链接 https://…（≤100MB）" style={{ width: '100%', marginTop: 8 }} /></>
-              )}
-              <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 8 }}>
-                <input type="checkbox" checked={precheck} onChange={(e) => setPrecheck(e.target.checked)} />
-                发布前内容预检
-              </label>
-            </div>
-
-            <button className="btn teal co-submit" onClick={() => void createTask()} disabled={busy !== ''}>
-              {busy === 'create' ? '提交中…' : '创建发布任务'}
-            </button>
+          </> : <>
+            <label className="co-field">TikTok 运营账号<select className="input" value={businessId} onChange={e=>{setBusiness(e.target.value);setLevel('');}}><option value="">由运营分配</option>{accounts.map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>)}</select></label>
+            <ErrorBox message={published.error || policy.error || ''}/>
+            {photo && <div className="co-field"><AiCopyLabel id="ops-photo-title" label="图文标题" value={photoTitle} onApply={setPhotoTitle} limit={90} context={{作品文案:title}}/>
+              <input id="ops-photo-title" className="input" maxLength={90} value={photoTitle} onChange={e=>setPhotoTitle(e.target.value)}/>
+              <label>可见范围<select className="input" value={privacy} onChange={e=>setLevel(e.target.value)}>{!visibility.length && <option value="">由运营确认</option>}{visibility.map(v=><option key={v} value={v}>{{PUBLIC_TO_EVERYONE:'所有人',SELF_ONLY:'仅自己',FOLLOWER_OF_CREATOR:'关注者',MUTUAL_FOLLOW_FRIENDS:'互关好友'}[v] || v}</option>)}</select></label></div>}
+            <div className="biz-checks"><label><input type="checkbox" checked={allow && policy.data?.comment_disabled!==true} disabled={policy.data?.comment_disabled===true} onChange={e=>setAllow(e.target.checked)}/>允许评论</label>
+              <label><input type="checkbox" checked={ai} onChange={e=>setAi(e.target.checked)}/>含 AI 生成内容</label>
+              <label><input type="checkbox" checked={brand} onChange={e=>setBrand(e.target.checked)}/>推广自有品牌</label><label><input type="checkbox" checked={branded} onChange={e=>setBranded(e.target.checked)}/>品牌合作</label></div>
+          </>}
+          <div className="co-field"><AiCopyLabel id="post-caption" label="作品文案" scope={material?.id} value={title} onApply={setTitle} context={shop?copyContext:{图文标题:photoTitle,素材文案:material?.caption}} limit={photo?4000:2200} disabled={!!busy} captionSource={captionSource}/>
+            <textarea id="post-caption" className="input" rows={3} maxLength={photo?4000:2200} value={title} onChange={e=>setTitle(e.target.value)}/></div>
+          {shop && <label><input type="checkbox" checked={precheck} onChange={e=>setPrecheck(e.target.checked)}/> 预发后进行带货视频预检</label>}
+          {shop && precheck && <small>预检通过后，可在运营任务中确认发布。</small>}
+          <div className="library-form-actions"><button className="btn teal" disabled={!!busy || sent || !ready} onClick={()=>void submitPlan('queue')}>预发到运营任务</button>
+            <button className="btn" disabled={!!busy || sent || !canDirect} onClick={()=>void submitPlan('publish')}>直接发布</button></div>
       </div>
-
       {/* right: task list */}
       <div className="card">
         <div className="co-card-head">
-          <h3 id="tasks" style={{ margin: 0, scrollMarginTop: 80 }}>带货视频发布任务</h3>
+          <h3 id="tasks" style={{ margin: 0, scrollMarginTop: 80 }}>运营任务</h3>
           <div className="seg-ctrl small">
             <button className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}>列表</button>
             <button className={view === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>日历</button>
@@ -538,7 +443,7 @@ function PublishTab(props: {
           <TaskCalendar posts={visible} onPickDay={(d) => { setDateFilter(d); setView('list'); }} />
         ) : visible.length === 0 ? (
           <div className="co-empty">
-            <div className="co-empty-title">暂无带货视频任务</div>
+            <div className="co-empty-title">暂无匹配的运营任务</div>
           </div>
         ) : (
           <div className="tbl-wrap">
@@ -561,13 +466,14 @@ function PublishTab(props: {
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                         <SafeImg src={p.cover_url ?? undefined} style={{ width: 36, height: 48, objectFit: 'cover', borderRadius: 4 }} />
                         <div>
-                          {p.caption || p.anchor_title || '（无标题）'}
+                          {p.caption || p.anchor_title || '（无标题）'}<small className="task-flow-label">{p.payload?.flow==='traffic'?'自然流量':'带货视频'}</small>
                           {p.payload?.source_url && <div className="muted">链接发布</div>}
                           {p.error && <div className="muted" style={{ maxWidth: 240 }}>{p.error}</div>}
                         </div>
                       </div>
                     </td>
-                    <td>{!p.creator_id && p.payload?.studio ? <select className="input" aria-label="分配发布账号" value={assignees[p.id] || ''} onChange={e=>setAssignees(s=>({...s,[p.id]:e.target.value}))}>
+                    <td>{p.payload?.flow==='traffic' ? p.status==='pending_publish'?<select className="input" aria-label="分配 TikTok 运营账号" value={assignees[p.id] || p.payload.business_account_id || ''} onChange={e=>setAssignees(s=>({...s,[p.id]:e.target.value}))}><option value="">选择运营账号</option>{accounts.map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>)}</select>:accountLabels.get(p.payload.business_account_id || '') || '待分配' :
+                    !p.creator_id && p.payload?.studio ? <select className="input" aria-label="分配发布账号" value={assignees[p.id] || ''} onChange={e=>setAssignees(s=>({...s,[p.id]:e.target.value}))}>
                       <option value="">选择达人账号</option>{creators.map(c=><option key={c.id} value={c.id}>{creatorName(c)}</option>)}</select> : creatorName(creatorById.get(p.creator_id || '')) || '待分配'}</td>
                     <td className="mono muted">{p.product_id_external}</td>
                     <td><StatusBadge status={p.status} /></td>
@@ -576,7 +482,7 @@ function PublishTab(props: {
                     <td>
                       <button className="btn small" onClick={() => setPreviewPost(p)}>手机预览</button>{' '}
                       {p.payload?.studio && p.status==='pending_publish' && <>
-                        {p.payload.precheck && p.precheck_status!=='passed' ? <button className="btn small" disabled={!!busy || !(p.creator_id || assignees[p.id]) || p.precheck_status==='rejected'} onClick={()=>void operate(p,'precheck')}>
+                        {p.payload.precheck && p.precheck_status!=='passed' ? <button className="btn small" disabled={!!busy || !(p.creator_id || p.payload?.business_account_id || assignees[p.id]) || p.precheck_status==='rejected'} onClick={()=>void operate(p,'precheck')}>
                           {p.precheck_status==='checking'?'查询预检':'发起预检'}</button> : <button className="btn small teal" disabled={!!busy || !(p.creator_id || assignees[p.id])} onClick={()=>void operate(p,'publish')}>确认发布</button>}
                       </>}
                       {p.tiktok_video_id && (

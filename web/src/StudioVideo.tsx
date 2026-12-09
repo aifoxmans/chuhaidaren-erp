@@ -192,7 +192,7 @@ export function VideoParameters({v,models,defaultId,onModelChange,sync,syncing}:
 
 type MaterialDialog = 'url' | 'gallery' | 'preview' | 'original';
 
-export function VideoMaterials({v}:{v:Draft}) {
+export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:boolean}) {
   const [error,setError] = useState('');
   const [remote,setRemote] = useState('');
   const [kind,setKind] = useState<MediaKind>('image');
@@ -287,7 +287,7 @@ export function VideoMaterials({v}:{v:Draft}) {
           <li className="studio-asset-sources">
             <button type="button" disabled={!room} onClick={()=>choose()}><MaterialIcon name="upload"/>上传素材</button>
             <button type="button" disabled={!room} onClick={()=>open('url')} aria-haspopup="dialog" aria-label="使用素材网址"><MaterialIcon name="link"/>素材网址</button>
-            <button type="button" disabled={!imageRoom || !available.length} onClick={()=>open('gallery')} aria-haspopup="dialog"><MaterialIcon name="gallery"/>添加商品图</button>
+            {productImages && <button type="button" disabled={!imageRoom || !available.length} onClick={()=>open('gallery')} aria-haspopup="dialog"><MaterialIcon name="gallery"/>添加商品图</button>}
           </li>
         </ol>
       </SortableContext>

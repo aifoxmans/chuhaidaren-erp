@@ -12,7 +12,7 @@ export function materialInfo(m: PublishMaterial) {
     : `历史原图域名 ${domains} · 有效期由图片来源决定`;
 }
 
-export function MaterialActions({ source, id, kind }: { source: string; id: string; kind: string }) {
+export function MaterialActions({ source, id, kind, publishLinks=true }: { publishLinks?:boolean; source: string; id: string; kind: string }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [fallback, setFallback] = useState('');
@@ -39,8 +39,8 @@ export function MaterialActions({ source, id, kind }: { source: string; id: stri
   }
   return <div className="material-actions">
     <div><button className="btn small" disabled={busy} onClick={copy}>{busy?'读取中…':'复制素材链接'}</button>
-      <Link className="btn small" to={path + '&flow=traffic'}>自然流量发布</Link>
-      {kind === 'video' && <Link className="btn small" to={path + '&flow=shoppable'}>带货视频发布</Link>}
+      {publishLinks && <Link className="btn small" to={path + '&flow=traffic'}>自然流量发布</Link>}
+      {publishLinks && kind === 'video' && <Link className="btn small" to={path + '&flow=shoppable'}>带货视频发布</Link>}
     </div>
     {note && <small role="status">{note}</small>}
     {fallback && <textarea aria-label="素材原片链接" className="input" readOnly value={fallback} onFocus={e=>e.target.select()}/>}
