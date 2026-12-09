@@ -2,11 +2,11 @@
 use super::video_capabilities;
 use super::video_models::{profile, Capabilities, Profile};
 use regex_lite::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Variant {
     pub capabilities: Capabilities,
     pub model: String,
@@ -293,7 +293,13 @@ pub async fn fetch(
         let rows = list["data"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("无可用的网关模型目录"))?;
-        Ok(interpret(rows, &pricing.unwrap_or(Value::Null)))
+        let metadata = match pricing {
+            Ok(p) if p["data"].is_array() => p,
+            // A models-only gateway can still use its model rows and our version-specific rules.
+            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => Value::Null,
+            _ => anyhow::bail!("模型描述目录暂不可用"),
+        };
+        Ok(interpret(rows, &metadata))
     } else {
         let pricing = get("/api/pricing").await?;
         let rows = pricing["data"]

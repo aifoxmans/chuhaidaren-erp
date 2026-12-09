@@ -752,6 +752,7 @@ export interface VideoAsset { kind: MediaKind; url: string }
 export interface VideoVariant { model:string; resolution:string; durations:number[]; capabilities?:VideoCapabilities }
 export interface VideoCapabilities {
   modes:VideoMode[]; frames:number; images:number; videos:number; audio:number; total:number;
+  requires_visual?:boolean; limit_sources?:string[]; reference_doc?:string;
   minimum?:[number,number,number]; video_edit?:{min_images:number;max_images:number};
 }
 export interface VideoProfile extends VideoCapabilities {
@@ -851,7 +852,7 @@ export const api = {
     api.post<{ id: string }>(`/api/content/studio/${id}/action`, { action, creator_id }),
   generateVideo: (input: VideoGeneration) => api.post<{ id: string }>('/api/ai/videos', input),
   generateVideoWithFiles: (form: FormData) => request<{ id: string }>('/api/ai/videos/with-files', {method:'POST',body:form}),
-  videoModels: () => request<{models:VideoProfile[];source:'gateway'|'presets'}>('/api/ai/video-models'),
+  videoModels: (cachedOnly=false) => request<{models:VideoProfile[];source:'gateway'|'presets';syncing?:boolean;synced_at?:string;duration_ms?:number;error?:string}>('/api/ai/video-models'+(cachedOnly?'?cached_only=true':'')),
   createContentPostFromLink: (body: {
     creator_id: string;
     url: string;

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,10 @@ from uuid import uuid4
 
 def run(base, request, sql, tenant, token, other_token, product):
     calls = []
+    catalog_gate = threading.Event()
+    catalog_gate.set()
+    fail_catalog = threading.Event()
+    catalog_reads = []
     video = b'\x00\x00\x00\x18ftypisomCI-video'
     allow_tail = threading.Event()
     use_result_url = threading.Event()
@@ -70,6 +75,9 @@ def run(base, request, sql, tenant, token, other_token, product):
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == '/v1/models':
+                catalog_reads.append(path)
+                catalog_gate.wait(timeout=5)
+                if fail_catalog.is_set(): return self.reply({'error':'temporary'},503)
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'sd-2-5-1080p', 'doubao-seedance-2-0-260128-1080p', 'minimax-h3', 'minimax-h3-768p', 'gemini-omni', 'ci-text']]})
             elif path == '/api/pricing':
                 self.reply({'data': [
@@ -208,7 +216,11 @@ def run(base, request, sql, tenant, token, other_token, product):
                 data=next(line[5:] for line in res.read().decode().splitlines() if line.startswith('data:'))
                 assert json.loads(data)['code']==expected_code
         catalog = request('/api/ai/video-models', token=token)[1]['data']
-        assert catalog['source'] == 'gateway'
+        for _ in range(80):
+            if not catalog['syncing']: break
+            time.sleep(.1)
+            catalog = request('/api/ai/video-models?cached_only=true',token=token)[1]['data']
+        assert catalog['source'] == 'gateway' and catalog['synced_at'] and catalog['duration_ms'] is not None
         profiles = {m['id']: m for m in catalog['models']}
         assert 'ci-text' not in profiles and profiles['sora-2']['durations'] == [4, 8, 12]
         assert 'public-only-video' not in profiles and 'sd-2-5-1080p' not in profiles
@@ -224,6 +236,22 @@ def run(base, request, sql, tenant, token, other_token, product):
             assert json.loads(output) == catalog['models']
         hd_caps = sd['variants'][1]['capabilities']
         assert (hd_caps['images'],hd_caps['videos'],hd_caps['audio'],hd_caps['total']) == (3,1,1,4)
+        catalog_gate.clear()
+        fail_catalog.set()
+        previous = len(catalog_reads)
+        try:
+            for _ in range(2):
+                pending_catalog = request('/api/ai/video-models',token=token)[1]['data']
+                assert pending_catalog['models'] == catalog['models'] and pending_catalog['syncing']
+        finally:
+            catalog_gate.set()
+        for _ in range(80):
+            cached = request('/api/ai/video-models?cached_only=true',token=token)[1]['data']
+            if not cached['syncing']: break
+            time.sleep(.1)
+        assert len(catalog_reads)==previous+1 and cached['error'] and cached['models']==catalog['models']
+        assert cached['synced_at']==catalog['synced_at']
+        fail_catalog.clear()
         assert sd['ratios'] == ['9:16','16:9','1:1','3:4','4:3','21:9']
         omni=profiles['gemini-omni']
         assert omni['videos']==1 and omni['video_edit']=={'min_images':1,'max_images':5}

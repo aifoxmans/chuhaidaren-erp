@@ -70,6 +70,7 @@ export default function Content() {
   const [catalogSource,setCatalogSource] = useState('');
   const [catalogRevision,setCatalogRevision] = useState(0);
   const [syncing,setSyncing] = useState(true);
+  const [catalogStatus,setCatalogStatus]=useState('');
   const [configured,setConfigured] = useState(false);
   const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id);
   const [error,setError] = useState('');
@@ -85,11 +86,19 @@ export default function Content() {
   },[reload]);
   useEffect(()=>{
     let active=true;
+    let timer:ReturnType<typeof setTimeout>;
     setSyncing(true);
-    api.videoModels().then(c=>{if(active){setModels(c.models);setCatalogSource(c.source);}})
-      .catch(e=>{if(active)setError(errorMessage(e));})
-      .finally(()=>{if(active)setSyncing(false);});
-    return ()=>{active=false;};
+    async function read(cachedOnly:boolean) {
+      try {
+        const c=await api.videoModels(cachedOnly);
+        if(!active)return;
+        setModels(c.models);setCatalogSource(c.source);setSyncing(!!c.syncing);
+        setCatalogStatus(c.error || (c.synced_at ? '最近同步 '+new Date(c.synced_at).toLocaleTimeString()+' · '+((c.duration_ms ?? 0)/1000).toFixed(2)+' 秒' : ''));
+        if(c.syncing)timer=setTimeout(()=>void read(true),800);
+      } catch(e) {if(active){setCatalogStatus(errorMessage(e));setSyncing(false);}}
+    }
+    void read(false);
+    return ()=>{active=false;clearTimeout(timer);};
   },[reload,catalogRevision]);
   const [productError,setProductError] = useState('');
   useEffect(()=>{
@@ -111,13 +120,13 @@ export default function Content() {
     </header>
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
-      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured} sync={()=>setCatalogRevision(i=>i+1)} syncing={syncing}
+      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured} catalogStatus={catalogStatus} sync={()=>setCatalogRevision(i=>i+1)} syncing={syncing}
         posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
   </div>;
 }
 
 interface StudioProps {
-  sync:()=>void; syncing:boolean;
+  sync:()=>void; syncing:boolean;catalogStatus:string;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
@@ -125,7 +134,7 @@ interface StudioProps {
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({product,shops,creators,model,models,catalogSource,configured,sync,syncing,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({product,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -274,14 +283,15 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
               </div>
               <VideoParameters sync={sync} syncing={syncing} v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
             </div>
+            {catalogStatus && <small className="muted" role="status">{catalogStatus}</small>}
             {video.mode && video.mode!=='text' && <VideoMaterials key={video.id+video.mode} v={video}/>}
             <div className="studio-generation-bar">
-              {catalogSource==='presets' && configured && <small className="muted">网关模型目录暂不可用，当前显示预设模型。</small>}
+              {catalogSource==='presets' && configured && <small className="muted">尚未取得此网关的模型目录，当前显示预设。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
               {video.missingEditImage && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
               {video.missingMinimum && <small id="studio-minimum-materials" role="status">请补充参考素材（{video.missingMinimum}）。</small>}
               {needsMaterial && !video.missingMinimum && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
-              <button className="btn teal" disabled={!configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial}
+              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial}
                 aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : video.missingMinimum ? 'studio-minimum-materials' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>

@@ -23,6 +23,67 @@ fn any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
 }
 
+/// Provenance of per-family defaults. Only parsed numerical limits replace these at sync time.
+pub fn reference_source(name: &str) -> (&'static str, Option<&'static str>) {
+    let rule = if name.starts_with("sd-2-") || name.contains("seedance-2") {
+        (
+            "official",
+            "https://docs.byteplus.com/en/docs/ModelArk/seedance-2-5",
+        )
+    } else if name.starts_with("wan-3.0") {
+        (
+            "official",
+            "https://help.aliyun.com/zh/model-studio/wan3-video-generation-api-reference",
+        )
+    } else if name == "happywan" {
+        (
+            "official",
+            "https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference",
+        )
+    } else if name.starts_with("happyhorse-1.1") {
+        (
+            "official",
+            "https://help.aliyun.com/zh/model-studio/happyhorse-1-1-r2v",
+        )
+    } else if name.starts_with("happyhorse-1.0") {
+        (
+            "official",
+            "https://help.aliyun.com/zh/model-studio/happyhorse-reference-to-video-api-reference",
+        )
+    } else if name == "vidu-q4" {
+        ("official", "https://www.vidu.com/vidu-q4")
+    } else if name == "minimax-h3" {
+        // The gateway advertises image and audio references for this route.
+        (
+            "route",
+            "https://www.minimax.cn/news/minimax-h3-open-source",
+        )
+    } else if name == "grok-imagine-video-1.5-preview" {
+        // The preview route accepts seven reference images, unlike the later GA endpoint.
+        (
+            "route",
+            "https://docs.grok.com/developers/model-capabilities/video/overview",
+        )
+    } else if name == "omni-flash-1.2" {
+        (
+            "inferred",
+            "https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-2-flash",
+        )
+    } else if name.contains("veo") && name.contains("components") {
+        ("official","https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/video/generate-videos-from-references")
+    } else {
+        return (
+            if matches!(name, "muse-video" | "gemini-omni") {
+                "route"
+            } else {
+                "inferred"
+            },
+            None,
+        );
+    };
+    (rule.0, Some(rule.1))
+}
+
 #[derive(Default)]
 struct Excluded {
     text: bool,
@@ -115,8 +176,8 @@ fn modes(caps: &mut Capabilities, segment: &str, declaration: &str, denied: &mut
             }
         }
     }
-    if text && !caps.modes.contains(&"text") {
-        caps.modes.push("text");
+    if text && !caps.modes.iter().any(|s| s == "text") {
+        caps.modes.push("text".into());
     }
     if ends {
         caps.frames = 2;
@@ -194,6 +255,9 @@ pub fn apply(caps: &mut Capabilities, description: &str) {
             ]
             .iter()
             .any(|w| prefix.trim_end().ends_with(w));
+            if !min_only || upper.is_some() {
+                caps.limit_sources[index] = "description".into();
+            }
             if min_only || upper.is_some() {
                 caps.minimum[index] = first;
             }
@@ -223,6 +287,9 @@ pub fn apply(caps: &mut Capabilities, description: &str) {
     } else {
         sum
     };
+    if TOTAL.is_match(&s) {
+        caps.limit_sources[3] = "description".into();
+    }
     caps.total = TOTAL
         .captures(&s)
         .and_then(|m| m[1].parse::<usize>().ok())
@@ -231,16 +298,16 @@ pub fn apply(caps: &mut Capabilities, description: &str) {
     if denied.frames {
         caps.frames = 0;
     }
-    let text = caps.modes.contains(&"text") && !denied.text;
+    let text = caps.modes.iter().any(|s| s == "text") && !denied.text;
     caps.modes.clear();
     if caps.total > 0 {
-        caps.modes.push("reference");
+        caps.modes.push("reference".into());
     }
     if caps.frames > 0 {
-        caps.modes.push("frames");
+        caps.modes.push("frames".into());
     }
     if text {
-        caps.modes.push("text");
+        caps.modes.push("text".into());
     }
 }
 

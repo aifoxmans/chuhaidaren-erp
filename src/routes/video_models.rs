@@ -1,11 +1,9 @@
 use super::video_catalog::{self, Variant};
 use crate::{
     ai,
-    auth::AuthUser,
-    error::{ok, ApiError, ApiResult},
-    AppState,
+    error::{ApiError, ApiResult},
 };
-use axum::{extract::State, Json};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -33,17 +31,17 @@ pub struct Asset {
     pub url: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct VideoEdit {
     min_images: usize,
     max_images: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
     pub durations: Vec<u8>,
-    pub ratios: Vec<&'static str>,
+    pub ratios: Vec<String>,
     pub resolutions: Vec<String>,
     pub vendor: String,
     pub vendor_icon: String,
@@ -53,9 +51,9 @@ pub struct Profile {
     pub caps: Capabilities,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Capabilities {
-    pub modes: Vec<&'static str>,
+    pub modes: Vec<String>,
     pub frames: usize,
     pub images: usize,
     pub videos: usize,
@@ -64,6 +62,9 @@ pub struct Capabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_edit: Option<VideoEdit>,
     pub minimum: [usize; 3],
+    pub requires_visual: bool,
+    pub limit_sources: [String; 4],
+    pub reference_doc: Option<String>,
 }
 
 fn seedance(id: &str) -> bool {
@@ -77,6 +78,8 @@ pub fn profile(id: &str) -> Profile {
     // Muse uses the gateway's public model contract, including its strict image limit.
     let (durations, frames, images, videos, audio, total) = if name.contains("muse-video") {
         ((5..=30).collect(), 1, 3, 0, 0, 3)
+    } else if extended && name.contains("flash") {
+        ((4..=30).collect(), 2, 10, 5, 5, 20)
     } else if extended {
         ((5..=30).collect(), 2, 30, 10, 10, 50)
     } else if seedance(&name) {
@@ -91,22 +94,28 @@ pub fn profile(id: &str) -> Profile {
         }
     } else if name.contains("happyhorse") {
         ((5..=15).collect(), 1, 9, 0, 0, 9)
+    } else if name == "omni-flash-1.2" {
+        ((4..=15).collect(), 2, 10, 3, 0, 10)
+    } else if name == "agnes-video-v2.0" {
+        (vec![5, 10], 2, 2, 0, 0, 2)
     } else if name == "gemini-omni" {
         (vec![4, 6, 8, 10], 2, 7, 1, 0, 7)
     } else if name.contains("gemini") || name.contains("omni") {
         (vec![4, 6, 8, 10], 2, 7, 0, 0, 7)
+    } else if name == "grok-imagine-video-1.5-preview" {
+        ((6..=15).collect(), 1, 7, 0, 0, 7)
     } else if name.contains("grok") {
         (vec![6, 10, 12, 16, 20, 30], 0, 3, 0, 0, 3)
     } else if name == "vidu-q4" {
         ((3..=16).collect(), 0, 15, 0, 3, 18)
     } else if name.starts_with("wan-3.0") {
-        ((2..=30).collect(), 0, 10, 5, 5, 20)
+        ((2..=30).collect(), 2, 10, 5, 5, 20)
     } else if name == "happywan" {
         ((4..=45).collect(), 2, 50, 10, 10, 70)
     } else if name == "magi-2" {
         ((4..=30).collect(), 2, 10, 5, 5, 20)
     } else if name == "minimax-h3" {
-        ((5..=15).collect(), 0, 1, 0, 1, 2)
+        ((5..=15).collect(), 2, 9, 0, 3, 12)
     } else if name.starts_with("hailuo-2.3") {
         (vec![6, 10], 1, 0, 0, 0, 0)
     } else if name.starts_with("kling-4.") {
@@ -139,6 +148,7 @@ pub fn profile(id: &str) -> Profile {
         "happyhorse-1.0-r2v" => modes = vec!["reference"],
         _ => {}
     }
+    let (origin, doc) = super::video_capabilities::reference_source(&name);
     Profile {
         id: id.to_owned(),
         durations,
@@ -152,10 +162,15 @@ pub fn profile(id: &str) -> Profile {
                 min_images: 1,
                 max_images: 5,
             }),
-            modes,
+            modes: modes.into_iter().map(str::to_owned).collect(),
             minimum: [usize::from(name == "vidu-q4"), 0, 0],
+            requires_visual: seedance(&name) && !extended || name == "minimax-h3",
+            limit_sources: std::array::from_fn(|_| origin.to_owned()),
+            reference_doc: doc.map(str::to_owned),
         },
-        ratios: vec!["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+        ratios: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"]
+            .map(str::to_owned)
+            .to_vec(),
         resolutions: vec![],
         vendor: String::new(),
         vendor_icon: String::new(),
@@ -164,22 +179,7 @@ pub fn profile(id: &str) -> Profile {
     }
 }
 
-pub async fn catalog(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let s = ai::load_settings(&state, user.tenant_id).await?;
-    let (models, listed) = load(&state.http, &s).await;
-    Ok(ok(
-        json!({"models": models, "source": if listed { "gateway" } else { "presets" }}),
-    ))
-}
-
-pub async fn load(client: &reqwest::Client, settings: &ai::AiSettings) -> (Vec<Profile>, bool) {
-    if !settings.api_key.is_empty() && !settings.base_url.is_empty() {
-        if let Ok(models) =
-            video_catalog::fetch(client, &settings.base_url, Some(&settings.api_key)).await
-        {
-            return (models, true);
-        }
-    }
+pub(super) fn presets(settings: &ai::AiSettings) -> Vec<Profile> {
     let mut ids = PRESETS.to_vec();
     if !settings.video_model.is_empty() {
         ids.push(settings.video_model.trim());
@@ -188,7 +188,7 @@ pub async fn load(client: &reqwest::Client, settings: &ai::AiSettings) -> (Vec<P
         .iter()
         .map(|id| json!({"id":id, "output_modalities":["video"]}))
         .collect::<Vec<_>>();
-    (video_catalog::interpret(&rows, &Value::Null), false)
+    video_catalog::interpret(&rows, &Value::Null)
 }
 
 impl Profile {
@@ -206,8 +206,8 @@ impl Profile {
             .find(|v| v.resolution == resolution)
             .map(|v| &v.capabilities)
             .unwrap_or(&self.caps);
-        if !caps.modes.contains(&mode)
-            || !self.ratios.contains(&ratio)
+        if !caps.modes.iter().any(|m| m == mode)
+            || !self.ratios.iter().any(|r| r == ratio)
             || !self.resolutions.iter().any(|v| v == resolution)
             || !self.durations.contains(&duration)
         {
@@ -215,6 +215,9 @@ impl Profile {
         }
         let count = |kind: &str| assets.iter().filter(|a| a.kind == kind).count();
         if mode == "reference" {
+            if caps.requires_visual && count("audio") > 0 && count("image") + count("video") == 0 {
+                return Err(ApiError::bad("音频参考需搭配图片或视频"));
+            }
             for ((kind, label), min) in [
                 ("image", "张图片"),
                 ("video", "段视频"),

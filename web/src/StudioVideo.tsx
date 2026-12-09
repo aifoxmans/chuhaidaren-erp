@@ -82,7 +82,8 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const edit=mode==='reference' && assets.some(a=>a.kind==='video') ? profile?.video_edit : undefined;
   const missingEditImage=!!edit && assets.filter(a=>a.kind==='image').length<edit.min_images;
   const kinds:MediaKind[]=['image','video','audio'];
-  const missingMinimum = mode==='reference' ? kinds.flatMap((kind,i)=>{
+  const audioOnly=mode==='reference' && profile?.requires_visual && assets.length>0 && assets.every(a=>a.kind==='audio');
+  const missingMinimum = audioOnly ? '音频需搭配图片或视频' : mode==='reference' ? kinds.flatMap((kind,i)=>{
     const needed=profile?.minimum?.[i] || 0;
     return assets.filter(a=>a.kind===kind).length<needed ? [`${kindNames[kind]}至少 ${needed} ${kind==='image'?'张':'段'}`] : [];
   }).join('、') : '';
@@ -253,7 +254,9 @@ export function VideoMaterials({v}:{v:Draft}) {
         <span>支持</span>
         {(['image','audio','video'] as const).filter(k=>v.limits[k]>0).map(k=>{
           const count=v.assets.filter(a=>a.kind===k).length, label=kindNames[k]+' '+count+'/'+v.limits[k];
-          return <span key={k} className="studio-usage-item" role="img" aria-label={label} title={label}>
+          const source=v.mode==='reference' && v.profile?.limit_sources?.[{image:0,video:1,audio:2}[k]];
+          const origin=({description:'上游描述',official:'厂商文档',route:'网关适配规则',inferred:'模型经验值'} as Record<string,string>)[source || ''];
+          return <span key={k} className="studio-usage-item" role="img" aria-label={label} title={origin?label+' · '+origin:label}>
             <MaterialIcon name={({image:'gallery',audio:'sound',video:'film'} as const)[k]}/>{count}/{v.limits[k]}</span>;
         })}
         {kinds.reduce((sum,k)=>sum+v.limits[k],0)>v.limits.total && <span className="studio-usage-total">合计 {v.assets.length}/{v.limits.total}</span>}

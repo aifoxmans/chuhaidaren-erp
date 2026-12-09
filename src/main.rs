@@ -131,7 +131,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/studio/play/:kind/:id", post(routes::playback::authorize).get(routes::playback::play))
         .route("/content/studio/:id/action", post(routes::studio::action))
         .route("/ai/videos", post(routes::studio::generate))
-        .route("/ai/video-models", get(routes::video_models::catalog))
+        .route("/ai/video-models", get(routes::video_catalog_store::catalog))
         .route("/ai/videos/with-files", post(routes::studio::generate_with_files).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)))
         .route("/ai/video-assets/:token", get(routes::studio::asset_media))
         .route("/ai/videos/:id/media", get(routes::studio::generation_media))

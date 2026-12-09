@@ -233,7 +233,7 @@ async fn generate_task(
         return Ok(ok(json!({"id":id})));
     }
     if let Some(mode) = &input.mode {
-        let (models, _) = video_models::load(&state.http, &settings).await;
+        let models = super::video_catalog_store::saved(&state,user.tenant_id,&settings).await?;
         let (base, _) = super::video_catalog::split_id(&model);
         let profile = models.iter().find(|p| p.id == base)
             .ok_or_else(|| ApiError::bad("此模型已不在当前网关目录中，请刷新模型列表"))?;
