@@ -418,7 +418,8 @@ async page => {
   await page.getByRole('textbox',{name:'视频脚本',exact:true}).fill('Demonstrate the product');
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await history.getByText('Demonstrate the product',{exact:true}).waitFor();
-  await page.getByLabel('发布账号',{exact:true}).selectOption('creator');
+  await page.getByRole('combobox',{name:'发布账号',exact:true}).click();
+  await page.getByRole('option',{name:'Fixture creator'}).click();
   await page.getByRole('textbox',{name:'发布标题 / 文案',exact:true}).fill('Fixture caption');
   const extract=page.getByRole('button',{name:'AI 提炼 · 发布标题 / 文案'});
   const dialog=page.getByRole('dialog',{name:'AI 提炼 · 发布标题 / 文案'});

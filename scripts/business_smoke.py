@@ -285,6 +285,7 @@ def run(first, other, request, sql):
         assert not request('/api/business/accounts',token=token)[1]['data']['accounts'][0]['ready']
         assert request(base+'/videos',token=token)[0]==404
         assert request(cover_path)[0]==404
+        assert request(base+'/avatar',token=token)[0]==404
         assert request('/api/business/app','PUT',{**restricted,'allowed_tenants':[tenant],'proxy':{'mode':'direct'}},admin)[0]==200
         used=len(proxied)
         assert request(base+'/insights?days=7',token=token)[1]['data']['metrics'][0]['video_views']==12

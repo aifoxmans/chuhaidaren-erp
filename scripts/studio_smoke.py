@@ -382,7 +382,9 @@ def run(base, request, sql, tenant, token, other_token, product):
         lookup = '/api/content/posts?kind=video&tiktok_video_id=' + platform_id
         assert [p['id'] for p in request(lookup, token=token)[1]['data']] == [meta['request_id']]
         assert not request(lookup, token=other_token)[1]['data']
-        assert request(f'/api/content/posts?product_id={product}', token=token)[1]['data']
+        matching=request(f'/api/content/posts?product_id={product}', token=token)[1]['data']
+        assert matching and all(row['linked_product']['id']==str(product) for row in matching)
+        assert request(f'/api/content/posts?product_id={product}',token=other_token)[1]['data']==[]
         assert not request(f'/api/content/posts?product_id={uuid4()}', token=token)[1]['data']
         assert request(f'/api/ai/tasks?product_id={product}&studio=true', token=token)[1]['data']['items'][0]['id'] == job
         assert not request('/api/ai/tasks?offset=100&studio=true', token=token)[1]['data']['items']

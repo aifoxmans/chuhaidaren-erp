@@ -1,3 +1,4 @@
+import { AccountPicker, creatorOption } from '../AccountPicker';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { Creator, Shop } from '../api';
@@ -101,14 +102,7 @@ export default function DataCenter() {
       <div className="card">
         <h3>直播间数据（达人）</h3>
         <div className="toolbar" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 0 }}>
-          <select className="input" value={creatorId} onChange={(e) => setCreatorId(e.target.value)} style={{ minWidth: 200 }}>
-            {creators.length === 0 && <option value="">暂无达人</option>}
-            {creators.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.nickname || c.username || '未命名达人'}
-              </option>
-            ))}
-          </select>
+          <AccountPicker label="直播达人账号" value={creatorId} onChange={setCreatorId} options={creators.map(creatorOption)}/>
           <input className="input" placeholder="直播间 ID（live_id）" value={liveId} onChange={(e) => setLiveId(e.target.value)} style={{ minWidth: 220 }} />
           <button
             className="btn"

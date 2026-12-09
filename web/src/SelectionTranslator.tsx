@@ -69,7 +69,7 @@ export function SelectionTranslator({target,onTarget}:{target:string;onTarget:(v
     setResult('');setError('');setExpanded(true);
     if(!text)return;
     const controller=new AbortController();
-    const timeout=setTimeout(()=>{controller.abort();setError('翻译超时，请重试');},55000*Math.max(1,translationChunks(text).length));
+    const timeout=setTimeout(()=>{controller.abort();setError('翻译超时，请重试');},345000*Math.max(1,translationChunks(text).length));
     async function translate(){
       if(!await needsTranslation(text!,target)){if(!controller.signal.aborted)setSelected(null);return;}
       if(controller.signal.aborted)return;

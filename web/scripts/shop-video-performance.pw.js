@@ -17,14 +17,16 @@ async page => {
     if (uri.pathname === '/api/analytics/shop-video-overview') {
       requests++;
       if (shop === 'A') { firstStarted(); await release; }
-      data = {performance:{intervals:[{start_date:date, video_views:shop === 'A' ? 77 : 999, product_clicks:0}]}};
+      data = {performance:{intervals:[{start_date:date,shoppable_video_attributed_gmv:{currency:'USD',amount:12.5}, video_views:shop === 'A' ? 77 : 999, product_clicks:0}]}};
     }
     if (uri.pathname === '/api/analytics/shop-video-media') data = {};
     if (uri.pathname === '/api/analytics/shop-videos') {
       requests++;
       if(q.get('posted_in_range')!=='true')throw Error('Detail request omitted publication-date filter');
       const more = q.get('page_token') === 'next+page=';
-      data = {total_count:2, next_page_token:more ? '' : 'next+page=', videos:[{id:more?'12345678901234568':'12345678901234567',video_post_time:date+' 12:00:00',title:'视频 '+shop+(more?' 第二页':' 第一页')}]};
+      const first={id:'12345678901234567',video_post_time:date+' 10:00:00',title:'视频 '+shop+' 第一页'};
+      const later=Array.from({length:30},(_,i)=>({id:String(71111111111111111n+BigInt(i)),video_post_time:date+' 12:'+String(i).padStart(2,'0')+':00',title:'视频 '+shop+' '+i}));
+      data = {next_page_token:more?'':'next+page=',videos:more?[...later,first]:[first]};
     }
     await route.fulfill({json:{code:0,data}}).catch(() => {});
   });
@@ -32,10 +34,12 @@ async page => {
   await page.getByRole('button',{name:'内容表现',exact:true}).click();
   await first;
   await page.getByLabel('表现店铺').selectOption('B');
+  await page.locator('.sv-bar-value').getByText('12.50',{exact:true}).waitFor();
   await page.getByRole('button',{name:'观看次数 999'}).click();
   releaseFirst();
-  await page.getByTitle('视频 B 第一页').waitFor();
-  const watch = page.getByRole('button',{name:'手机预览 · 视频 B 第一页'});
+  await page.getByTitle('视频 B 29').waitFor();
+  if(await page.locator('.sv-table tbody tr').count()!==20 || await page.locator('.sv-watch strong').first().innerText()!=='视频 B 29')throw Error('First page must show the 20 newest works');
+  const watch = page.getByRole('button',{name:'手机预览 · 视频 B 29'});
   await page.route('https://www.tiktok.com/player/**', r=>r.fulfill({contentType:'text/html',body:'<title>Player fixture</title>'}));
   await watch.click();
   const dialog = page.getByRole('dialog',{name:'视频手机预览'});
@@ -43,11 +47,12 @@ async page => {
   await page.keyboard.press('Escape');
   if(!await watch.evaluate(b=>document.activeElement===b))throw Error('关闭视频后焦点未返回标题');
   await page.getByRole('button',{name:'下一页',exact:true}).click();
-  await page.getByTitle('视频 B 第二页').waitFor();
+  await page.getByTitle('视频 B 第一页').waitFor();
+  if(await page.locator('.sv-table tbody tr').count()!==11)throw Error('Second page must contain the remaining 11 unique works');
   const rangeRequest = page.waitForRequest(r => new URL(r.url()).pathname === '/api/analytics/shop-video-overview');
   await page.getByRole('button',{name:'近 30 天'}).click();
   await rangeRequest;
-  await page.getByTitle('视频 B 第一页').waitFor();
+  await page.getByTitle('视频 B 29').waitFor();
   if (await page.getByRole('button',{name:'观看次数 77'}).count()) throw Error('旧店铺覆盖当前数据');
   await page.getByRole('button',{name:'自定义'}).click();
   const before = requests;

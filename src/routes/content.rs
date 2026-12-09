@@ -353,10 +353,16 @@ pub async fn list_posts(
     user: AuthUser,
     Query(q): Query<ListPostsQuery>,
 ) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Option<Uuid>, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, Option<String>, chrono::DateTime<chrono::Utc>)> =
+    let rows: Vec<(Uuid, Option<Uuid>, String, String, String, String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<Value>, Option<String>, chrono::DateTime<chrono::Utc>, Option<Value>)> =
         sqlx::query_as(
-            "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, payload, cover_url, created_at
-             FROM content_posts
+            "SELECT id, creator_id, kind, caption, product_id_external, anchor_title, tiktok_video_id, status, precheck_status, error, file_id, payload, cover_url, created_at,
+             (SELECT jsonb_build_object('id', m.id, 'title', m.title) FROM (
+                SELECT p.id,p.title,p.id::text=c.payload->>'catalog_id' AS exact, count(*) OVER () AS candidates
+                FROM products p WHERE p.tenant_id=c.tenant_id AND (p.id::text=c.payload->>'catalog_id' OR
+                  (p.tiktok_product_id=NULLIF(c.product_id_external,'') AND
+                   (NULLIF(c.payload->>'shop_id','') IS NULL OR p.shop_id::text=c.payload->>'shop_id')))
+             ) m WHERE m.exact OR m.candidates=1 LIMIT 1) AS linked_product
+             FROM content_posts c
              WHERE tenant_id = $1
                AND ($2::text IS NULL OR status = $2)
                AND ($3::text IS NULL OR kind = $3)
@@ -381,7 +387,7 @@ pub async fn list_posts(
             "status": r.7, "precheck_status": r.8, "error": r.9, "file_id": r.10,
             "payload": r.11,
             "cover_url": r.12,
-            "created_at": r.13
+            "created_at": r.13, "linked_product": r.14
         }))
         .collect::<Vec<_>>()))
 }

@@ -8,6 +8,7 @@ pub mod business_content;
 pub mod menu;
 pub mod media;
 pub mod catalog;
+pub mod account_avatar;
 pub mod analytics;
 pub mod content;
 pub mod content_plan;
