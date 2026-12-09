@@ -10,8 +10,13 @@ export function ReferenceConnections({tenants,apps}:{tenants:AdminTenant[];apps:
   const [chosen,setTenant]=useState('');
   const tenant=tenants.find(t=>t.id===chosen)?.id || tenants[0]?.id || '';
   return <section className="card biz-panel"><header className="biz-heading"><div><h3>热榜数据授权</h3>
-    <p>广告主授权用于热门话题和 GMV Max，TikTok One 授权用于热门广告。凭据仅供所选租户读取参考数据。</p></div>
+    <p>凭据仅供所选租户读取参考数据。</p></div>
     <select aria-label="参考数据所属租户" className="input" value={tenant} onChange={e=>setTenant(e.target.value)}>{tenants.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></header>
+    <div className="reference-auth-help">
+      <p><a href="https://ads.tiktok.com/i18n/dashboard" target="_blank" rel="noopener noreferrer">广告主</a>授权用于热门话题和 GMV Max。在广告管理平台点击账户名称，复制广告账户 ID。</p>
+      <p><a href="https://ads.tiktok.com/creative/creativestudio/home/en" target="_blank" rel="noopener noreferrer">TikTok One</a> 授权用于热门广告。登录 Symphony Creative Studio 并完成应用授权后，用令牌<a href="https://business-api.tiktok.com/portal/docs/symphony-api-obtain-authorization-and-authentication-from-a-tto-account/v2.0" target="_blank" rel="noopener noreferrer">查询已授权账户</a>，复制对应的 <code>tto_id</code>。</p>
+      <p>获取 <a href="https://business-api.tiktok.com/portal/docs/obtain-an-advertiser-access-token/v2.0" target="_blank" rel="noopener noreferrer">Access Token</a> 时，在 <a href="https://business-api.tiktok.com/portal/apps" target="_blank" rel="noopener noreferrer">My Apps</a> 选择本表单中的 Business 应用，在 Basic Information 找到 Advertiser authorization URL。账户持有人授权后，用回调中的 <code>auth_code</code> 换取 <code>access_token</code>。</p>
+    </div>
     {tenant && <TenantConnections key={tenant} tenant={tenant} apps={apps.filter(a=>a.enabled && (!a.allowed_tenants.length || a.allowed_tenants.includes(tenant)))}/>}</section>;
 }
 function TenantConnections({tenant,apps}:{tenant:string;apps:App[]}) {

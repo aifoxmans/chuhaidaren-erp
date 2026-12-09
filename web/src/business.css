@@ -20,6 +20,9 @@
 .biz-panel h3,.biz-panel h4{margin:0;line-height:1.4}
 .biz-heading,.biz-inline,.biz-account,.biz-comment,.biz-video,.biz-pager,.biz-checks,.biz-tools,.biz-scopes{display:flex;align-items:center;gap:10px}
 .biz-heading{justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
+.reference-auth-help{margin-bottom:16px;color:var(--muted,#64748b);font-size:13px;line-height:1.6}
+.reference-auth-help p{margin:4px 0}
+.reference-auth-help a{color:#087572;text-decoration:underline;text-underline-offset:2px}
 .biz-heading p,.biz-account p,.biz-task p{margin:4px 0;color:var(--muted,#64748b);line-height:1.55}
 .biz-panel section + section,.biz-panel .biz-comments{margin-top:22px}
 .biz-avatar{width:42px;height:42px;border-radius:50%;object-fit:cover;background:#e8efef;flex:none}
