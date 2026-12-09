@@ -7,8 +7,6 @@ import type { BusinessAccount, Registry } from './BusinessAccounts';
 import { ErrorBox, Loading, SafeImg } from './components';
 import { imgSrc } from './api';
 import { csvText } from './validation';
-import { BusinessPublish } from './BusinessPublish';
-import type { PublishMaterial } from './api';
 
 interface Video {item_id:string; create_time?:string|number; caption?:string; thumbnail_url?:string; share_url?:string; video_views?:number; likes?:number; comments?:number; shares?:number; average_time_watched?:number; full_video_watched_rate?:number}
 interface Comment {comment_id:string; text?:string; display_name?:string; username?:string; profile_image?:string; liked?:boolean; owner?:boolean; status?:string; replies?:number; likes?:number; image_url?:string}
@@ -116,7 +114,7 @@ function Videos({a,comments}:{a:BusinessAccount;comments:boolean}){
   const [cursor,setCursor]=useState(''),[rev,setRev]=useState(0),[selected,setSelected]=useState(''),[parent,setParent]=useState('');
   const canList=a.scopes.includes('video.list'),canComment=a.scopes.includes('comment.list');
   const page=useRemote<Page & {videos?:Video[]}>(canList?accountPath(a.id)+'/videos'+(cursor?'?cursor='+encodeURIComponent(cursor):''):'',rev);
-  const rows=page.data?.videos||[];
+  const rows=[...(page.data?.videos || [])].sort((a,b)=>(shortVideoTime(b.create_time)?.iso || '').localeCompare(shortVideoTime(a.create_time)?.iso || ''));
   const video=rows.some(v=>v.item_id===selected)?selected:rows[0]?.item_id;
   return <>{!comments && a.scopes.includes('user.insights') && <AccountInsights id={a.id}/>}
     {!canList?<Prompt>读取账号作品需要 video.list 权限。</Prompt>:comments&&!canComment?<Prompt>查看评论需要 comment.list 权限。</Prompt>:<>
@@ -135,15 +133,15 @@ function Videos({a,comments}:{a:BusinessAccount;comments:boolean}){
       <CommentList caption={rows.find(v=>v.item_id===video)?.caption} key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>:<p className="biz-empty">选择作品后查看评论。</p>}</aside>}</div>
     </>}</>;
 }
-export function BusinessContent({mode,source}:{mode:'publish'|'comments'|'perf';source?:PublishMaterial}){
+export function BusinessContent({mode}:{mode:'comments'|'perf'}){
   const [chosen,setChosen]=useState('');
   const reg=useRemote<Registry>('/api/business/accounts');
   const a=reg.data?.accounts.find(a=>a.id===chosen)||reg.data?.accounts.find(a=>a.ready)||reg.data?.accounts[0];
-  return <section className="card biz-panel"><header className="biz-heading"><div><h3>{{publish:'自然流量发布',comments:'账号作品评论',perf:'自然流量表现'}[mode]}</h3>
-    <p>{{publish:'发布到 TikTok 账号，或先发送到账号草稿箱。',comments:'按作品查看、回复和管理评论。',perf:'查看账号与公开作品的 TikTok 指标。'}[mode]}</p></div>
+  return <section className="card biz-panel"><header className="biz-heading"><div><h3>{{comments:'账号作品评论',perf:'自然流量表现'}[mode]}</h3>
+    <p>{{comments:'按作品查看、回复和管理评论。',perf:'查看账号与公开作品的 TikTok 指标。'}[mode]}</p></div>
     {a && <select aria-label="运营账号" className="input" value={a.id} onChange={e=>setChosen(e.target.value)}>{reg.data?.accounts.map(v=><option key={v.id} value={v.id}>{accountName(v)}</option>)}</select>}</header>
     <ErrorBox message={reg.error||''}/>{!reg.data&&!reg.error&&<Loading/>}
     {reg.data && (!a || !a.ready ? <Prompt>{a?'当前账号需重新授权。':reg.data.configured?'连接 TikTok 账号后可在此操作。':'平台尚未配置 Business 开发者应用。'}</Prompt> :
-      mode==='publish'?<BusinessPublish key={a.id+(source?.id||'')} account={a} source={source}/>:<Videos key={a.id+mode} a={a} comments={mode==='comments'}/>)}
+      <Videos key={a.id+mode} a={a} comments={mode==='comments'}/>)}
   </section>;
 }

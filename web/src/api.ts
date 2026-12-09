@@ -707,7 +707,7 @@ export interface ContentPost {
   precheck_status: string | null;
   error: string | null;
   file_id: string;
-  payload?: { flow?: StudioFlow; business_account_id?:string|null; material_id?:string; image_urls?: string[]; source_url?: string; stored_media?: boolean; studio?: boolean; mode?: string; ai_task_id?: string|null; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
+  payload?: { photo_object?:string|null; flow?: StudioFlow; business_account_id?:string|null; material_id?:string; image_urls?: string[]; source_url?: string; stored_media?: boolean; studio?: boolean; mode?: string; ai_task_id?: string|null; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
   cover_url?: string | null;
   created_at: string;
 }

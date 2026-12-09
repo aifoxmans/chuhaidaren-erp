@@ -5,18 +5,19 @@ use crate::{
     AppState,
 };
 use axum::{extract::State, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Intent {
     Queue,
     Publish,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Plan {
     request_id: Uuid,
     source: String,
@@ -61,6 +62,7 @@ pub async fn create(
     let tenant = user.tenant_id;
     let direct = matches!(p.intent, Intent::Publish);
     let shop = p.flow == studio::StudioFlow::Shoppable;
+    let signature = hex::encode(Sha256::digest(json!(&p).to_string().as_bytes()));
     let (material, object) =
         materials::library_material(&s, tenant, &p.source, p.material_id).await?;
     let kind = material["kind"]
@@ -107,7 +109,7 @@ pub async fn create(
             return Err(ApiError::bad("直接发布需选择 TikTok 运营账号"));
         }
     }
-    let payload = json!({"studio":true,"mode":"library","flow":p.flow,"material_source":p.source,"material_id":p.material_id,
+    let payload = json!({"studio":true,"mode":"library","flow":p.flow,"signature":signature,"material_source":p.source,"material_id":p.material_id,
         "direct":direct,"precheck":p.precheck,"business_account_id":p.business_account_id,"options":p.options,
         "ai_generated":material["ai_generated"],"photo_object":if kind=="photo" {object} else {None},
         "image_urls":if kind=="photo" {material["urls"].clone()} else {Value::Null}});
@@ -117,10 +119,13 @@ pub async fn create(
         .bind(p.request_id).bind(tenant).bind(p.creator_id).bind(kind).bind(p.caption.trim()).bind(p.product_id.trim()).bind(p.anchor.trim())
         .bind(&payload).bind(p.precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
     if inserted == 0 {
-        let existing:Option<String>=sqlx::query_scalar("SELECT status FROM content_posts WHERE id=$1 AND tenant_id=$2 AND payload->>'material_source'=$3 AND payload->>'material_id'=$4 AND payload->>'flow'=$5 AND payload->'direct'=$6")
-            .bind(p.request_id).bind(tenant).bind(&p.source).bind(p.material_id.to_string()).bind(if shop {"shoppable"} else {"traffic"}).bind(json!(direct)).fetch_optional(&mut *tx).await?;
-        let status = existing.ok_or_else(|| ApiError::bad("提交编号已被使用"))?;
-        return Ok(ok(json!({"id":p.request_id,"status":status})));
+        let prior:Option<(String,Option<String>)>=sqlx::query_as("SELECT status,error FROM content_posts WHERE id=$1 AND tenant_id=$2 AND payload->>'signature'=$3")
+            .bind(p.request_id).bind(tenant).bind(&signature).fetch_optional(&mut *tx).await?;
+        let (status, warning) =
+            prior.ok_or_else(|| ApiError::bad("提交编号对应的作品资料已变更"))?;
+        return Ok(ok(
+            json!({"id":p.request_id,"status":status,"warning":warning}),
+        ));
     }
     if kind == "video" {
         let object = object.ok_or_else(|| ApiError::bad("素材缺少可用的视频原片"))?;

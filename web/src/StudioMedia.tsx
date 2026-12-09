@@ -292,7 +292,18 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
 
 export function PostMedia({ post }: { post: ContentPost }) {
   const [index,setIndex] = useState(0);
-  const photos = post.payload?.image_urls || [];
+  const [fresh,setFresh]=useState<ReadonlyArray<string>>([]);
+  const [error,setError]=useState('');
+  const storedPhoto=!!post.payload?.photo_object;
+  useEffect(()=>{
+    if(!storedPhoto)return;
+    const controller=new AbortController();
+    setFresh([]);setError('');
+    api.material('post',post.id,controller.signal).then(m=>{if(!controller.signal.aborted)setFresh(m.urls);}).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));});
+    return ()=>controller.abort();
+  },[post.id,storedPhoto]);
+  const photos=storedPhoto?fresh:post.payload?.image_urls || [];
+  if(storedPhoto && !photos.length)return error?<ErrorBox message={error}/>:<p role="status">正在读取图片…</p>;
   const external = rankingSourceUrl({video_id:post.tiktok_video_id},'videos');
   if (post.kind === 'photo' && photos.length) return <div><SafeImg className="studio-photo" src={imgSrc(photos[Math.min(index,photos.length-1)])} alt={'图文第 '+(index+1)+' 张'} />
     {photos.length>1 && <div className="studio-page-controls"><button disabled={!index} onClick={()=>setIndex(i=>i-1)}>上一张</button>{index+1} / {photos.length}<button disabled={index+1===photos.length} onClick={()=>setIndex(i=>i+1)}>下一张</button></div>}</div>;
@@ -308,8 +319,8 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
 }) {
   const {all,setAll}=scope;
   const [selected,setSelected] = useState('');
-  const postsHere = posts.filter(p=>p.payload?.studio && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
-  const tasksHere = tasks.filter(t=>t.studio_input && (all || !product || t.input_ref===product.id));
+  const postsHere = posts.filter(p=>p.payload?.studio && (p.payload.flow==='traffic')===traffic && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
+  const tasksHere = tasks.filter(t=>t.studio_input && (t.studio_input.flow==='traffic')===traffic && (all || !product || t.input_ref===product.id));
   type Entry={id:string; at:string; title:string; status:string; post?:ContentPost; task?:AiTask};
   const byMaterial=new Map<string,Entry>();
   for(const task of tasksHere){

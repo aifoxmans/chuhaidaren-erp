@@ -3,10 +3,12 @@ import { formatTime, imgSrc, type WorkAsset, type PublishMaterial } from './api'
 import { useRemote } from './BusinessAccounts';
 import { useDialog } from './hooks';
 import { ErrorBox, SafeImg } from './components';
+import { WorkPreview } from './WorkPreview';
 import { MaterialIcon } from './StudioMaterialTile';
 
 export default function PublishLibraryPicker({material,disabled,onPick}:{material?:PublishMaterial;disabled:boolean;onPick:(work:WorkAsset)=>void}) {
   const [open,setOpen]=useState(false);
+  const [preview,setPreview]=useState(false);
   const [usage,setUsage]=useState('unused'),[kind,setKind]=useState(''),[query,setQuery]=useState('');
   const [search,setSearch]=useState(''),[offset,setOffset]=useState(0),[revision,setRevision]=useState(0);
   const dialog=useDialog(open,()=>setOpen(false));
@@ -19,6 +21,9 @@ export default function PublishLibraryPicker({material,disabled,onPick}:{materia
       <MaterialIcon name={material?.kind==='photo'?'gallery':'film'}/><span><strong>{material?.caption || (material?'已选素材':'从素材库选择作品')}</strong>
         {material && <small>{material.kind==='photo'?'图文素材':'视频素材'}</small>}</span><b>{material?'更换':'选择'} ›</b>
     </button>
+    {material && <button className="btn small library-preview-btn" onClick={()=>setPreview(true)}>手机预览</button>}
+    {preview && material && <WorkPreview work={{source:new URLSearchParams(location.search).get('source') || 'post',id:material.id,
+      kind:material.kind,title:material.caption,url:null,publishable:true,status:'completed',created_at:''}} onClose={()=>setPreview(false)}/>}
     {open && <div className="modal-mask" onClick={e=>{if(e.target===e.currentTarget)setOpen(false);}}><div ref={dialog} className="modal library-picker" aria-label="选择素材库作品">
       <header><h2>选择素材库作品</h2><button type="button" className="btn small" onClick={()=>setOpen(false)}>关闭</button></header>
       <div className="library-filters"><label>使用状态<select className="input" value={usage} onChange={e=>{setUsage(e.target.value);setOffset(0);}}>

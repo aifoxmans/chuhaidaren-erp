@@ -6,7 +6,7 @@ function mergeById<T extends { id:string }>(old:T[], rows:T[]) {
   return [...new Map([...old,...rows].map(row=>[row.id,row])).values()];
 }
 
-export function useStudioHistory(product: string, flow:StudioFlow) {
+export function useStudioHistory(product: string, flow:StudioFlow, enabled:boolean) {
   const [all,setAll] = useState(false);
   const [posts,setPosts] = useState<ContentPost[]>([]);
   const [tasks,setTasks] = useState<AiTask[]>([]);
@@ -16,6 +16,7 @@ export function useStudioHistory(product: string, flow:StudioFlow) {
   const sequence = useRef(0);
   const scope=all?'':product;
   const load = useCallback(async (older:boolean)=>{
+    if(!enabled)return;
     const ticket=++sequence.current;
     const start=older?offset.current:0;
     const params={flow,product_id:scope || undefined,offset:start};
@@ -28,7 +29,7 @@ export function useStudioHistory(product: string, flow:StudioFlow) {
       offset.current=start+100;
       setMore(p.value.length===100 || t.value.items.length===100);
     }
-  },[scope,flow]);
+  },[scope,flow,enabled]);
   const refresh=useCallback(()=>load(false),[load]);
   useEffect(()=>{
     offset.current=0;setMore(false);setPosts([]);setTasks([]);void refresh();

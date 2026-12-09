@@ -454,7 +454,13 @@ async page => {
   await page.getByRole('button',{name:'预发到运营任务'}).click();
   await page.getByText('作品已预发到运营任务。').waitFor();
   await page.goto(origin+'/content');
+  await page.locator('#studio-prompt').fill('带货草稿保留');
   await page.getByRole('button',{name:'流量模式'}).click();
+  await page.locator('#studio-prompt').fill('流量草稿保留');
+  await page.getByRole('button',{name:'带货模式'}).click();
+  if(await page.locator('#studio-prompt').inputValue()!=='带货草稿保留')throw Error('Switching flow discarded the commerce draft');
+  await page.getByRole('button',{name:'流量模式'}).click();
+  if(await page.locator('#studio-prompt').inputValue()!=='流量草稿保留')throw Error('Switching flow discarded the traffic draft');
   if(await page.getByRole('button',{name:/Studio fixture/}).count() || await page.getByLabel('商品锚点',{exact:true}).count())throw Error('Product fields in traffic studio');
   const shelf=page.getByRole('button',{name:/推荐参考视频/});
   if(await shelf.getAttribute('aria-expanded')!=='false')throw Error('Traffic shelf should start closed');

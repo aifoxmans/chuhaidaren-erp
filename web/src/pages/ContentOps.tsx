@@ -6,6 +6,7 @@ import PublishLibraryPicker from '../PublishLibraryPicker';
 import '../publishLibrary.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BusinessAccounts, accountName, accountPath, useRemote, type Registry } from '../BusinessAccounts';
+import { BusinessHistory } from '../BusinessHistory';
 import { BusinessContent } from '../BusinessContent';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, extractImageUrl, formatTime, imgSrc } from '../api';
@@ -234,7 +235,7 @@ function PublishTab(props: {
     setBusy(p.id);setError('');setSuccess('');
     try {
       await api.studioAction(p.id,action,traffic?undefined:p.creator_id || assignees[p.id],traffic?assignees[p.id] || p.payload?.business_account_id || undefined:undefined);
-      setSuccess(action==='publish'?'视频已提交平台处理。':'已更新平台预检状态。');
+      setSuccess(action==='publish'?'作品已提交平台处理。':'已更新平台预检状态。');
     }catch(e){setError(errorMessage(e));}finally{await reload();setBusy('');}
   }
   const [search, setSearch] = useState('');
@@ -346,7 +347,7 @@ function PublishTab(props: {
 
   return (
     <div className="co-publish-grid">
-      <div className="card co-form">
+      <div className="card co-form library-publish-form">
         <PublishLibraryPicker material={material} disabled={!!busy} onPick={w=>{
           const next=new URLSearchParams({source:w.source,material:w.id,flow:w.kind==='photo'?'traffic':flow});
           navigate('/content-ops?'+next);setSent(false);retry.current={signature:'',id:''};
@@ -393,11 +394,11 @@ function PublishTab(props: {
             </div>
 
           </> : <>
-            <label className="co-field">TikTok 运营账号<select className="input" value={businessId} onChange={e=>{setBusiness(e.target.value);setLevel('');}}><option value="">由运营分配</option>{accounts.map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>)}</select></label>
+            <label className="co-field ops-account-field">TikTok 运营账号<select className="input" value={businessId} onChange={e=>{setBusiness(e.target.value);setLevel('');}}><option value="">由运营分配</option>{accounts.map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>)}</select></label>
             <ErrorBox message={published.error || policy.error || ''}/>
             {photo && <div className="co-field"><AiCopyLabel id="ops-photo-title" label="图文标题" value={photoTitle} onApply={setPhotoTitle} limit={90} context={{作品文案:title}}/>
               <input id="ops-photo-title" className="input" maxLength={90} value={photoTitle} onChange={e=>setPhotoTitle(e.target.value)}/>
-              <label>可见范围<select className="input" value={privacy} onChange={e=>setLevel(e.target.value)}>{!visibility.length && <option value="">由运营确认</option>}{visibility.map(v=><option key={v} value={v}>{{PUBLIC_TO_EVERYONE:'所有人',SELF_ONLY:'仅自己',FOLLOWER_OF_CREATOR:'关注者',MUTUAL_FOLLOW_FRIENDS:'互关好友'}[v] || v}</option>)}</select></label></div>}
+              <label className="ops-privacy-field">可见范围<select className="input" value={privacy} onChange={e=>setLevel(e.target.value)}>{!visibility.length && <option value="">由运营确认</option>}{visibility.map(v=><option key={v} value={v}>{{PUBLIC_TO_EVERYONE:'所有人',SELF_ONLY:'仅自己',FOLLOWER_OF_CREATOR:'关注者',MUTUAL_FOLLOW_FRIENDS:'互关好友'}[v] || v}</option>)}</select></label></div>}
             <div className="biz-checks"><label><input type="checkbox" checked={allow && policy.data?.comment_disabled!==true} disabled={policy.data?.comment_disabled===true} onChange={e=>setAllow(e.target.checked)}/>允许评论</label>
               <label><input type="checkbox" checked={ai} onChange={e=>setAi(e.target.checked)}/>含 AI 生成内容</label>
               <label><input type="checkbox" checked={brand} onChange={e=>setBrand(e.target.checked)}/>推广自有品牌</label><label><input type="checkbox" checked={branded} onChange={e=>setBranded(e.target.checked)}/>品牌合作</label></div>
@@ -428,7 +429,7 @@ function PublishTab(props: {
               <option key={v} value={v}>{l}</option>
             ))}
           </select>
-          <input className="input" placeholder="搜索产品 ID" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 160 }} />
+          <input className="input" placeholder="搜索作品文案或商品 ID" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 160 }} />
           <span className="spacer" />
           <button className="btn" onClick={() => void reload()}>⟳</button>
         </div>
@@ -499,6 +500,7 @@ function PublishTab(props: {
         )}
       </div>
 
+      {!shop && businessId && <div className="card"><BusinessHistory key={businessId} account={businessId}/></div>}
       {/* product picker drawer */}
       {pickerOpen && (
         <>
@@ -554,7 +556,7 @@ function PublishTab(props: {
               <button className="btn" onClick={() => setPreviewPost(null)}>×</button>
             </div>
             <div className="sc-drawer-body">
-              {previewPost.payload?.studio ? <><PostMedia key={previewPost.id} post={previewPost}/><h3>{previewPost.caption}</h3><p>{previewPost.payload.shop_name} · {previewPost.anchor_title}</p></> : <ContentPhonePreview
+              {previewPost.payload?.studio ? <><PostMedia key={previewPost.id} post={previewPost}/><h3>{previewPost.caption}</h3><p>{previewPost.payload.flow==='traffic'?'自然流量作品':[previewPost.payload.shop_name,previewPost.anchor_title].filter(Boolean).join(' · ')}</p></> : <ContentPhonePreview
                 coverUrl={previewPost.cover_url ?? undefined}
                 caption={previewPost.caption || previewPost.anchor_title || ''}
                 authorName={creatorName(creatorById.get(previewPost.creator_id || ''))}

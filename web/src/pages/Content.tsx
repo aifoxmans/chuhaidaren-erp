@@ -63,11 +63,12 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
 export default function Content() {
   const [params,setParams] = useSearchParams();
   const traffic=params.get('flow')==='traffic';
-  const id = traffic?'':params.get('product') || '';
+  const id = params.get('product') || '';
   const registry=useRemote<Registry>(traffic?'/api/business/accounts':'');
   const [product,setProduct] = useState<ProductDetail|null>(null);
   const [shops,setShops] = useState<Shop[]>([]);
-  const [creators,setCreators] = useState<Creator[]>([]);
+  const creatorList=useRemote<Creator[]>(traffic?'':'/api/creators');
+  const creators=creatorList.data || [];
   const [model,setModel] = useState('');
   const [models,setModels] = useState<VideoProfile[]>([]);
   const [catalogSource,setCatalogSource] = useState('');
@@ -75,14 +76,15 @@ export default function Content() {
   const [syncing,setSyncing] = useState(true);
   const [catalogStatus,setCatalogStatus]=useState('');
   const [configured,setConfigured] = useState(false);
-  const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id,traffic?'traffic':'shoppable');
+  const commerceHistory=useStudioHistory(id,'shoppable',!traffic);
+  const trafficHistory=useStudioHistory('','traffic',traffic);
+  const {tasks,refresh}=traffic?trafficHistory:commerceHistory;
   const [error,setError] = useState('');
   const [reload,setReload] = useState(0);
   useEffect(()=>{
     setError('');let active=true;
     const onError = (e:unknown)=>{if(active)setError(errorMessage(e));};
     api.shops().then(s=>{if(active)setShops(s);}).catch(onError);
-    api.creators().then(c=>{if(active)setCreators(c);}).catch(onError);
     api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError);
 
     return ()=>{active=false;};
@@ -105,10 +107,10 @@ export default function Content() {
   },[reload,catalogRevision]);
   const [productError,setProductError] = useState('');
   useEffect(()=>{
-    let active=true;setProduct(null);setProductError('');
-    if(id) api.product(id).then(p=>{if(active)setProduct(p);}).catch(e=>{if(active)setProductError(errorMessage(e));});
+    let active=true;setProductError('');
+    if(id && !traffic) api.product(id).then(p=>{if(active)setProduct(p);}).catch(e=>{if(active)setProductError(errorMessage(e));});
     return ()=>{active=false;};
-  },[id,reload]);
+  },[id,reload,traffic]);
   const pending = tasks.some(t=>t.studio_input && !finishedVideo(t) && t.status!=='failed');
   useEffect(()=>{
     if(!pending)return;
@@ -116,6 +118,8 @@ export default function Content() {
     return ()=>clearInterval(timer);
   },[pending,refresh]);
   const activeProduct=product?.id===id ? product : null;
+  const shared={shops,creators,model,models,catalogSource,configured,catalogStatus,syncing,
+    sync:()=>setCatalogRevision(i=>i+1),onSelect:(product:string)=>setParams({product})};
   return <div className="creation-studio">
     <header className="edit-head studio-heading">
       <h1 className="page-title">创作发布</h1>
@@ -125,16 +129,18 @@ export default function Content() {
       <button aria-pressed={!traffic} onClick={()=>{if(traffic)setParams(params.get('product')?{product:params.get('product')!}:{});}}>带货模式</button>
       <button aria-pressed={traffic} onClick={()=>{if(!traffic)setParams({...Object.fromEntries(params),flow:'traffic'});}}>流量模式</button>
     </div>
-    {registry.error && <ErrorBox message={registry.error}/>}
+    {(registry.error || creatorList.error) && <ErrorBox message={registry.error || creatorList.error || ''}/>}
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
-    {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
-      <Studio key={traffic?'traffic':activeProduct?.id || 'new'} traffic={traffic} accounts={registry.data?.accounts || []} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured} catalogStatus={catalogStatus} sync={()=>setCatalogRevision(i=>i+1)} syncing={syncing}
-        posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
+    {!traffic && id && !activeProduct && !productError && <p role="status">正在加载关联商品…</p>}
+    {(!id || activeProduct || productError) && <Studio key={activeProduct?.id || 'new'} active={!traffic} product={activeProduct}
+      traffic={false} accounts={[]} {...shared} {...commerceHistory} historyError={commerceHistory.error}/>}
+    <Studio key="traffic" active={traffic} product={null} traffic accounts={registry.data?.accounts || []}
+      {...shared} {...trafficHistory} historyError={trafficHistory.error}/>
   </div>;
 }
 
 interface StudioProps {
-  traffic:boolean; accounts:BusinessAccount[];
+  active:boolean; traffic:boolean; accounts:BusinessAccount[];
   sync:()=>void; syncing:boolean;catalogStatus:string;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
@@ -143,7 +149,7 @@ interface StudioProps {
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({active,product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -248,7 +254,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
 
   const captionSource: CaptionSource = {kind:'video',identity:mode+taskId,file:mode==='upload'?file:undefined,
     load:mode==='ai' && task && finishedVideo(task)?signal=>generatedFile(task,signal,archive?.id):undefined};
-  const copyContext = {商品:product?.title,复刻要求:prefix,视频脚本:scriptBody,发布文案:caption,商品锚点:anchor};
+  const copyContext = {...(traffic?{创作模式:'自然流量'}:{商品:product?.title,商品锚点:anchor}),复刻要求:prefix,视频脚本:scriptBody,发布文案:caption};
   function selectFile(input: HTMLInputElement) {
     const next = input.files?.[0];
     if (!next) return;
@@ -261,10 +267,11 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     setMaterialError('');setSubmitError('');
   }
 
+  if(!active)return null;
   return <div className="studio-layout">
     <div className="studio-main">
       {!traffic && <ProductPicker current={product} shops={shops} onSelect={onSelect}/>}
-      <References traffic={traffic} accounts={accounts} marketShop={traffic?shops[0]?.id:undefined} product={product} locked={locked} onRemix={remix}/>
+      <References traffic={traffic} accounts={accounts} marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
 
       <section className="studio-card studio-editor" aria-labelledby="studio-editor-title">
         <header className="studio-section-head">
