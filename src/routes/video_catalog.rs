@@ -222,8 +222,19 @@ pub fn interpret(rows: &[Value], pricing: &Value) -> Vec<Profile> {
         if group.vendor_icon.is_empty() {
             group.vendor_icon = field(vendor, "icon").into();
         }
+        if base.starts_with("agnes-") {
+            if field(vendor, "name").is_empty() {
+                group.vendor = "Agnes AI".into();
+            }
+            if group.vendor_icon.is_empty() {
+                group.vendor_icon = "Agnes".into();
+            }
+        }
         if group.icon.is_empty() {
             group.icon = field(meta, "icon").into();
+            if group.icon.is_empty() && base.starts_with("agnes-") {
+                group.icon = "Agnes".into();
+            }
         }
         let description = [field(meta, "description"), field(row, "description")]
             .into_iter()
