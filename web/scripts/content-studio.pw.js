@@ -17,7 +17,7 @@ async page => {
   const posts = Array.from({length:14},(_,i)=>({id:'old-'+i,kind:'photo',caption:'历史图文 '+i,
     status:'pending_publish',product_id_external:'12345',payload:{studio:true,catalog_id:'product',image_urls:[product.main_image_url]},created_at:'2026-01-01T00:00:00Z'}));
   posts.unshift({id:'archive-preview',kind:'video',caption:'归档视频样本',status:'pending_publish',created_at:'2026-01-02T00:00:00Z',payload:{studio:true,catalog_id:'product'}});
-  let submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
+  let referenceReads=0, trafficSubmitted=0, planned=0, submitted=0, published=0, tasks=[{id:'history-ai',kind:'video',model:muse.id,input_ref:product.id,status:'completed',
     created_at:'2026-01-02T00:00:00Z',studio_input:{prompt:'生成视频样本'},result_url:origin+'/expired-result.webm'}], remixInput;
   let stallPreview=false, stalledRoute;
   const playerBase='https://www.tiktok.com/player/v1/';
@@ -51,6 +51,7 @@ async page => {
   });
   await page.route(origin+'/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
+    if(['/api/analytics/shop-videos','/api/analytics/bestselling'].includes(path))referenceReads++;
     let data;
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
     else if(path==='/api/ai/copy/preferences')data={system_prompt:'视觉文案规则',default_prompt:'视觉文案规则',changes:{}};
@@ -69,6 +70,13 @@ async page => {
     else if(path==='/api/products')data={total:2,items:[product,{...product,id:'no-cover',title:'Without cover',main_image_url:null}]};
     else if(path==='/api/products/product')data=multiImageProduct?{...product,images:productImages}:product;
     else if(path==='/api/business/accounts')data={configured:true,accounts:[{id:'business',ready:true,profile:{username:'fixture'},scopes:['video.publish','video.upload']}]};
+    else if(path==='/api/assets/works'){
+      const available=new URL(req.url()).searchParams.get('usage')==='unused';
+      data={more:false,items:[{source:'post',id:available?'photo-new':'old-13',kind:'photo',title:available?'未使用图文':'历史图文 13',publishable:true,used:!available,created_at:'2026-01-01T00:00:00Z'}]};
+    }
+    else if(path.startsWith('/api/assets/materials/post/'))data={id:path.split('/').pop(),kind:'photo',caption:'素材图文文案',urls:[product.main_image_url]};
+    else if(path==='/api/business/accounts/business/privacy')data={privacy_level_options:['SELF_ONLY','PUBLIC_TO_EVERYONE'],comment_disabled:false};
+    else if(path==='/api/content/plans'){const input=req.postDataJSON();if(input.source!=='post' || input.material_id!=='old-13' || input.flow!=='traffic' || input.product_id || input.intent!=='queue')throw Error('Unexpected publication plan');planned++;data={status:'pending_publish'};}
     else if(path==='/api/business/accounts/business/posts')data=[];
     else if(path==='/api/content/posts' && req.method()==='GET'){
       const id=new URL(req.url()).searchParams.get('tiktok_video_id');
@@ -115,6 +123,10 @@ async page => {
       return route.fulfill({contentType:'video/webm',body:Buffer.from(clip)});
     }else if(path==='/api/content/studio'){
       const body=req.postDataBuffer().toString();
+      if(body.includes('"flow":"traffic"')){
+        if(body.includes('"product_id"') || !body.includes('"anchor":""') || !body.includes('"precheck":false'))throw Error('Traffic submission included commerce fields');
+        trafficSubmitted++;return route.fulfill({json:{code:0,data:{id:'organic-task',status:'pending_publish'}}});
+      }
       if(!body.includes('"ai_task_id":"ai-task"') || !body.includes('"precheck":true') || !body.includes('"creator_id":"creator"')) throw Error('Missing submission presets');
       submitted++;
       posts.unshift({id:'submitted',creator_id:'creator',kind:'video',status:'pending_publish',caption:'Fixture caption',product_id_external:'12345',
@@ -173,6 +185,8 @@ async page => {
   await museUsage.getByRole('img',{name:'视频 0/1'}).waitFor();
   const museSeconds=page.getByLabel('时长',{exact:true});
   if(await museSeconds.inputValue()!=='15' || await museSeconds.locator('option').count()!==26)throw Error('Muse must offer 5 through 30 seconds');
+  if(referenceReads)throw Error('Closed recommendations loaded remote videos');
+  await page.getByRole('button',{name:/推荐参考视频/}).click();
   await page.getByRole('button',{name:'市场热榜',exact:true}).click();
   await page.getByRole('button',{name:'复刻 Direct reference'}).click();
   await museUsage.getByRole('img',{name:'视频 1/1'}).waitFor();
@@ -189,6 +203,7 @@ async page => {
   multiImageProduct=false;
   await page.reload({waitUntil:'domcontentloaded'});
   await museUsage.getByRole('img',{name:'图片 1/3'}).waitFor();
+  await page.getByRole('button',{name:/推荐参考视频/}).click();
   await page.getByRole('button',{name:'预览 同商品视频'}).waitFor();
   if(await page.getByRole('button',{name:'预览 其他商品视频'}).count() || await page.getByRole('button',{name:'复刻 Fixture reference'}).count())throw Error('Unrelated video in product recommendations');
   await page.getByRole('button',{name:'市场热榜',exact:true}).click();
@@ -428,12 +443,27 @@ async page => {
   await queued.getByRole('button',{name:'查询预检'}).waitFor();
   if(await queued.getByRole('button',{name:'确认发布'}).count())throw Error('Unfinished precheck allowed publication');
   if(await page.getByRole('button',{name:/^(发布图文|图文)$/}).count() || await page.getByRole('row').filter({hasText:'历史图文'}).count())throw Error('The shoppable queue must contain videos only');
-  await page.getByRole('button',{name:'流量内容',exact:true}).click();
-  await page.getByRole('button',{name:'图文',exact:true}).click();
-  await page.getByLabel(/图片网址/).waitFor();
-  const drafts=page.getByLabel(/历史图文草稿/);
-  await drafts.selectOption('old-13');
-  if(await page.getByRole('textbox',{name:'作品文案',exact:true}).inputValue()!=='历史图文 13' || await page.getByLabel(/图片网址/).inputValue()!==product.main_image_url)throw Error('Legacy photo materials must transfer into an organic photo post');
-  if(await page.getByRole('textbox',{name:'商品锚点',exact:true}).count())throw Error('Organic photo form must omit product anchors');
+  await page.getByRole('button',{name:/从素材库选择作品/}).click();
+  const library=page.getByRole('dialog',{name:'选择素材库作品'});
+  if(await library.getByLabel('使用状态').inputValue()!=='unused')throw Error('Wrong default library filter');
+  await library.getByLabel('使用状态').selectOption('used');
+  await library.getByRole('button',{name:/历史图文 13/}).click();
+  await page.getByLabel('作品文案',{exact:true}).waitFor();
+  if(await page.getByLabel('作品文案',{exact:true}).inputValue()!=='素材图文文案' || !await page.getByRole('checkbox',{name:/带货作品/}).isDisabled())throw Error('Photo selection must use traffic fields');
+  if(await page.getByLabel(/视频原片网址|图片网址/).count() || await page.getByRole('button',{name:'＋ 选择商品'}).count())throw Error('Library-only editor exposed legacy inputs');
+  await page.getByRole('button',{name:'预发到运营任务'}).click();
+  await page.getByText('作品已预发到运营任务。').waitFor();
+  await page.goto(origin+'/content');
+  await page.getByRole('button',{name:'流量模式'}).click();
+  if(await page.getByRole('button',{name:/Studio fixture/}).count() || await page.getByLabel('商品锚点',{exact:true}).count())throw Error('Product fields in traffic studio');
+  const shelf=page.getByRole('button',{name:/推荐参考视频/});
+  if(await shelf.getAttribute('aria-expanded')!=='false')throw Error('Traffic shelf should start closed');
+  await shelf.click();await page.getByRole('button',{name:'预览 Direct reference'}).waitFor();
+  await page.getByRole('button',{name:'上传视频',exact:true}).click();
+  await page.getByLabel('选择本地视频').setInputFiles({name:'organic.webm',mimeType:'video/webm',buffer:clip});
+  await page.locator('#studio-caption').fill('自然流量创作');
+  await page.getByRole('button',{name:'提交运营',exact:true}).click();
+  await page.getByText('已提交运营，任务已进入待发布列表。').waitFor();
+  if(planned!==1 || trafficSubmitted!==1 || published!==0)throw Error('Traffic creation or prepublication escaped the queue');
   return {scrollableHistory:true,aiDraftSubmitted:true,pendingOperations:true};
 }

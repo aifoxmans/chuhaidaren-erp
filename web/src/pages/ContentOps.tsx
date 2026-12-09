@@ -186,7 +186,7 @@ function PublishTab(props: {
   const photo=material?.kind==='photo';
   const published=useRemote<Registry>('/api/business/accounts');
   const accounts=(published.data?.accounts || []).filter(a=>a.ready && a.scopes.includes('video.publish'));
-  const accountLabels=new Map(published.data?.accounts.map(a=>[a.id,accountName(a)]));
+  const accountLabels=new Map(published.data?.accounts?.map(a=>[a.id,accountName(a)]));
   const [business,setBusiness]=useState<string|null>(null);
   const businessId=business ?? accounts[0]?.id ?? '';
   const policy=useRemote<{privacy_level_options?:string[];comment_disabled?:boolean}>(!shop && businessId?accountPath(businessId)+'/privacy':'');
@@ -483,7 +483,7 @@ function PublishTab(props: {
                       <button className="btn small" onClick={() => setPreviewPost(p)}>手机预览</button>{' '}
                       {p.payload?.studio && p.status==='pending_publish' && <>
                         {p.payload.precheck && p.precheck_status!=='passed' ? <button className="btn small" disabled={!!busy || !(p.creator_id || p.payload?.business_account_id || assignees[p.id]) || p.precheck_status==='rejected'} onClick={()=>void operate(p,'precheck')}>
-                          {p.precheck_status==='checking'?'查询预检':'发起预检'}</button> : <button className="btn small teal" disabled={!!busy || !(p.creator_id || assignees[p.id])} onClick={()=>void operate(p,'publish')}>确认发布</button>}
+                          {p.precheck_status==='checking'?'查询预检':'发起预检'}</button> : <button className="btn small teal" disabled={!!busy || !(p.creator_id || p.payload?.business_account_id || assignees[p.id])} onClick={()=>void operate(p,'publish')}>确认发布</button>}
                       </>}
                       {p.tiktok_video_id && (
                         <button className="btn small" disabled={busy !== ''} onClick={() => void refreshStatus(p.id)}>

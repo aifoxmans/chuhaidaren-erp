@@ -290,6 +290,18 @@ def run(base, request, sql, tenant, token, other_token, product):
             urlopen(Request(target.replace(job,str(uuid4())),headers={'Cookie':cookie}), timeout=5)
         except HTTPError as e: assert e.code==401
         else: raise AssertionError('A preview cookie authorized a different video')
+        traffic_input={**generation,'request_id':str(uuid4()),'flow':'traffic','product_id':None,'prompt':'Moonrise'}
+        assert request('/api/ai/videos','POST',{**traffic_input,'product_id':product},token)[0]==400
+        assert request('/api/ai/videos','POST',traffic_input,token)[0]==200
+        assert json.loads(calls[-1][1])['prompt']=='Moonrise'
+        traffic_job=traffic_input['request_id']
+        sql(f"UPDATE ai_tasks SET status='completed' WHERE id='{traffic_job}'")
+        assert any(t['id']==traffic_job for t in request('/api/ai/tasks?flow=traffic&studio=true',token=token)[1]['data']['items'])
+        traffic_meta={'request_id':str(uuid4()),'flow':'traffic','mode':'ai','ai_task_id':traffic_job,
+                      'title':'Organic caption','anchor':'','precheck':False}
+        assert submit({**traffic_meta,'ai_task_id':job})['code']==400
+        assert submit(traffic_meta)['data']['status']=='pending_publish'
+        assert request('/api/content/posts?flow=traffic',token=token)[1]['data'][0]['id']==traffic_meta['request_id']
         # A completed studio video is selectable before submission, even without a gateway result URL.
         works = lambda: request('/api/assets/works',token=token)[1]['data']['items']
         assert any(w['id']==job and w['publishable'] for w in works())

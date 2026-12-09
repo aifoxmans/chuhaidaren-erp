@@ -9,7 +9,7 @@ export interface VideoDay {
 }
 export interface VideoOverview { latest_available_date?: string; performance?: { intervals?: VideoDay[] } }
 export interface ShopVideo {
-  id: string; title?: string; username?: string; video_post_time?: string;
+  id: string; title?: string; username?: string; video_post_time?: string | number;
   creator?: { user_name?: string; nick_name?: string };
   products?: { id?: string; name?: string }[];
   views?: MetricValue; likes?: MetricValue; shares?: MetricValue; comments?: MetricValue;

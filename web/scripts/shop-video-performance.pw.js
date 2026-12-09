@@ -22,8 +22,9 @@ async page => {
     if (uri.pathname === '/api/analytics/shop-video-media') data = {};
     if (uri.pathname === '/api/analytics/shop-videos') {
       requests++;
+      if(q.get('posted_in_range')!=='true')throw Error('Detail request omitted publication-date filter');
       const more = q.get('page_token') === 'next+page=';
-      data = {total_count:2, next_page_token:more ? '' : 'next+page=', videos:[{id:more?'12345678901234568':'12345678901234567',title:'视频 '+shop+(more?' 第二页':' 第一页')}]};
+      data = {total_count:2, next_page_token:more ? '' : 'next+page=', videos:[{id:more?'12345678901234568':'12345678901234567',video_post_time:date+' 12:00:00',title:'视频 '+shop+(more?' 第二页':' 第一页')}]};
     }
     await route.fulfill({json:{code:0,data}}).catch(() => {});
   });

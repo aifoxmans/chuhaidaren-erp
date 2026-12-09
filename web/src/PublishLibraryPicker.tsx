@@ -19,7 +19,7 @@ export default function PublishLibraryPicker({material,disabled,onPick}:{materia
       <MaterialIcon name={material?.kind==='photo'?'gallery':'film'}/><span><strong>{material?.caption || (material?'已选素材':'从素材库选择作品')}</strong>
         {material && <small>{material.kind==='photo'?'图文素材':'视频素材'}</small>}</span><b>{material?'更换':'选择'} ›</b>
     </button>
-    {open && <><div className="modal-mask" onClick={()=>setOpen(false)}/><div ref={dialog} className="modal library-picker" aria-label="选择素材库作品">
+    {open && <div className="modal-mask" onClick={e=>{if(e.target===e.currentTarget)setOpen(false);}}><div ref={dialog} className="modal library-picker" aria-label="选择素材库作品">
       <header><h2>选择素材库作品</h2><button type="button" className="btn small" onClick={()=>setOpen(false)}>关闭</button></header>
       <div className="library-filters"><label>使用状态<select className="input" value={usage} onChange={e=>{setUsage(e.target.value);setOffset(0);}}>
         <option value="unused">成功且未预发或发布</option><option value="used">已预发或发布</option><option value="all">全部可用作品</option></select></label>
@@ -34,6 +34,6 @@ export default function PublishLibraryPicker({material,disabled,onPick}:{materia
       </div>
       {(offset>0 || works.data?.more) && <footer><button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-200))}>上一页</button>
         <button disabled={!works.data?.more} onClick={()=>setOffset(offset+200)}>下一页</button></footer>}
-    </div></>}
+    </div></div>}
   </div>;
 }
