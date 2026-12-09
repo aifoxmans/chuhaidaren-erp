@@ -7,7 +7,7 @@ async page => {
     await page.getByRole('option',{name:new RegExp('^'+id+'(?: 默认)?$')}).click();
   }
   const creator = { id:'creator',nickname:'Fixture creator' };
-  const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:[5,8],frames:1,images:3,videos:0,audio:0,total:3};
+  const muse = {id:'muse-video',modes:['reference','frames','text'],ratios:['9:16','16:9','1:1'],resolutions:['720p','1080p'],durations:Array.from({length:26},(_,i)=>i+5),frames:1,images:3,videos:1,audio:0,total:4};
   const omni={...muse,id:'gemini-omni',images:7,videos:1,total:7,video_edit:{min_images:1,max_images:5}};
   const seedance = {...muse,id:'sd-2-5',vendor:'字节跳动',vendor_icon:'Doubao.Color',icon:'Doubao.Color',
     variants:[{model:'sd-2-5',resolution:'720p',durations:[5,15,30]},{model:'sd-2-5-1080p',resolution:'1080p',durations:[6,8],capabilities:{modes:['frames','text'],frames:1,images:0,videos:0,audio:0,total:0}}],frames:2,images:30,videos:10,audio:10,total:50};
@@ -170,11 +170,14 @@ async page => {
   const museUsage=page.getByRole('group',{name:'当前模型支持的素材及用量'});
   await museUsage.getByRole('img',{name:'图片 3/3'}).waitFor();
   await page.getByText('已选用前 3 张商品图（共 5 张），可替换。').waitFor();
-  if(await museUsage.getByRole('img').count()!==1 || !await page.getByRole('button',{name:'添加商品图'}).isDisabled())throw Error('Muse should show only its image allowance');
+  await museUsage.getByRole('img',{name:'视频 0/1'}).waitFor();
+  const museSeconds=page.getByLabel('时长',{exact:true});
+  if(await museSeconds.inputValue()!=='15' || await museSeconds.locator('option').count()!==26)throw Error('Muse must offer 5 through 30 seconds');
   await page.getByRole('button',{name:'市场热榜',exact:true}).click();
-  await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
-  await page.getByText(/当前模型不支持视频参考/).waitFor();
-  if(await page.locator('.material-video').count())throw Error('Muse cannot attach the remix video');
+  await page.getByRole('button',{name:'复刻 Direct reference'}).click();
+  await museUsage.getByRole('img',{name:'视频 1/1'}).waitFor();
+  await page.getByRole('button',{name:'移除素材 4'}).click();
+  await museUsage.getByRole('img',{name:'视频 0/1'}).waitFor();
   await page.getByRole('textbox',{name:'视频脚本',exact:true}).fill('Retry the same Muse video');
   for(let i=0;i<3;i++){
     const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/tasks');
@@ -229,7 +232,20 @@ async page => {
   await resolution.selectOption('720p');
   if(await seconds.inputValue()!=='15')throw Error('Expected to restore preferred duration');
   await page.getByRole('button',{name:'视频模型',exact:true}).click();
-  await page.getByRole('group',{name:'字节跳动'}).getByRole('option',{name:seedance.id}).waitFor();
+  const picker=page.getByRole('dialog',{name:'选择视频模型'});
+  const search=picker.getByRole('textbox',{name:'搜索模型'});
+  await picker.getByRole('button',{name:/字节跳动/}).click();
+  await picker.getByRole('group',{name:'字节跳动'}).getByRole('option',{name:seedance.id}).waitFor();
+  await search.fill('unknown-model');
+  await picker.getByText('没有匹配的模型').waitFor();
+  await picker.getByRole('button',{name:'清除筛选'}).click();
+  await search.fill('sd-2-5-1080p');
+  if(await picker.getByRole('option').count()!==1)throw Error('Resolution alias must find its model');
+  await search.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await picker.waitFor({state:'hidden'});
+  if(!await page.getByRole('button',{name:'视频模型',exact:true}).evaluate(el=>el===document.activeElement))throw Error('Picker must return keyboard focus');
+  await page.getByRole('button',{name:'视频模型',exact:true}).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'同步模型',exact:true}).click();
   await page.getByRole('button',{name:'同步模型',exact:true}).waitFor();

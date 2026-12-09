@@ -81,6 +81,7 @@ def run(base, request, sql, tenant, token, other_token, product):
                 self.reply({'data': [{'id': id} for id in ['muse-video', 'sora-2', 'sd-2-5', 'sd-2-5-1080p', 'doubao-seedance-2-0-260128-1080p', 'minimax-h3', 'minimax-h3-768p', 'gemini-omni', 'ci-text']]})
             elif path == '/api/pricing':
                 self.reply({'data': [
+                    {'model_name':'muse-video','description':'仅支持 3 张参考图片，支持生成 5、8 或 10 秒视频。'},
                     {'model_name':'sd-2-5-1080p','description':'参考音频 2～30 秒；支持生成 4～18 秒视频。最多 3 张图片、1 段视频和 1 段音频，共 4 份素材。','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'sd-2-5','description':'支持生成 4~30 秒','vendor_id':1,'icon':'Doubao.Color'},
                     {'model_name':'minimax-h3','description':'支持 5~15 秒生成','tags':'视频','vendor_id':2},
@@ -256,7 +257,7 @@ def run(base, request, sql, tenant, token, other_token, product):
         omni=profiles['gemini-omni']
         assert omni['videos']==1 and omni['video_edit']=={'min_images':1,'max_images':5}
         profile = profiles['muse-video']
-        assert (profile['images'], profile['videos'], profile['audio'], profile['total']) == (3, 0, 0, 3)
+        assert (profile['images'], profile['videos'], profile['audio'], profile['total']) == (3, 1, 0, 4)
         assert profile['durations'] == list(range(5, 31))
         job = str(uuid4())
         generation = {'request_id': job, 'product_id': product, 'prompt': 'Product demo', 'ratio': '9:16', 'duration': 5, 'resolution': '720p'}
@@ -397,11 +398,17 @@ def run(base, request, sql, tenant, token, other_token, product):
         muse = {**custom, 'model':'muse-video', 'assets':pictures[:3], 'request_id':str(uuid4())}
         assert request('/api/ai/videos', 'POST', muse, token)[0] == 200
         assert json.loads(calls[-1][1])['images'] == [asset['url'] for asset in pictures[:3]]
+        for assets in [[source], [*pictures[:3], source]]:
+            mixed = {**muse, 'request_id':str(uuid4()), 'duration':15, 'assets':assets}
+            assert request('/api/ai/videos', 'POST', mixed, token)[0] == 200
+            sent = json.loads(calls[-1][1])
+            assert sent['videos'] == [source['url']] and sent.get('images', []) == [a['url'] for a in assets if a['kind']=='image']
         before = len(calls)
-        for invalid in [pictures, [custom['assets'][1]], [custom['assets'][2]]]:
+        for invalid in [pictures, [custom['assets'][1]], [source, source]]:
             status, error = request('/api/ai/videos', 'POST', {**muse,'request_id':str(uuid4()),'assets':invalid}, token)
-            assert status == 400 and '1 至 3 张图片' in error['msg'], error
+            assert status == 400 and '3 张图片和 1 段视频' in error['msg'], error
         assert request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'duration':4},token)[0] == 400
+        assert request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'duration':31},token)[0] == 400
         assert len(calls) == before, 'Invalid Muse requests reached the gateway'
         status, error = request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'prompt':'CI nested Muse rejection'},token)
         assert status == 400 and '最多支持 3 张参考图片' in error['msg'] and 'fixture-request' in error['msg'] and '{' not in error['msg'], error
