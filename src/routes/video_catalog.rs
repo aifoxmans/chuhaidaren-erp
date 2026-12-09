@@ -279,6 +279,7 @@ pub fn interpret(rows: &[Value], pricing: &Value) -> Vec<Profile> {
             .collect();
         g.durations.sort_unstable();
         g.durations.dedup();
+        g.apply_route_contract();
     }
     groups.into_values().collect()
 }

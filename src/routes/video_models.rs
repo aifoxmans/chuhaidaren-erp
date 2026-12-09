@@ -77,7 +77,7 @@ pub fn profile(id: &str) -> Profile {
         name.contains("sd-2-5") || name.contains("seedance-2-5") || name.contains("seedance-2.5");
     // Muse uses the gateway's public model contract, including its strict image limit.
     let (durations, frames, images, videos, audio, total) = if name.contains("muse-video") {
-        ((5..=30).collect(), 1, 3, 0, 0, 3)
+        ((5..=30).collect(), 1, 3, 1, 0, 4)
     } else if extended && name.contains("flash") {
         ((4..=30).collect(), 2, 10, 5, 5, 20)
     } else if extended {
@@ -192,6 +192,21 @@ pub(super) fn presets(settings: &ai::AiSettings) -> Vec<Profile> {
 }
 
 impl Profile {
+    /// The gateway's Muse catalog lists sample durations and omits its video input.
+    /// Keep the verified route contract on both newly synced and persisted catalogs.
+    pub(super) fn apply_route_contract(&mut self) {
+        if !self.id.eq_ignore_ascii_case("muse-video") {
+            return;
+        }
+        let contract = profile(&self.id);
+        self.caps = contract.caps;
+        self.durations = contract.durations;
+        for variant in &mut self.variants {
+            variant.capabilities = self.caps.clone();
+            variant.durations = self.durations.clone();
+        }
+    }
+
     pub fn check(
         &self,
         mode: &str,
@@ -257,6 +272,12 @@ impl Profile {
             _ => false,
         };
         if !valid {
+            if mode == "reference" && self.id.eq_ignore_ascii_case("muse-video") {
+                return Err(ApiError::bad(format!(
+                    "muse-video 参考素材最多支持 {} 张图片和 {} 段视频，请检查素材类型和数量。",
+                    caps.images, caps.videos
+                )));
+            }
             if mode == "reference" && caps.audio == 0 && caps.videos == 0 {
                 return Err(ApiError::bad(format!(
                     "{} 仅支持图片参考，请选择 1 至 {} 张图片。",
@@ -321,8 +342,16 @@ pub fn apply_assets(payload: &mut Value, model: &str, mode: &str, assets: &[Asse
             }
             payload["content"] = json!(content);
         } else if id.contains("muse-video") {
-            // The gateway decodes Muse reference images as ordered URL strings.
-            payload["images"] = json!(assets.iter().map(|asset| &asset.url).collect::<Vec<_>>());
+            for (kind, field) in [("image", "images"), ("video", "videos")] {
+                let urls: Vec<_> = assets
+                    .iter()
+                    .filter(|a| a.kind == kind)
+                    .map(|a| &a.url)
+                    .collect();
+                if !urls.is_empty() {
+                    payload[field] = json!(urls);
+                }
+            }
         } else {
             for (kind, plural, alias) in [
                 ("image", "image_urls", "reference_images"),

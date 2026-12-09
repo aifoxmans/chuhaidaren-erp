@@ -27,6 +27,15 @@ fn config_hash(s: &AiSettings) -> String {
     hex::encode(digest.finalize())
 }
 
+fn decode_snapshot(value: Value) -> ApiResult<Vec<Profile>> {
+    let mut models: Vec<Profile> =
+        serde_json::from_value(value).map_err(|_| ApiError::bad("视频模型目录需要重新同步"))?;
+    for model in &mut models {
+        model.apply_route_contract();
+    }
+    Ok(models)
+}
+
 pub(super) async fn saved(
     state: &AppState,
     tenant: Uuid,
@@ -34,8 +43,7 @@ pub(super) async fn saved(
 ) -> ApiResult<Vec<Profile>> {
     let data:Option<Value>=sqlx::query_scalar("SELECT models FROM video_model_catalogs WHERE tenant_id=$1 AND config_hash=$2 AND models IS NOT NULL")
         .bind(tenant).bind(config_hash(settings)).fetch_optional(&state.pool).await?;
-    serde_json::from_value(data.ok_or_else(|| ApiError::bad("请先同步当前网关的视频模型目录"))?)
-        .map_err(|_| ApiError::bad("视频模型目录需要重新同步"))
+    decode_snapshot(data.ok_or_else(|| ApiError::bad("请先同步当前网关的视频模型目录"))?)
 }
 
 #[derive(Deserialize)]
@@ -102,8 +110,10 @@ pub async fn catalog(
     } else {
         "presets"
     };
-    Ok(ok(
-        json!({"models":models.unwrap_or_else(||json!(video_models::presets(&settings))),
-        "source":source,"syncing":syncing,"synced_at":synced_at,"duration_ms":duration_ms,"error":error}),
-    ))
+    let models = match models {
+        Some(value) => decode_snapshot(value)?,
+        None => video_models::presets(&settings),
+    };
+    Ok(ok(json!({"models":models,
+        "source":source,"syncing":syncing,"synced_at":synced_at,"duration_ms":duration_ms,"error":error})))
 }
