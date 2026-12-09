@@ -118,6 +118,8 @@ pub struct VideoListQuery {
     page_token: Option<String>,
     page_size: Option<u32>,
     product_id: Option<String>,
+    #[serde(default)]
+    posted_in_range: bool,
 }
 
 pub async fn shop_video_overview(
@@ -134,22 +136,49 @@ pub async fn shop_videos_performance(
     user: AuthUser,
     Query(q): Query<VideoListQuery>,
 ) -> ApiResult<Json<Value>> {
-    let token = q.page_token.filter(|s| !s.is_empty());
-    let mut extra = token.map(|s| vec![("page_token".into(), s)]).unwrap_or_default();
-    if let Some(size) = q.page_size {
-        if !(1..=100).contains(&size) { return Err(ApiError::bad("每页可查询 1 到 100 条视频")); }
-        extra.push(("page_size".into(), size.to_string()));
-    }
-    let Json(mut response) = shop_analytics(&state, &user, &q.range, "/analytics/202605/shop_videos/performance", extra).await?;
-    if let Some(product_id) = q.product_id {
-        if let Some(data) = response["data"].as_object_mut() {
-            if let Some(videos) = data.get_mut("videos").and_then(Value::as_array_mut) {
-                videos.retain(|v| video_has_product(v, &product_id));
-            }
-            data.remove("total_count"); // Platform count covers the whole shop.
+    let mut token = q.page_token.filter(|s| !s.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    let mut size = q.page_size;
+    if q.posted_in_range { size = Some(size.unwrap_or(100)); }
+    if size.is_some_and(|n| !(1..=100).contains(&n)) { return Err(ApiError::bad("每页可查询 1 到 100 条视频")); }
+    let mut page = 1;
+    loop {
+        let mut extra = Vec::new();
+        if let Some(t) = token.take() {
+            seen.insert(t.clone());
+            extra.push(("page_token".into(),t));
         }
+        if let Some(n) = size { extra.push(("page_size".into(),n.to_string())); }
+        let Json(mut response) = shop_analytics(&state,&user,&q.range,"/analytics/202605/shop_videos/performance",extra).await?;
+        let Some(data) = response["data"].as_object_mut() else { return Ok(Json(response)); };
+        if q.product_id.is_some() || q.posted_in_range {
+            if let Some(rows) = data.get_mut("videos").and_then(Value::as_array_mut) {
+                rows.retain(|v| q.product_id.as_ref().is_none_or(|p| video_has_product(v,p)) &&
+                    (!q.posted_in_range || posted_in_range(&v["video_post_time"],&q.range.start_date,&q.range.end_date)));
+            }
+            data.remove("total_count");
+        }
+        let next = data.get("next_page_token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        if next.as_ref().is_some_and(|t| seen.contains(t)) { data.remove("next_page_token"); return Ok(Json(response)); }
+        if !q.posted_in_range || page>=3 || next.is_none() || data.get("videos").and_then(Value::as_array).is_some_and(|rows| !rows.is_empty()) {
+            return Ok(Json(response));
+        }
+        token=next;
+        page+=1;
     }
-    Ok(Json(response))
+}
+
+fn posted_in_range(time:&Value, start:&str, end:&str) -> bool {
+    let day = if let Some(date)=time.as_str().and_then(|v|v.get(..10)).and_then(|v|chrono::NaiveDate::parse_from_str(v,"%Y-%m-%d").ok()) {
+        date
+    } else {
+        let stamp=time.as_i64().or_else(||time.as_str()?.parse().ok());
+        let Some(time)=stamp.and_then(|n| if n>=1_000_000_000_000 {chrono::DateTime::from_timestamp_millis(n)} else {chrono::DateTime::from_timestamp(n,0)}) else {return false;};
+        time.date_naive()
+    };
+    let formatted=day.to_string();
+    start<=formatted.as_str() && formatted.as_str()<=end
+
 }
 
 fn video_has_product(video: &Value, product_id: &str) -> bool {
@@ -335,4 +364,15 @@ mod tests {
         assert!(dates("2024-02-30", "2024-03-01").is_err());
         assert!(dates("2024-03-02", "2024-03-01").is_err());
     }
+    #[test]
+    fn video_rows_use_the_selected_publication_dates_inclusively() {
+        let accepts=|t|super::posted_in_range(&t,"2026-12-02","2026-12-08");
+        assert!(accepts(serde_json::json!("2026-12-02 00:00:00")));
+        assert!(accepts(serde_json::json!("2026-12-08T23:59:59")));
+        assert!(accepts(serde_json::json!("1796674365")));
+        assert!(!accepts(serde_json::json!("2025-12-29 19:10:22")));
+        assert!(!accepts(serde_json::json!("2026-12-09")));
+        assert!(!accepts(serde_json::Value::Null));
+    }
+
 }

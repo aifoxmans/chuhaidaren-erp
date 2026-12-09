@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import type { ContentPost, AiTask } from './api';
+import type { ContentPost, AiTask, StudioFlow } from './api';
 
 function mergeById<T extends { id:string }>(old:T[], rows:T[]) {
   return [...new Map([...old,...rows].map(row=>[row.id,row])).values()];
 }
 
-export function useStudioHistory(product: string) {
+export function useStudioHistory(product: string, flow:StudioFlow, enabled:boolean) {
   const [all,setAll] = useState(false);
   const [posts,setPosts] = useState<ContentPost[]>([]);
   const [tasks,setTasks] = useState<AiTask[]>([]);
@@ -16,9 +16,10 @@ export function useStudioHistory(product: string) {
   const sequence = useRef(0);
   const scope=all?'':product;
   const load = useCallback(async (older:boolean)=>{
+    if(!enabled)return;
     const ticket=++sequence.current;
     const start=older?offset.current:0;
-    const params={product_id:scope || undefined,offset:start};
+    const params={flow,product_id:scope || undefined,offset:start};
     const [p,t]=await Promise.allSettled([api.contentPosts(params),api.aiTasks({...params,studio:'true'})]);
     if(ticket!==sequence.current)return;
     if(p.status==='fulfilled')setPosts(old=>mergeById(old,p.value));
@@ -28,7 +29,7 @@ export function useStudioHistory(product: string) {
       offset.current=start+100;
       setMore(p.value.length===100 || t.value.items.length===100);
     }
-  },[scope]);
+  },[scope,flow,enabled]);
   const refresh=useCallback(()=>load(false),[load]);
   useEffect(()=>{
     offset.current=0;setMore(false);setPosts([]);setTasks([]);void refresh();

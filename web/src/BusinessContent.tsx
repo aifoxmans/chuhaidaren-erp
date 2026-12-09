@@ -1,15 +1,14 @@
+import { shortVideoTime } from './videoTime';
 import { AiCopyLabel } from './AiCopyLabel';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { accountName, accountPath, message, post, useRemote } from './BusinessAccounts';
 import type { BusinessAccount, Registry } from './BusinessAccounts';
 import { ErrorBox, Loading, SafeImg } from './components';
 import { imgSrc } from './api';
 import { csvText } from './validation';
-import { BusinessPublish } from './BusinessPublish';
-import type { PublishMaterial } from './api';
 
-interface Video {item_id:string; caption?:string; thumbnail_url?:string; share_url?:string; video_views?:number; likes?:number; comments?:number; shares?:number; average_time_watched?:number; full_video_watched_rate?:number}
+interface Video {item_id:string; create_time?:string|number; caption?:string; thumbnail_url?:string; share_url?:string; video_views?:number; likes?:number; comments?:number; shares?:number; average_time_watched?:number; full_video_watched_rate?:number}
 interface Comment {comment_id:string; text?:string; display_name?:string; username?:string; profile_image?:string; liked?:boolean; owner?:boolean; status?:string; replies?:number; likes?:number; image_url?:string}
 interface Page {cursor?:number|string; has_more?:boolean}
 interface Metrics {metrics?:{date:string;video_views?:number;profile_views?:number;likes?:number;comments?:number;shares?:number}[]}
@@ -41,16 +40,23 @@ function WorkCounts({video, compact=false}:{video:Video; compact?:boolean}) {
     </span>;
   })}</span>;
 }
+function PublishedTime({value}:{value:Video['create_time']}) {
+  const time=shortVideoTime(value);
+  return time ? <time dateTime={time.iso} title={time.full} aria-label={'发布于 '+time.full}>{time.label}</time> : null;
+}
 function exportRows(rows:Video[]) {
-  const blob=new Blob([csvText(rows.map(v=>({'作品 ID':v.item_id,'文案':v.caption??'','播放':v.video_views??'','点赞':v.likes??'','评论':v.comments??'','分享':v.shares??''})))],{type:'text/csv;charset=utf-8'});
+  const blob=new Blob([csvText(rows.map(v=>({'作品 ID':v.item_id,'文案':v.caption??'','发布时间':shortVideoTime(v.create_time)?.full || '','播放':v.video_views??'','点赞':v.likes??'','评论':v.comments??'','分享':v.shares??''})))],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TikTok-本页作品.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function AccountInsights({id}:{id:string}){
   const [days,setDays]=useState(7);
   const {data,error}=useRemote<Metrics>(accountPath(id)+'/insights?days='+days);
+  const utcDay=(daysAgo:number)=>new Date(Date.now()-daysAgo*86400000).toISOString().slice(0,10);
+  const start=utcDay(days),end=utcDay(1);
+  const daily=(data?.metrics || []).filter(m=>m.date>=start && m.date<=end).sort((a,b)=>b.date.localeCompare(a.date));
   return <section><header className="biz-heading"><h4>账号每日表现</h4><select aria-label="账号分析日期" className="input" value={days} onChange={e=>setDays(+e.target.value)}><option value={7}>近 7 个完整 UTC 日</option><option value={30}>近 30 个完整 UTC 日</option></select></header>
-    <ErrorBox message={error||''}/>{data && (data.metrics?.length?<div className="tbl-wrap biz-metrics"><table className="tbl"><thead><tr>{['日期','播放','主页访问','点赞','评论','分享'].map(v=><th key={v}>{v}</th>)}</tr></thead>
-    <tbody>{data.metrics.map(m=><tr key={m.date}><td>{m.date}</td>{[m.video_views,m.profile_views,m.likes,m.comments,m.shares].map((n,i)=><td key={i}>{views(n)}</td>)}</tr>)}</tbody></table></div>:<p className="muted">平台尚未返回所选期间的账号指标。</p>)}</section>;
+    <ErrorBox message={error||''}/>{data && (daily.length?<div className="tbl-wrap biz-metrics"><table className="tbl"><thead><tr>{['日期','播放','主页访问','点赞','评论','分享'].map(v=><th key={v}>{v}</th>)}</tr></thead>
+    <tbody>{daily.map(m=><tr key={m.date}><td>{m.date}</td>{[m.video_views,m.profile_views,m.likes,m.comments,m.shares].map((n,i)=><td key={i}>{views(n)}</td>)}</tr>)}</tbody></table></div>:<p className="muted">平台尚未返回所选期间的账号指标。</p>)}</section>;
 }
 function CommentList({id,video,caption,parent,manage,onReplies}:{id:string;video:string;caption?:string;parent?:string;manage:boolean;onReplies:(id:string)=>void}){
   const [cursor,setCursor]=useState(''),[rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[reply,setReply]=useState(''),[draft,setDraft]=useState('');
@@ -85,39 +91,57 @@ function CommentList({id,video,caption,parent,manage,onReplies}:{id:string;video
       </div></article>)}
     <Pages page={page.data} cursor={cursor} onChange={setCursor}/></section>;
 }
+function CommentWorks({rows,selected,onSelect}:{rows:Video[];selected?:string;onSelect:(id:string)=>void}) {
+  const wall=useRef<HTMLDivElement>(null);
+  const [columns,setColumns]=useState(1);
+  useEffect(()=>{
+    const el=wall.current;
+    if(!el)return;
+    const measure=()=>setColumns(Math.max(1,Math.min(4,Math.floor((el.clientWidth+9)/128))));
+    measure();
+    const observer=new ResizeObserver(measure);observer.observe(el);
+    return ()=>observer.disconnect();
+  },[]);
+  return <div ref={wall} className="biz-work-masonry" style={{gridTemplateColumns:'repeat('+columns+',minmax(0,1fr))'}}>
+    {Array.from({length:columns},(_,col)=><div key={col}>{rows.filter((_,i)=>i%columns===col).map(v=>
+      <button key={v.item_id} type="button" aria-pressed={v.item_id===selected} onClick={()=>onSelect(v.item_id)}>
+        <span className="biz-work-cover">{cover(v)}<PublishedTime value={v.create_time}/><WorkCounts video={v} compact/></span>
+        <span className="biz-work-caption">{v.caption || v.item_id}</span>
+      </button>)}</div>)}
+  </div>;
+}
 function Videos({a,comments}:{a:BusinessAccount;comments:boolean}){
   const [cursor,setCursor]=useState(''),[rev,setRev]=useState(0),[selected,setSelected]=useState(''),[parent,setParent]=useState('');
   const canList=a.scopes.includes('video.list'),canComment=a.scopes.includes('comment.list');
   const page=useRemote<Page & {videos?:Video[]}>(canList?accountPath(a.id)+'/videos'+(cursor?'?cursor='+encodeURIComponent(cursor):''):'',rev);
-  const rows=page.data?.videos||[];
+  const rows=[...(page.data?.videos || [])].sort((a,b)=>(shortVideoTime(b.create_time)?.iso || '').localeCompare(shortVideoTime(a.create_time)?.iso || ''));
   const video=rows.some(v=>v.item_id===selected)?selected:rows[0]?.item_id;
   return <>{!comments && a.scopes.includes('user.insights') && <AccountInsights id={a.id}/>}
     {!canList?<Prompt>读取账号作品需要 video.list 权限。</Prompt>:comments&&!canComment?<Prompt>查看评论需要 comment.list 权限。</Prompt>:<>
+    <div className={comments?'biz-interaction':''}><div className={comments?'biz-works-pane':''}>
     <header className="biz-heading"><h4>{comments?'选择作品':'公开作品'}</h4><div className="biz-inline"><button className="btn small" onClick={()=>setRev(n=>n+1)}>刷新作品</button>
       {!comments && <button className="btn small" disabled={!rows.length} onClick={()=>exportRows(rows)}>导出本页 CSV</button>}</div></header>
     <ErrorBox message={page.error||''}/>{!page.data && !page.error && <Loading/>}
     {page.data && !rows.length && <div className="biz-empty">TikTok 未返回公开作品。</div>}
-    {comments ? <div className="biz-filmstrip">{rows.map(v=><button key={v.item_id} className={v.item_id===video?'selected':''} aria-pressed={v.item_id===video} onClick={()=>{setSelected(v.item_id);setParent('');}}>
-      <span className="biz-work-cover">{cover(v)}<WorkCounts video={v} compact/></span>
-      <span className="biz-work-caption">{v.caption||v.item_id}</span></button>)}</div> : rows.length>0 && <div className="tbl-wrap"><table className="tbl"><thead><tr>{['作品','分享',...(a.scopes.includes('video.insights')?['平均观看（秒）']:[])].map(x=><th key={x}>{x}</th>)}</tr></thead>
+    {comments ? <CommentWorks rows={rows} selected={video} onSelect={id=>{setSelected(id);setParent('');}}/> : rows.length>0 && <div className="tbl-wrap"><table className="tbl"><thead><tr>{['作品','分享',...(a.scopes.includes('video.insights')?['平均观看（秒）']:[])].map(x=><th key={x}>{x}</th>)}</tr></thead>
       <tbody>{rows.map(v=><tr key={v.item_id}><td><div className="biz-video">{cover(v)}
         <div>{v.share_url?.startsWith('https://')?<a href={v.share_url} target="_blank" rel="noreferrer">{v.caption||v.item_id}</a>:v.caption||v.item_id}
-          <WorkCounts video={v}/></div></div></td>
+          <div className="biz-public-time"><PublishedTime value={v.create_time}/></div><WorkCounts video={v}/></div></div></td>
         <td>{views(v.shares)}</td>{a.scopes.includes('video.insights') && <td>{views(v.average_time_watched)}</td>}</tr>)}</tbody></table></div>}
     <Pages page={page.data} cursor={cursor} onChange={v=>{setCursor(v);setSelected('');setParent('');}}/>
-    {comments && video && <>{parent && <button className="btn small" onClick={()=>setParent('')}>返回全部评论</button>}
-      <CommentList caption={rows.find(v=>v.item_id===video)?.caption} key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>}
+    </div>{comments && <aside className="biz-comments-pane" aria-label="所选作品评论">{video?<>{parent && <button className="btn small" onClick={()=>setParent('')}>返回全部评论</button>}
+      <CommentList caption={rows.find(v=>v.item_id===video)?.caption} key={video+parent} id={a.id} video={video} parent={parent} manage={a.scopes.includes('comment.list.manage')} onReplies={setParent}/></>:<p className="biz-empty">选择作品后查看评论。</p>}</aside>}</div>
     </>}</>;
 }
-export function BusinessContent({mode,source}:{mode:'publish'|'comments'|'perf';source?:PublishMaterial}){
+export function BusinessContent({mode}:{mode:'comments'|'perf'}){
   const [chosen,setChosen]=useState('');
   const reg=useRemote<Registry>('/api/business/accounts');
   const a=reg.data?.accounts.find(a=>a.id===chosen)||reg.data?.accounts.find(a=>a.ready)||reg.data?.accounts[0];
-  return <section className="card biz-panel"><header className="biz-heading"><div><h3>{{publish:'自然流量发布',comments:'账号作品评论',perf:'自然流量表现'}[mode]}</h3>
-    <p>{{publish:'发布到 TikTok 账号，或先发送到账号草稿箱。',comments:'按作品查看、回复和管理评论。',perf:'查看账号与公开作品的 TikTok 指标。'}[mode]}</p></div>
+  return <section className="card biz-panel"><header className="biz-heading"><div><h3>{{comments:'账号作品评论',perf:'自然流量表现'}[mode]}</h3>
+    <p>{{comments:'按作品查看、回复和管理评论。',perf:'查看账号与公开作品的 TikTok 指标。'}[mode]}</p></div>
     {a && <select aria-label="运营账号" className="input" value={a.id} onChange={e=>setChosen(e.target.value)}>{reg.data?.accounts.map(v=><option key={v.id} value={v.id}>{accountName(v)}</option>)}</select>}</header>
     <ErrorBox message={reg.error||''}/>{!reg.data&&!reg.error&&<Loading/>}
     {reg.data && (!a || !a.ready ? <Prompt>{a?'当前账号需重新授权。':reg.data.configured?'连接 TikTok 账号后可在此操作。':'平台尚未配置 Business 开发者应用。'}</Prompt> :
-      mode==='publish'?<BusinessPublish key={a.id+(source?.id||'')} account={a} source={source}/>:<Videos key={a.id+mode} a={a} comments={mode==='comments'}/>)}
+      <Videos key={a.id+mode} a={a} comments={mode==='comments'}/>)}
   </section>;
 }

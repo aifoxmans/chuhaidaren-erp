@@ -1,5 +1,6 @@
 import { ReferencePreview } from './StudioMedia';
 import { shopVideoReference, type StudioReference } from './studioReference';
+import { shortVideoTime } from './videoTime';
 import { MaterialIcon } from './StudioMaterialTile';
 import { useState } from 'react';
 import type { ContentPost, Shop } from './api';
@@ -73,7 +74,7 @@ function VideoDetails({video, preview}: {video: ShopVideo; preview:()=>void}) {
     <button type="button" className="sv-watch" aria-haspopup="dialog" aria-label={'手机预览 · ' + (video.title || video.id)} onClick={preview}>
       <span className="sv-play"><MaterialIcon name="play"/></span><strong title={video.title}>{video.title || '未命名视频'}</strong>
     </button>
-    <small>{[creator && '@' + creator.replace(/^@/, ''), video.video_post_time?.slice(0,10)].filter(Boolean).join(' · ')}</small>
+    <small>{[creator && '@' + creator.replace(/^@/, ''), video.video_post_time && shortVideoTime(video.video_post_time)?.label].filter(Boolean).join(' · ')}</small>
     <details className="sv-video"><summary>数据详情</summary>
     <div className="sv-expanded"><p>{video.title || video.id}</p>
       {video.products?.length ? <p><b>关联商品</b> {video.products.map(p => p.name || p.id).join('、')}</p> : null}
@@ -88,14 +89,14 @@ function VideoList({query, shopId, filename}: {query: string; shopId:string; fil
   const [preview, setPreview] = useState<StudioReference | null>(null);
   const [revision, setRevision] = useState(0);
   const token = tokens[tokens.length-1];
-  const page = useRemote<VideoPage>('/api/analytics/shop-videos?' + query + (token ? '&page_token=' + encodeURIComponent(token) : ''), revision);
+  const page = useRemote<VideoPage>('/api/analytics/shop-videos?posted_in_range=true&' + query + (token ? '&page_token=' + encodeURIComponent(token) : ''), revision);
   const videos = page.data?.videos || [];
   const next = page.data?.next_page_token;
   return <section className="card sv-list">
-    <header className="sv-heading"><div><h3>视频明细</h3>{page.data?.total_count != null && <small>共 {displayMetric(page.data.total_count)} 条视频</small>}</div>
+    <header className="sv-heading"><div><h3>视频明细</h3><small>按作品发布日期筛选 · 本页 {videos.length} 条</small></div>
       <button className="btn small" disabled={!videos.length} onClick={() => downloadCsv(filename + '-第' + tokens.length + '页.csv', videos.map(v => ({...v})))}>导出本页 CSV</button></header>
     {page.error ? <LoadError message={page.error} retry={() => setRevision(n => n + 1)}/> : !page.data ? <Loading/> :
-      !videos.length ? <p className="sv-empty">所选日期暂无带货视频明细。</p> :
+      !videos.length ? <p className="sv-empty">{next?'本批没有在所选日期发布的视频，可继续查找下一页。':'本页没有在所选日期发布的带货视频。'}</p> :
       <div className="sv-table-scroll"><table className="sv-table">
         <thead><tr>{['视频 / 达人','归因成交额','观看次数','商品点击','SKU 订单','售出件数'].map(t => <th key={t} scope="col">{t}</th>)}</tr></thead>
         <tbody>{videos.map(v => <tr key={v.id}><td><VideoDetails video={v} preview={() => setPreview(shopVideoReference(v, shopId))}/></td>

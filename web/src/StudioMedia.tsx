@@ -1,3 +1,4 @@
+import { accountName, accountPath, type BusinessAccount } from './BusinessAccounts';
 import { PhoneFrame } from './PhonePreview';
 import { MaterialActions } from './MaterialActions';
 import { Link as MaterialLink } from 'react-router-dom';
@@ -113,21 +114,30 @@ export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioRefer
   </dialog>;
 }
 
-type ReferenceProps = {product: ProductDetail | null; onRemix:(r:StudioReference)=>void; locked:boolean};
-type ReferenceGroup = 'product' | 'market';
+type ReferenceProps = {traffic:boolean; marketShop?:string; accounts:BusinessAccount[]; product: ProductDetail | null; onRemix:(r:StudioReference)=>void; locked:boolean};
+type ReferenceGroup = 'product' | 'market' | 'account';
 
 export function References(props: ReferenceProps) {
-  return <ReferenceGroups key={props.product?.id} {...props}/>;
+  const [open,setOpen]=useState(false);
+  return <section className="studio-card studio-reference-disclosure">
+    <button type="button" className="studio-disclosure" aria-expanded={open} onClick={()=>setOpen(!open)}>
+      <strong>推荐参考视频</strong><span>{open?'收起':'展开'} <b aria-hidden="true">{open?'⌃':'⌄'}</b></span>
+    </button>
+    {open && <ReferenceGroups key={props.product?.id} {...props}/>}
+  </section>;
 }
 
 function ReferenceGroups(props: ReferenceProps) {
-  const [group,setGroup] = useState<ReferenceGroup>('product');
+  const [group,setGroup] = useState<ReferenceGroup>(props.traffic?(props.accounts.some(a=>a.ready&&a.scopes.includes('video.list'))?'account':'market'):'product');
   return <ReferenceShelf key={group} {...props} group={group} setGroup={setGroup}/>;
 }
 
-function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps & {
+function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketShop,accounts}: ReferenceProps & {
   group: ReferenceGroup; setGroup:(g:ReferenceGroup)=>void;
 }) {
+  const [accountId,setAccountId]=useState('');
+  const eligible=accounts.filter(a=>a.ready && a.scopes.includes('video.list'));
+  const account=eligible.find(a=>a.id===accountId) || eligible[0];
   const [cursor,setCursor] = useState('');
   const [nextPage,setNextPage] = useState('');
   const rail = useRef<HTMLDivElement>(null);
@@ -155,11 +165,21 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps 
     const ownSource = referenceSource(product?.video_url);
     const own: StudioReference[] = ownSource.url ? [{...ownSource,title:'当前商品视频',image:product?.main_image_url || ''}] : [];
     if (!cursor) setRefs(group === 'product' ? own : []);
-    if (!product?.shop_id) { setLoading(false); return; }
+    if(group==='account') {
+      if(!account){setLoading(false);return;}
+      const controller=new AbortController();
+      setLoading(true);
+      request<{videos?:{item_id:string;caption?:string;thumbnail_url?:string;video_views?:number;share_url?:string}[]}>(accountPath(account.id)+'/videos',{signal:controller.signal})
+        .then(data=>{if(active)setRefs([...(data.videos || [])].sort((a,b)=>(b.video_views || 0)-(a.video_views || 0)).slice(0,16)
+          .map(v=>({...referenceSource(v.share_url,rankingSourceUrl({video_id:v.item_id},'videos')),title:v.caption || '账号作品',image:v.thumbnail_url || '',author:accountName(account)})).filter(v=>v.url));})
+        .catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);});
+      return ()=>{active=false;controller.abort();};
+    }
+    const shop=product?.shop_id || marketShop || '', date=recentRankingDate();
+    if(!shop){setLoading(false);return;}
     setLoading(true);
-    const shop=product.shop_id, date=recentRankingDate();
     if (group === 'product') {
-      const id = product.tiktok_product_id;
+      const id = product?.tiktok_product_id;
       if (!id) {setLoading(false);return;}
       const controller = new AbortController();
       async function loadMatches() {
@@ -231,12 +251,12 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps 
       }));
     }).catch(e=>{ if(active) setError(errorMessage(e)); }).finally(()=>{ if(active) setLoading(false); });
     return () => { active=false; };
-  }, [product,retry,group,cursor]);
+  }, [product,retry,group,cursor,marketShop,account]);
   const current = refs.find(r=>r.url===selected);
   function remix(item:StudioReference) {setSelected('');onRemix(item);}
-  return <section className="studio-card studio-shelf" aria-labelledby="studio-shelf-title">
+  return <div className="studio-shelf">
     <header className="studio-section-head">
-      <div><h2 id="studio-shelf-title">推荐参考视频</h2><small>{group === 'product' ? '商品自带视频及近 30 天挂载该商品的店铺视频' : '授权市场近 7 天 GMV 热榜，展示前 16 条'}</small></div>
+      <div><small>{group==='account'?'近期账号作品，按观看次数排序':group === 'product' ? '商品自带视频及近 30 天挂载该商品的店铺视频' : '授权市场近 7 天 GMV 热榜，展示前 16 条'}</small></div>
       {refs.length > 1 && <div className="studio-arrows">{([-1,1] as const).map(dir =>
         <button key={dir} aria-label={dir === 1 ? '向右浏览参考视频' : '向左浏览参考视频'} disabled={dir === 1 ? !scrollable.right : !scrollable.left}
           onClick={() => rail.current?.scrollBy({left:dir * rail.current.clientWidth * .8, behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'})}>
@@ -244,9 +264,10 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps 
         </button>)}</div>}
     </header>
     <div className="seg-ctrl studio-reference-groups" aria-label="参考视频来源">
-      <button type="button" aria-pressed={group==='product'} className={group==='product'?'active':''} onClick={()=>setGroup('product')}>当前商品</button>
-      <button type="button" aria-pressed={group==='market'} className={group==='market'?'active':''} disabled={!product?.shop_id} onClick={()=>setGroup('market')}>市场热榜</button>
+      {traffic ? <button type="button" aria-pressed={group==='account'} className={group==='account'?'active':''} onClick={()=>setGroup('account')}>账号热门作品</button> : <button type="button" aria-pressed={group==='product'} className={group==='product'?'active':''} onClick={()=>setGroup('product')}>当前商品</button>}
+      <button type="button" aria-pressed={group==='market'} className={group==='market'?'active':''} disabled={!product?.shop_id && !marketShop} onClick={()=>setGroup('market')}>市场热榜</button>
     </div>
+    {group==='account' && eligible.length>0 && <label>参考账号 <select className="input" value={account?.id || ''} onChange={e=>setAccountId(e.target.value)}>{eligible.map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>)}</select></label>}
     {refs.length > 0 && <div ref={rail} className="studio-references">{refs.map(r =>
       <article className="studio-reference-card" key={r.url}>
       <button type="button" className="studio-reference" title={r.title} aria-label={'预览 '+r.title} aria-haspopup="dialog" onClick={() => setSelected(r.url)}>
@@ -262,16 +283,27 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup}: ReferenceProps 
       <button type="button" className="studio-remix-action" aria-label={'复刻 '+r.title} disabled={locked} onClick={()=>remix(r)}><MaterialIcon name="remix"/>复刻</button>
       </article>)}</div>}
     {loading && <p className="muted" role="status">{group==='product'?'正在查找同商品视频…':'正在读取市场热榜…'}</p>}
-    {!refs.length && !loading && !error && <p className="studio-notice">{!product ? '选择商品后可浏览参考视频。' : group==='market' ? '所选市场暂无热榜视频。' : nextPage ? '已查询的记录中暂无同商品视频。' : '该商品暂无自带视频，近 30 天也未找到挂载该商品的店铺视频。'}</p>}
+    {!refs.length && !loading && !error && <p className="studio-notice">{group==='account' ? account?'该账号暂无公开作品。':'暂无可读取作品的授权账号。' : group==='market' ? '所选市场暂无热榜视频。' : !product ? '选择商品后可浏览参考视频。' : nextPage ? '已查询的记录中暂无同商品视频。' : '该商品暂无自带视频，近 30 天也未找到挂载该商品的店铺视频。'}</p>}
     {error && <p className="studio-notice">参考视频加载失败 · {error} <button className="btn small" onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
     {nextPage && !loading && !error && <button type="button" className="btn small" onClick={()=>setCursor(nextPage)}>继续查找同商品视频</button>}
     {current && <ReferencePreview key={current.url} item={current} locked={locked} onClose={()=>setSelected('')} onRemix={()=>remix(current)}/>}
-  </section>;
+  </div>;
 }
 
 export function PostMedia({ post }: { post: ContentPost }) {
   const [index,setIndex] = useState(0);
-  const photos = post.payload?.image_urls || [];
+  const [fresh,setFresh]=useState<ReadonlyArray<string>>([]);
+  const [error,setError]=useState('');
+  const storedPhoto=!!post.payload?.photo_object;
+  useEffect(()=>{
+    if(!storedPhoto)return;
+    const controller=new AbortController();
+    setFresh([]);setError('');
+    api.material('post',post.id,controller.signal).then(m=>{if(!controller.signal.aborted)setFresh(m.urls);}).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));});
+    return ()=>controller.abort();
+  },[post.id,storedPhoto]);
+  const photos=storedPhoto?fresh:post.payload?.image_urls || [];
+  if(storedPhoto && !photos.length)return error?<ErrorBox message={error}/>:<p role="status">正在读取图片…</p>;
   const external = rankingSourceUrl({video_id:post.tiktok_video_id},'videos');
   if (post.kind === 'photo' && photos.length) return <div><SafeImg className="studio-photo" src={imgSrc(photos[Math.min(index,photos.length-1)])} alt={'图文第 '+(index+1)+' 张'} />
     {photos.length>1 && <div className="studio-page-controls"><button disabled={!index} onClick={()=>setIndex(i=>i-1)}>上一张</button>{index+1} / {photos.length}<button disabled={index+1===photos.length} onClick={()=>setIndex(i=>i+1)}>下一张</button></div>}</div>;
@@ -280,14 +312,15 @@ export function PostMedia({ post }: { post: ContentPost }) {
   return <p className="studio-notice">此历史记录没有可播放的素材。</p>;
 }
 
-export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scope }: {
+export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scope,traffic }: {
+  traffic:boolean;
   posts:ContentPost[];tasks:AiTask[];product:ProductDetail|null;onUse:(t:AiTask)=>void;error:string;onRefresh:()=>void;
   scope:{all:boolean;setAll:(all:boolean)=>void;more:boolean;loadMore:()=>void};
 }) {
   const {all,setAll}=scope;
   const [selected,setSelected] = useState('');
-  const postsHere = posts.filter(p=>p.payload?.studio && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
-  const tasksHere = tasks.filter(t=>t.studio_input && (all || !product || t.input_ref===product.id));
+  const postsHere = posts.filter(p=>p.payload?.studio && (p.payload.flow==='traffic')===traffic && (all || !product || p.payload.catalog_id===product.id || (!!p.product_id_external && p.product_id_external===product.tiktok_product_id)));
+  const tasksHere = tasks.filter(t=>t.studio_input && (t.studio_input.flow==='traffic')===traffic && (all || !product || t.input_ref===product.id));
   type Entry={id:string; at:string; title:string; status:string; post?:ContentPost; task?:AiTask};
   const byMaterial=new Map<string,Entry>();
   for(const task of tasksHere){
@@ -315,18 +348,18 @@ export function MaterialHistory({ posts,tasks,product,onUse,error,onRefresh,scop
   const entry = entries.find(e=>e.id===selected);
   return <aside className="studio-history" aria-label="历史创作素材"><div className="studio-section-head"><h2>历史创作素材</h2><MaterialLink to="/assets">素材库</MaterialLink><button className="btn small" onClick={onRefresh}>刷新</button></div>
     <div className="studio-history-toolbar">{entry ? <button className="btn small" onClick={()=>setSelected('')}>返回素材列表</button>
-      : <label>素材范围<select className="input" value={all || !product?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product" disabled={!product}>当前商品</option><option value="all">全部商品</option></select></label>}</div>
+      : traffic ? <span>流量创作素材</span> : <label>素材范围<select className="input" value={all || !product?'all':'product'} onChange={e=>setAll(e.target.value==='all')}><option value="product" disabled={!product}>当前商品</option><option value="all">全部商品</option></select></label>}</div>
     <div className="studio-history-scroll">
       <ErrorBox message={error} />
       {entry ? <article className="studio-history-detail">
         {entry.task && finishedVideo(entry.task) ? <VideoPlayer key={entry.id} post={entry.post} task={entry.task}/> : entry.post ? <PostMedia key={entry.id} post={entry.post}/> : null}
         {entry.task && <StatusBadge status={entry.status}/>}<h3>{entry.title}</h3><p>{formatTime(entry.at)}</p>
         {entry.task && <p>视频模型 · {entry.task.model}</p>}
-        {entry.post && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
+        {entry.post && !traffic && <p>{entry.post.payload?.shop_name} · {entry.post.anchor_title}</p>}
         <ErrorBox message={entry.post?.error || entry.task?.error || ''}/>
-        {(entry.post || (entry.task && finishedVideo(entry.task))) && <MaterialActions
+        {(entry.post || (entry.task && finishedVideo(entry.task))) && <MaterialActions publishLinks={false}
           source={entry.post?'post':'ai_task'} id={entry.post?.id || entry.task!.id} kind={entry.post?.kind || 'video'}/>}
-        {product && entry.task && finishedVideo(entry.task) && entry.task.input_ref===product.id && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
+        {entry.task && finishedVideo(entry.task) && (traffic?!entry.task.input_ref:!!product && entry.task.input_ref===product.id) && <button className="btn teal" onClick={()=>onUse(entry.task!)}>使用这个视频</button>}
       </article> : entries.length ? <div className="studio-history-list">{entries.map(e=><button key={e.id} onClick={()=>setSelected(e.id)}>
         <span className="studio-history-icon">{(e.post?.payload?.image_urls?.[0] || e.post?.cover_url) ? <SafeImg src={imgSrc(e.post.payload?.image_urls?.[0] || e.post.cover_url)} alt=""/> : (e.task?'AI':e.post?.kind==='photo'?'图':'▶')}</span>
         <span><strong>{e.title || '无标题'}</strong><small>{e.task || e.post?.payload?.mode==='ai'?'AI 视频':e.post?.kind==='photo'?'图文素材':'上传视频'} · {formatTime(e.at)}</small>{e.task && <StatusBadge status={e.status}/>}</span></button>)}</div>

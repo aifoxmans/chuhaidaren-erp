@@ -321,6 +321,29 @@ def run(first, other, request, sql):
         assert restored['id']==id and restored['ready'] and not restored['disconnected']
         assert len(request(base+'/posts',token=token)[1]['data'])==2
 
+        # An archived photo can be queued and later published without a Shop association.
+        photo_id=str(uuid4())
+        sql(f"""INSERT INTO content_posts(id,tenant_id,kind,status,payload) VALUES
+            ('{photo_id}','{tenant}','photo','draft','{{"image_urls":["https://example.test/organic.jpg"]}}')""")
+        plan={'request_id':str(uuid4()),'intent':'queue','source':'post','material_id':photo_id,'flow':'traffic',
+              'caption':'Traffic library fixture','options':{'privacy_level':'SELF_ONLY','title':'Fixture'}}
+        prior=calls.count('business/photo/publish')
+        assert request('/api/content/plans','POST',plan,second)[0]==404
+        assert request('/api/content/plans','POST',{**plan,'flow':'shoppable'},token)[0]==400
+        assert request('/api/content/plans','POST',plan,token)[1]['data']['status']=='pending_publish'
+        assert calls.count('business/photo/publish')==prior
+        assert any(w['id']==photo_id for w in request('/api/assets/works?usage=used',token=token)[1]['data']['items'])
+        action='/api/content/studio/'+plan['request_id']+'/action'
+        assert request(action,'POST',{'action':'precheck','business_account_id':id},token)[0]==400
+        assert request(action,'POST',{'action':'publish','business_account_id':id},token)[0]==200
+        assert request(action,'POST',{'action':'publish','business_account_id':id},token)[0]==400
+        assert request(base+'/posts/'+plan['request_id']+'/status','POST',token=token)[1]['data']['status']=='PUBLISH_COMPLETE'
+        assert sql(f"SELECT status FROM content_posts WHERE id='{plan['request_id']}'")=='success'
+        direct={**plan,'request_id':str(uuid4()),'intent':'publish','business_account_id':id}
+        for _ in range(2):
+            assert request('/api/content/plans','POST',direct,token)[1]['data']['status']=='processing'
+        assert calls.count('business/photo/publish')==prior+2
+
     finally:
         server.shutdown()
         server.server_close()

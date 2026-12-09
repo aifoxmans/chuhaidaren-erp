@@ -378,3 +378,11 @@
   .studio-check input[type="checkbox"] { appearance: auto; }
   .studio-check input::after { display: none; }
 }
+
+.studio-flow-switch { display: inline-flex; gap: 3px; padding: 3px; margin-bottom: 14px; background: #e9f0ed; border: 1px solid #cddbd5; border-radius: 8px; }
+.studio-flow-switch button { padding: 7px 17px; border: 0; border-radius: 5px; background: transparent; color: #415e56; cursor: pointer; }
+.studio-flow-switch button[aria-pressed=true] { background: #165f55; color: white; }
+.studio-reference-disclosure .studio-disclosure { width: 100%; display: flex; justify-content: space-between; align-items: center; border: 0; background: transparent; padding: 0; text-align: left; color: inherit; cursor: pointer; }
+.studio-disclosure strong { font-size: 15px; }
+.studio-disclosure span { font-size: 12px; color: #397165; }
+.studio-reference-disclosure .studio-shelf { border-top: 1px solid #dae4df; margin-top: 12px; padding-top: 10px; }

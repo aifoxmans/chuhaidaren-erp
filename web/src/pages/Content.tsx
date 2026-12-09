@@ -7,6 +7,7 @@ import { AiCopyLabel } from '../AiCopyLabel';
 import type { CaptionSource } from '../captionMedia';
 import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import '../studio.css';
+import { accountName, useRemote, type BusinessAccount, type Registry } from '../BusinessAccounts';
 import { useStudioHistory } from '../useStudioHistory';
 import { useVideoDraft, VideoMaterials, VideoParameters } from '../StudioVideo';
 import { playbackPage, remixPrefix, type StudioReference } from '../studioReference';
@@ -61,10 +62,13 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
 
 export default function Content() {
   const [params,setParams] = useSearchParams();
+  const traffic=params.get('flow')==='traffic';
   const id = params.get('product') || '';
+  const registry=useRemote<Registry>(traffic?'/api/business/accounts':'');
   const [product,setProduct] = useState<ProductDetail|null>(null);
   const [shops,setShops] = useState<Shop[]>([]);
-  const [creators,setCreators] = useState<Creator[]>([]);
+  const creatorList=useRemote<Creator[]>(traffic?'':'/api/creators');
+  const creators=creatorList.data || [];
   const [model,setModel] = useState('');
   const [models,setModels] = useState<VideoProfile[]>([]);
   const [catalogSource,setCatalogSource] = useState('');
@@ -72,14 +76,15 @@ export default function Content() {
   const [syncing,setSyncing] = useState(true);
   const [catalogStatus,setCatalogStatus]=useState('');
   const [configured,setConfigured] = useState(false);
-  const {posts,tasks,refresh,error:historyError,scope} = useStudioHistory(id);
+  const commerceHistory=useStudioHistory(id,'shoppable',!traffic);
+  const trafficHistory=useStudioHistory('','traffic',traffic);
+  const {tasks,refresh}=traffic?trafficHistory:commerceHistory;
   const [error,setError] = useState('');
   const [reload,setReload] = useState(0);
   useEffect(()=>{
     setError('');let active=true;
     const onError = (e:unknown)=>{if(active)setError(errorMessage(e));};
     api.shops().then(s=>{if(active)setShops(s);}).catch(onError);
-    api.creators().then(c=>{if(active)setCreators(c);}).catch(onError);
     api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError);
 
     return ()=>{active=false;};
@@ -102,10 +107,10 @@ export default function Content() {
   },[reload,catalogRevision]);
   const [productError,setProductError] = useState('');
   useEffect(()=>{
-    let active=true;setProduct(null);setProductError('');
-    if(id) api.product(id).then(p=>{if(active)setProduct(p);}).catch(e=>{if(active)setProductError(errorMessage(e));});
+    let active=true;setProductError('');
+    if(id && !traffic) api.product(id).then(p=>{if(active)setProduct(p);}).catch(e=>{if(active)setProductError(errorMessage(e));});
     return ()=>{active=false;};
-  },[id,reload]);
+  },[id,reload,traffic]);
   const pending = tasks.some(t=>t.studio_input && !finishedVideo(t) && t.status!=='failed');
   useEffect(()=>{
     if(!pending)return;
@@ -113,19 +118,29 @@ export default function Content() {
     return ()=>clearInterval(timer);
   },[pending,refresh]);
   const activeProduct=product?.id===id ? product : null;
+  const shared={shops,creators,model,models,catalogSource,configured,catalogStatus,syncing,
+    sync:()=>setCatalogRevision(i=>i+1),onSelect:(product:string)=>setParams({product})};
   return <div className="creation-studio">
     <header className="edit-head studio-heading">
-      <h1 className="page-title">带货创作</h1>
-      <Link className="btn" to="/content-ops#tasks">查看运营任务</Link>
+      <h1 className="page-title">创作发布</h1>
+      <Link className="btn" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link>
     </header>
+    <div className="studio-flow-switch" role="group" aria-label="创作模式">
+      <button aria-pressed={!traffic} onClick={()=>{if(traffic)setParams(params.get('product')?{product:params.get('product')!}:{});}}>带货模式</button>
+      <button aria-pressed={traffic} onClick={()=>{if(!traffic)setParams({...Object.fromEntries(params),flow:'traffic'});}}>流量模式</button>
+    </div>
+    {(registry.error || creatorList.error) && <ErrorBox message={registry.error || creatorList.error || ''}/>}
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
-    {id && !activeProduct && !productError ? <p role="status">正在加载关联商品…</p> :
-      <Studio key={activeProduct?.id || 'new'} product={activeProduct} shops={shops} creators={creators} model={model} models={models} catalogSource={catalogSource} configured={configured} catalogStatus={catalogStatus} sync={()=>setCatalogRevision(i=>i+1)} syncing={syncing}
-        posts={posts} tasks={tasks} onSelect={product=>setParams({product})} refresh={refresh} scope={scope} historyError={historyError}/>}
+    {!traffic && id && !activeProduct && !productError && <p role="status">正在加载关联商品…</p>}
+    {(!id || activeProduct || productError) && <Studio key={activeProduct?.id || 'new'} active={!traffic} product={activeProduct}
+      traffic={false} accounts={[]} {...shared} {...commerceHistory} historyError={commerceHistory.error}/>}
+    <Studio key="traffic" active={traffic} product={null} traffic accounts={registry.data?.accounts || []}
+      {...shared} {...trafficHistory} historyError={trafficHistory.error}/>
   </div>;
 }
 
 interface StudioProps {
+  active:boolean; traffic:boolean; accounts:BusinessAccount[];
   sync:()=>void; syncing:boolean;catalogStatus:string;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
@@ -134,7 +149,7 @@ interface StudioProps {
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({product,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({active,product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -144,13 +159,14 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
   const video = useVideoDraft(product,model,models);
   const linked=video.assets.find(a=>a.key===remixSource?.key);
   const prefix=remixSource ? remixPrefix(videoNumber(video.assets,remixSource.key),remixSource.instructions,
-    linked?.lookup==='extracted'?'':remixSource.page) : '';
+    linked?.lookup==='extracted'?'':remixSource.page,traffic) : '';
   const prompt=prefix+scriptBody;
   const [taskId,setTaskId] = useState('');
   const [file,setFile] = useState<File>();
   const [caption,setCaption] = useState(product ? clip(product.title,2200) : '');
   const [anchor,setAnchor] = useState(product ? clip(product.title,30) : '');
   const [creator,setCreator] = useState('');
+  const [allow,setAllow]=useState(true);
   const [precheck,setPrecheck] = useState(true);
   const [materialError,setMaterialError] = useState('');
   const [submitError,setSubmitError] = useState('');
@@ -169,19 +185,19 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
     const restored=video.restore(t);
     const number=Number(saved.match(/^参考 @视频(\d+) /)?.[1] || 0);
     const original=restored.filter(a=>a.kind==='video')[number-1];
-    const savedPrefix=remixPrefix(number);
+    const savedPrefix=remixPrefix(number,'','',traffic);
     const linked=original && saved.startsWith(savedPrefix);
     setRemixSource(linked?{key:original.key}:null);
     setScriptBody(linked?saved.slice(savedPrefix.length):saved);
     setRemixNotice('');
   }
   async function generate() {
-    if(!product || !prompt.trim()){setMaterialError('请先选择商品并填写视频脚本。');return;}
+    if((!traffic && !product) || !prompt.trim()){setMaterialError(traffic?'请填写视频脚本。':'请先选择商品并填写视频脚本。');return;}
     if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
     if(video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
-    const input = {product_id:product.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
+    const input = {flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
       assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
     const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
     const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
@@ -197,13 +213,13 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
     } catch(e){setMaterialError(errorMessage(e));await refresh();} finally{setBusy('');}
   }
   async function submit(){
-    if(!product || !anchor.trim() || !caption.trim()){setSubmitError('请选择关联商品，并填写锚点和发布文案。');return;}
+    if((!traffic && (!product || !anchor.trim())) || !caption.trim()){setSubmitError(traffic?'请填写流量作品文案。':'请选择关联商品，并填写锚点和发布文案。');return;}
     if(mode==='ai' && !finishedVideo(task) || mode==='upload' && !file){setSubmitError('请先生成并选择视频，或上传视频文件。');return;}
     setBusy('submit');setSubmitError('');setSuccess('');
     try {
       const form=new FormData();
-      form.append('metadata',JSON.stringify({request_id:requestId.current,product_id:product.id,creator_id:creator || null,mode,
-        title:caption.trim(),anchor:anchor.trim(),precheck,ai_task_id:mode==='ai'?taskId:null}));
+      form.append('metadata',JSON.stringify({request_id:requestId.current,flow:traffic?'traffic':'shoppable',product_id:product?.id,creator_id:traffic?null:creator || null,business_account_id:traffic?creator || null:null,allow_comment:allow,mode,
+        title:caption.trim(),anchor:traffic?'':anchor.trim(),precheck:!traffic && precheck,ai_task_id:mode==='ai'?taskId:null}));
       if(mode==='upload' && file)form.append('file',file);
       if(mode==='ai' && task)form.append('file',await generatedFile(task,undefined,archive?.id),'generated.mp4');
       const r=await api.studioSubmit(form);setSubmitted(r.id);
@@ -219,7 +235,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
     const instructions=ref.prompt?.trim();
     const page=playbackPage(ref);
     const nextPrefix=remixPrefix(videoNumber(plan.assets ?? [],plan.videoKey),instructions,
-      plan.assets?.find(a=>a.key===plan.videoKey)?.lookup==='extracted'?'':page);
+      plan.assets?.find(a=>a.key===plan.videoKey)?.lookup==='extracted'?'':page,traffic);
     let tail=scriptBody;
     if (!remixSource && scriptBody) tail=scriptBody.startsWith(nextPrefix) ? scriptBody.slice(nextPrefix.length) : '\n\n'+scriptBody;
     setMode('ai');
@@ -238,7 +254,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
 
   const captionSource: CaptionSource = {kind:'video',identity:mode+taskId,file:mode==='upload'?file:undefined,
     load:mode==='ai' && task && finishedVideo(task)?signal=>generatedFile(task,signal,archive?.id):undefined};
-  const copyContext = {商品:product?.title,复刻要求:prefix,视频脚本:scriptBody,发布文案:caption,商品锚点:anchor};
+  const copyContext = {...(traffic?{创作模式:'自然流量'}:{商品:product?.title,商品锚点:anchor}),复刻要求:prefix,视频脚本:scriptBody,发布文案:caption};
   function selectFile(input: HTMLInputElement) {
     const next = input.files?.[0];
     if (!next) return;
@@ -251,10 +267,11 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
     setMaterialError('');setSubmitError('');
   }
 
+  if(!active)return null;
   return <div className="studio-layout">
     <div className="studio-main">
-      <ProductPicker current={product} shops={shops} onSelect={onSelect}/>
-      <References product={product} locked={locked} onRemix={remix}/>
+      {!traffic && <ProductPicker current={product} shops={shops} onSelect={onSelect}/>}
+      <References traffic={traffic} accounts={accounts} marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
 
       <section className="studio-card studio-editor" aria-labelledby="studio-editor-title">
         <header className="studio-section-head">
@@ -277,21 +294,21 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
                   <small className="studio-count">{prompt.length} / 4000</small>
                 </div>
                 <textarea ref={writing} id="studio-prompt" className="input studio-script" maxLength={4000} value={prompt}
-                  onChange={e => editPrompt(e.target.value)} placeholder="描述商品的使用场景、镜头动作和旁白…"/>
+                  onChange={e => editPrompt(e.target.value)} placeholder={traffic?"描述视频主题、镜头动作和旁白…":"描述商品的使用场景、镜头动作和旁白…"}/>
                 {prompt.length>4000 && <small role="status">脚本超出 4000 字，请缩短后生成。</small>}
                 {remixNotice && <small className="studio-remix-notice" role="status">{remixNotice}</small>}
               </div>
               <VideoParameters sync={sync} syncing={syncing} v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
             </div>
             {catalogStatus && <small className="muted" role="status">{catalogStatus}</small>}
-            {video.mode && video.mode!=='text' && <VideoMaterials key={video.id+video.mode} v={video}/>}
+            {video.mode && video.mode!=='text' && <VideoMaterials productImages={!traffic} key={video.id+video.mode} v={video}/>}
             <div className="studio-generation-bar">
               {catalogSource==='presets' && configured && <small className="muted">尚未取得此网关的模型目录，当前显示预设。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
               {video.missingEditImage && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
               {video.missingMinimum && <small id="studio-minimum-materials" role="status">请补充参考素材（{video.missingMinimum}）。</small>}
               {needsMaterial && !video.missingMinimum && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
-              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || !product || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial}
+              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || (!traffic && !product) || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial}
                 aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : video.missingMinimum ? 'studio-minimum-materials' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
@@ -317,7 +334,7 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
       </section>
 
       <section className="studio-card studio-publish" aria-labelledby="studio-publish-title">
-        <header className="studio-section-head"><h2 id="studio-publish-title">发布预选</h2></header>
+        <header className="studio-section-head"><h2 id="studio-publish-title">{traffic?'预发流量作品信息':'预发带货作品信息'}</h2></header>
         <fieldset className="studio-form" disabled={locked} aria-label="发布预选">
           <div className="studio-publish-grid">
             <div className="studio-publish-copy">
@@ -330,18 +347,18 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
               <label htmlFor="studio-account">发布账号</label>
               <select id="studio-account" className="input" value={creator} onChange={e => setCreator(e.target.value)}>
                 <option value="">由运营分配</option>
-                {creators.map(c => <option key={c.id} value={c.id}>{c.nickname || c.username || c.creator_open_id}</option>)}
+                {traffic ? accounts.filter(a=>a.ready && a.scopes.includes('video.publish')).map(a=><option key={a.id} value={a.id}>{accountName(a)}</option>) : creators.map(c => <option key={c.id} value={c.id}>{c.nickname || c.username || c.creator_open_id}</option>)}
               </select>
-              <div className="studio-field-head"><AiCopyLabel id="studio-anchor" label="商品锚点" scope={product?.id} value={anchor} onApply={setAnchor} context={copyContext} limit={30} disabled={locked}/>
+              {!traffic && <><div className="studio-field-head"><AiCopyLabel id="studio-anchor" label="商品锚点" scope={product?.id} value={anchor} onApply={setAnchor} context={copyContext} limit={30} disabled={locked}/>
                 <small className="studio-count">{Array.from(anchor).length} / 30</small></div>
-              <input id="studio-anchor" className="input" value={anchor} onChange={e => setAnchor(clip(e.target.value,30))}/>
+              <input id="studio-anchor" className="input" value={anchor} onChange={e => setAnchor(clip(e.target.value,30))}/></>}
             </div>
           </div>
-          <label className="studio-check" htmlFor="studio-precheck">
+          {traffic ? <label className="studio-check"><strong>允许评论</strong><input type="checkbox" checked={allow} onChange={e=>setAllow(e.target.checked)}/></label> : <label className="studio-check" htmlFor="studio-precheck">
             <span><strong>提交后进行视频预检</strong>
               {precheck && !creator && <small>运营分配达人账号后即可发起平台预检。</small>}</span>
             <input id="studio-precheck" type="checkbox" aria-label="提交后进行视频预检" checked={precheck} onChange={e => setPrecheck(e.target.checked)}/>
-          </label>
+          </label>}
           {product && !product.tiktok_product_id && <p className="studio-notice">此商品尚未取得平台商品 ID，可先提交创作，待商品上架后进行预检和发布。</p>}
         </fieldset>
         <ErrorBox message={submitError}/>
@@ -351,14 +368,14 @@ function Studio({product,shops,creators,model,models,catalogSource,configured,sy
             <button className="btn" onClick={() => {
               setSubmitted(''); setSuccess(''); setFile(undefined); setTaskId(''); requestId.current=crypto.randomUUID();
             }}>继续创作</button>
-            <Link className="btn primary" to="/content-ops#tasks">查看运营任务</Link>
+            <Link className="btn primary" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link>
           </> : <>
             <small>提交后由运营人员确认发布。</small>
-            <button className="btn primary" disabled={!!busy || !product} onClick={() => void submit()}>{busy === 'submit' ? '正在提交…' : '提交运营'}</button>
+            <button className="btn primary" disabled={!!busy || (!traffic && !product)} onClick={() => void submit()}>{busy === 'submit' ? '正在提交…' : '提交运营'}</button>
           </>}
         </footer>
       </section>
     </div>
-    <MaterialHistory posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={() => void refresh()}/>
+    <MaterialHistory traffic={traffic} posts={posts} tasks={tasks} product={product} onUse={pickTask} error={historyError} scope={scope} onRefresh={() => void refresh()}/>
   </div>;
 }

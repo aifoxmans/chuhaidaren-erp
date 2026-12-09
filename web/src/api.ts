@@ -207,6 +207,7 @@ export interface PublishMaterial {
 
 export interface WorkAsset {
   publishable: boolean;
+  used?: boolean;
   source: string;
   id: string;
   kind: string;
@@ -706,7 +707,7 @@ export interface ContentPost {
   precheck_status: string | null;
   error: string | null;
   file_id: string;
-  payload?: { image_urls?: string[]; source_url?: string; stored_media?: boolean; studio?: boolean; mode?: string; ai_task_id?: string|null; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
+  payload?: { photo_object?:string|null; flow?: StudioFlow; business_account_id?:string|null; material_id?:string; image_urls?: string[]; source_url?: string; stored_media?: boolean; studio?: boolean; mode?: string; ai_task_id?: string|null; catalog_id?: string; product_title?: string; shop_name?: string; precheck?: boolean } | null;
   cover_url?: string | null;
   created_at: string;
 }
@@ -732,9 +733,11 @@ export interface AiTask {
   created_at: string;
 }
 
+export type StudioFlow = 'shoppable' | 'traffic';
 export interface VideoGeneration {
   request_id: string;
-  product_id: string;
+  product_id?: string;
+  flow?: StudioFlow;
   prompt: string;
   ratio: string;
   resolution: string;
@@ -845,11 +848,11 @@ export const api = {
     }
     return body.data;
   },
-  contentPosts: (params?: { status?: string; kind?: string; product_id?: string; tiktok_video_id?: string; offset?: number }) =>
+  contentPosts: (params?: { flow?:StudioFlow; status?: string; kind?: string; product_id?: string; tiktok_video_id?: string; offset?: number }) =>
     request<ContentPost[]>(`/api/content/posts${qs(params ?? {})}`),
   studioSubmit: (form: FormData) => request<{ id: string; status: string; warning?: string }>('/api/content/studio', { method: 'POST', body: form }),
-  studioAction: (id: string, action: 'publish' | 'precheck', creator_id?: string) =>
-    api.post<{ id: string }>(`/api/content/studio/${id}/action`, { action, creator_id }),
+  studioAction: (id: string, action: 'publish' | 'precheck', creator_id?: string,business_account_id?:string) =>
+    api.post<{ id: string }>(`/api/content/studio/${id}/action`, { action, creator_id, business_account_id }),
   generateVideo: (input: VideoGeneration) => api.post<{ id: string }>('/api/ai/videos', input),
   generateVideoWithFiles: (form: FormData) => request<{ id: string }>('/api/ai/videos/with-files', {method:'POST',body:form}),
   videoModels: (cachedOnly=false) => request<{models:VideoProfile[];source:'gateway'|'presets';syncing?:boolean;synced_at?:string;duration_ms?:number;error?:string}>('/api/ai/video-models'+(cachedOnly?'?cached_only=true':'')),
@@ -947,7 +950,7 @@ export const api = {
       budget_monthly: number | null;
     }>('/api/ai/settings', { method: 'PUT', body: JSON.stringify(body) }),
   testAiSettings: () => api.post<{ reply: string; model: string }>('/api/ai/settings/test'),
-  aiTasks: (params?: { product_id?: string; offset?: number; studio?: 'true' }) => request<{ items: AiTask[] }>(`/api/ai/tasks${qs(params ?? {})}`),
+  aiTasks: (params?: { flow?:StudioFlow; product_id?: string; offset?: number; studio?: 'true' }) => request<{ items: AiTask[] }>(`/api/ai/tasks${qs(params ?? {})}`),
   supportConversations: (shopId: string, pageToken?: string) =>
     request<unknown>(
       `/api/support/conversations?shop_id=${shopId}${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`,

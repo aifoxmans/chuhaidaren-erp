@@ -290,6 +290,18 @@ def run(base, request, sql, tenant, token, other_token, product):
             urlopen(Request(target.replace(job,str(uuid4())),headers={'Cookie':cookie}), timeout=5)
         except HTTPError as e: assert e.code==401
         else: raise AssertionError('A preview cookie authorized a different video')
+        traffic_input={**generation,'request_id':str(uuid4()),'flow':'traffic','product_id':None,'prompt':'Moonrise'}
+        assert request('/api/ai/videos','POST',{**traffic_input,'product_id':product},token)[0]==400
+        assert request('/api/ai/videos','POST',traffic_input,token)[0]==200
+        assert json.loads(calls[-1][1])['prompt']=='Moonrise'
+        traffic_job=traffic_input['request_id']
+        sql(f"UPDATE ai_tasks SET status='completed' WHERE id='{traffic_job}'")
+        assert any(t['id']==traffic_job for t in request('/api/ai/tasks?flow=traffic&studio=true',token=token)[1]['data']['items'])
+        traffic_meta={'request_id':str(uuid4()),'flow':'traffic','mode':'ai','ai_task_id':traffic_job,
+                      'title':'Organic caption','anchor':'','precheck':False}
+        assert submit({**traffic_meta,'ai_task_id':job})['code']==400
+        assert submit(traffic_meta)['data']['status']=='pending_publish'
+        assert request('/api/content/posts?flow=traffic',token=token)[1]['data'][0]['id']==traffic_meta['request_id']
         # A completed studio video is selectable before submission, even without a gateway result URL.
         works = lambda: request('/api/assets/works',token=token)[1]['data']['items']
         assert any(w['id']==job and w['publishable'] for w in works())
@@ -320,6 +332,13 @@ def run(base, request, sql, tenant, token, other_token, product):
             return json.loads(subprocess.check_output(args,input=body))
         photo=upload_material(jpg)['data']
         assert photo['kind']=='photo' and photo['id']==upload_material(jpg)['data']['id']
+        unused=lambda:request('/api/assets/works?usage=unused&kind=photo',token=token)[1]['data']['items']
+        assert any(w['id']==photo['id'] for w in unused())
+        photo_plan={'intent':'queue','request_id':str(uuid4()),'source':'upload','material_id':photo['id'],'flow':'traffic','caption':'Library image'}
+        assert request('/api/content/plans','POST',photo_plan,token)[1]['data']['status']=='pending_publish'
+        assert not any(w['id']==photo['id'] for w in unused())
+        assert request('/api/content/plans','POST',{**photo_plan,'caption':'changed'},token)[0]==400
+        assert request('/api/assets/materials/post/'+photo_plan['request_id'],'POST',{},token)[1]['data']['expires_at']
         assert upload_material(b'<html></html>')['code']==400
         assert request('/api/assets/materials/upload/'+photo['id'],'POST',{},other_token)[0]==404
         with urlopen(base+urlsplit(photo['urls'][0]).path,timeout=5) as resp:
@@ -431,7 +450,14 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert with_file(asset_job,photo+b'changed')['code'] == 400
         task = request('/api/ai/tasks?product_id='+product+'&studio=true',token=token)[1]['data']['items'][0]
         assert task['model'] == 'muse-video' and task['studio_input']['assets'][0]['url'] == media_url
-        # The operations page can also upload directly or import a link before publishing.
+        shop_plan={'intent':'publish','request_id':str(uuid4()),'source':'post','material_id':meta['request_id'],
+                   'flow':'shoppable','creator_id':creator,'product_id':'fixture','caption':'Sell from library','anchor':'Fixture'}
+        before=len(calls)
+        for _ in range(2):
+            result=request('/api/content/plans','POST',shop_plan,token)[1]
+            assert result['data']['status']=='processing',result
+        assert sum(path=='/affiliate_creator/202603/videos' for path,_ in calls[before:])==1
+        # Retain compatibility with legacy upload and link API callers.
         raw=subprocess.check_output(['curl','-fsS','-H','Authorization: Bearer '+token,'--form-string','creator_id='+creator,
             '-F','file=@-;filename=operations.mp4;type=video/mp4',base+'/api/content/upload'],input=video)
         file_id=json.loads(raw)['data']['file_id']

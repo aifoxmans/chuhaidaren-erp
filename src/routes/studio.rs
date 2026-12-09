@@ -40,10 +40,29 @@ fn web_url(text: &str) -> bool {
         .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StudioFlow {
+    #[default]
+    Shoppable,
+    Traffic,
+}
+impl StudioFlow {
+    fn is_shop(&self) -> bool { *self == Self::Shoppable }
+    fn validate_product(self, product: Option<Uuid>) -> ApiResult<()> {
+        if self.is_shop() != product.is_some() {
+            return Err(ApiError::bad("带货创作需要关联商品，流量创作仅使用账号素材"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Generation {
     request_id: Uuid,
-    product_id: Uuid,
+    product_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if="StudioFlow::is_shop")]
+    flow: StudioFlow,
     prompt: String,
     ratio: String,
     resolution: String,
@@ -281,7 +300,11 @@ async fn generate_task(
     {
         return Err(ApiError::bad("请检查提示词、视频参数和首尾帧地址"));
     }
-    let product = product_context(state, user.tenant_id, input.product_id).await?;
+    input.flow.validate_product(input.product_id)?;
+    let prompt = if let Some(id) = input.product_id {
+        let product = product_context(state, user.tenant_id, id).await?;
+        format!("{}\n{}", product.title, input.prompt.trim())
+    } else {input.prompt.trim().to_string()};
     let mut stored_files = Vec::with_capacity(files.len());
     for (token, upload) in files {
         let object =
@@ -296,7 +319,7 @@ async fn generate_task(
     .bind(id)
     .bind(user.tenant_id)
     .bind(&model)
-    .bind(input.product_id.to_string())
+    .bind(input.product_id.map(|id| id.to_string()))
     .bind(json!(&input))
     .execute(&mut *tx)
     .await?
@@ -322,7 +345,7 @@ async fn generate_task(
         .await?;
     }
     tx.commit().await?;
-    let mut payload = json!({"model":model,"prompt":format!("{}\n{}", product.title, input.prompt.trim()),
+    let mut payload = json!({"model":model,"prompt":prompt,
         "mode":if input.first_frame.is_some() {"i2v"} else {"t2v"}, "seconds":input.duration.to_string(),
         "duration":input.duration,"size":input.resolution,"resolution":input.resolution,"aspect_ratio":input.ratio,
         "parameters":{"duration":input.duration,"resolution":input.resolution,"ratio":input.ratio,"aspect_ratio":input.ratio}});
@@ -543,7 +566,12 @@ pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uu
 #[derive(Deserialize)]
 struct Submission {
     request_id: Uuid,
-    product_id: Uuid,
+    product_id: Option<Uuid>,
+    #[serde(default)]
+    flow: StudioFlow,
+    business_account_id: Option<Uuid>,
+    #[serde(default="allow_comments")]
+    allow_comment: bool,
     creator_id: Option<Uuid>,
     mode: String,
     title: String,
@@ -551,6 +579,8 @@ struct Submission {
     precheck: bool,
     ai_task_id: Option<Uuid>,
 }
+
+fn allow_comments() -> bool {true}
 
 pub async fn enqueue(
     State(state): State<AppState>,
@@ -598,18 +628,27 @@ pub async fn enqueue(
     }
     if m.title.trim().is_empty()
         || m.title.chars().count() > 2200
-        || m.anchor.trim().is_empty()
+        || (m.flow.is_shop() && m.anchor.trim().is_empty())
         || m.anchor.chars().count() > 30
     {
         return Err(ApiError::bad("请填写发布文案及 1–30 字的锚点标题"));
     }
     let tenant = user.tenant_id;
-    let product = product_context(&state, tenant, m.product_id).await?;
+    m.flow.validate_product(m.product_id)?;
+    if (m.flow.is_shop() && m.business_account_id.is_some()) ||
+       (!m.flow.is_shop() && (m.precheck || m.creator_id.is_some() || !m.anchor.is_empty())) {
+        return Err(ApiError::bad("预发资料与创作模式不符"));
+    }
+    let product = match m.product_id {
+        Some(id) => Some(product_context(&state, tenant, id).await?),
+        None => None,
+    };
+    super::content_plan::check_business_account(&state, tenant, m.business_account_id).await?;
     if m.mode == "ai" {
-        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_tasks WHERE tenant_id=$1 AND id=$2 AND input_ref=$3 AND kind='video' AND status IN ('completed','succeeded'))")
-            .bind(tenant).bind(m.ai_task_id).bind(m.product_id.to_string()).fetch_one(&state.pool).await?;
+        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_tasks WHERE tenant_id=$1 AND id=$2 AND input_ref IS NOT DISTINCT FROM $3 AND studio_input IS NOT NULL AND kind='video' AND status IN ('completed','succeeded'))")
+            .bind(tenant).bind(m.ai_task_id).bind(m.product_id.map(|id| id.to_string())).fetch_one(&state.pool).await?;
         if !owned {
-            return Err(ApiError::bad("该商品的 AI 视频尚未完成"));
+            return Err(ApiError::bad("该创作模式的 AI 视频尚未完成"));
         }
     }
     if let Some(cid) = m.creator_id {
@@ -624,16 +663,17 @@ pub async fn enqueue(
             return Err(ApiError::bad("达人账号无效"));
         }
     }
-    let external = product.external.unwrap_or_default();
-    let payload = json!({"studio":true,"mode":m.mode,"catalog_id":m.product_id,"shop_id":product.shop_id,"shop_name":product.shop_name,
-        "product_title":product.title,"ai_task_id":m.ai_task_id,"precheck":m.precheck});
+    let external = product.as_ref().and_then(|p|p.external.as_deref()).unwrap_or_default();
+    let payload = json!({"studio":true,"mode":m.mode,"catalog_id":m.product_id,"flow":m.flow,"business_account_id":m.business_account_id,"allow_comment":m.allow_comment,
+        "shop_id":product.as_ref().and_then(|p|p.shop_id),"shop_name":product.as_ref().and_then(|p|p.shop_name.as_deref()),
+        "product_title":product.as_ref().map(|p|&p.title),"ai_task_id":m.ai_task_id,"precheck":m.precheck});
     let mime = video_type(&bytes)?;
     let object = crate::media_store::store(&state, tenant, mime, bytes.into()).await?;
     let mut tx = state.pool.begin().await?;
     let inserted = sqlx::query("INSERT INTO content_posts (id,tenant_id,creator_id,kind,caption,product_id_external,anchor_title,status,payload,cover_url,precheck_status)
         VALUES ($1,$2,$3,$4,$5,$6,$7,'pending_publish',$8,$9,$10) ON CONFLICT(id) DO NOTHING")
         .bind(m.request_id).bind(tenant).bind(m.creator_id).bind("video").bind(m.title.trim()).bind(external).bind(m.anchor.trim()).bind(payload)
-        .bind(product.cover).bind(m.precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
+        .bind(product.as_ref().and_then(|p|p.cover.as_deref())).bind(m.precheck.then_some("pending")).execute(&mut *tx).await?.rows_affected();
     if inserted == 1 {
         sqlx::query("INSERT INTO content_video_media (post_id,mime,object_id) VALUES ($1,$2,$3)")
             .bind(m.request_id)
@@ -677,6 +717,7 @@ pub async fn media(
 pub struct Operation {
     action: String,
     creator_id: Option<Uuid>,
+    business_account_id: Option<Uuid>,
 }
 
 pub async fn action(
@@ -685,7 +726,7 @@ pub async fn action(
     Path(id): Path<Uuid>,
     Json(op): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
-    process(&state, user.tenant_id, id, &op.action, op.creator_id).await?;
+    super::content_plan::operate(&state, user.tenant_id, id, &op.action, op.creator_id, op.business_account_id).await?;
     Ok(ok(json!({"id":id})))
 }
 
@@ -713,7 +754,7 @@ pub(crate) async fn process(
     }
     let mut tx = state.pool.begin().await?;
     let mut row: QueuedVideo = sqlx::query_as("SELECT creator_id,caption,product_id_external,anchor_title,file_id,precheck_status,precheck_task_id,payload
-        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' FOR UPDATE NOWAIT")
+        FROM content_posts WHERE id=$1 AND tenant_id=$2 AND kind='video' AND status='pending_publish' AND payload->>'studio'='true' AND COALESCE(payload->>'flow','shoppable')='shoppable' FOR UPDATE NOWAIT")
         .bind(id).bind(tenant).fetch_optional(&mut *tx).await.map_err(|e| {
             if e.as_database_error().and_then(|d| d.code()).as_deref()==Some("55P03") { ApiError::bad("另一项操作正在处理该任务，请稍后刷新") } else { e.into() }
         })?.ok_or_else(|| ApiError::bad("任务已处理或不可发布"))?;
@@ -845,7 +886,7 @@ pub(crate) async fn process(
         &row.caption,
         &row.product_id_external,
         &row.anchor_title,
-        row.payload["mode"] == "ai",
+        row.payload["mode"] == "ai" || row.payload["ai_generated"] == true,
         Some(&log),
     )
     .await;
