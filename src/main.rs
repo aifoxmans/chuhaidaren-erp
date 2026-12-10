@@ -141,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/ai/videos/:id/media", get(routes::studio::generation_media))
         .route_service("/assets/files/tiktokytv4TDvvPPr0jnv1FobdKw1Fk9WHLzVx.txt", ServeFile::new(format!("{}/tiktok-verification/tiktokytv4TDvvPPr0jnv1FobdKw1Fk9WHLzVx.txt",config.web_dist)))
         .route("/assets/files/:key/:name", get(routes::materials::deliver))
-        .route("/assets/materials/:source/:id", post(routes::materials::resolve))
+        .route("/assets/materials/:source/:id", get(routes::materials::selection).post(routes::materials::resolve))
         .route("/assets/upload", post(routes::materials::upload).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)))
         .route("/assets/works/:source/:id", delete(routes::assets::delete_work))
         .route("/content/posts/:id", delete(routes::content::delete_task))

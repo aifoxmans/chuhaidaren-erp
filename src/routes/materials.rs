@@ -225,6 +225,16 @@ pub async fn deliver(
     Ok(response)
 }
 
+/// The publication form can display a selection while its original is being prepared.
+pub async fn selection(
+    State(s): State<AppState>, user: AuthUser, Path((source, id)): Path<(String, Uuid)>,
+) -> Output {
+    let selection: Value = sqlx::query_scalar(include_str!("material_selection.sql"))
+        .bind(user.tenant_id).bind(id).bind(source)
+        .fetch_optional(&s.pool).await?.ok_or_else(|| ApiError::not_found("该素材已删除或不存在"))?;
+    Ok(ok(selection))
+}
+
 pub async fn resolve(
     State(s): State<AppState>,
     user: AuthUser,

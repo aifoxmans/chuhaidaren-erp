@@ -195,6 +195,9 @@ export interface OppKeyword {
 }
 
 export interface PublishMaterial {
+  display_title?: string;
+  cover_url?: string | null;
+  product?: {id:string; title:string; main_image_url:string; images?:unknown} | null;
   source_url?: string | null;
   id: string;
   kind: 'video' | 'photo';
@@ -1058,6 +1061,8 @@ export const api = {
       `/api/opportunities/keywords${qs({ shop_id: shopId })}`,
     ),
   assetWorks: (offset = 0) => request<{ items: WorkAsset[]; more: boolean }>(`/api/assets/works?offset=${offset}`),
+  materialSelection: (source:string,id:string,signal?:AbortSignal) =>
+    request<Omit<PublishMaterial,'urls'|'expires_at'>>('/api/assets/materials/'+encodeURIComponent(source)+'/'+encodeURIComponent(id),{signal}),
   material: (source: string, id: string, signal?: AbortSignal) =>
     request<PublishMaterial>(`/api/assets/materials/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {method:'POST',signal}),
   uploadMaterial: (file: File) => {
