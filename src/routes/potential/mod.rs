@@ -95,6 +95,39 @@ async fn cards(s: &AppState, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Val
         .fetch_all(&s.pool)
         .await?)
 }
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Archive {
+    market: String,
+    provider: String,
+    keyword: String,
+    batch: Option<Uuid>,
+    start: Option<chrono::NaiveDate>,
+    end: Option<chrono::NaiveDate>,
+    page: u32,
+}
+pub async fn archive(State(s): State<AppState>, u: AuthUser, Query(q): Query<Archive>) -> Output {
+    let market = q.market.trim().to_ascii_uppercase();
+    if !market.is_empty() && (market.len() != 2 || !market.bytes().all(|b| b.is_ascii_uppercase()))
+        || !["", "shortvid", "tikhub"].contains(&q.provider.as_str())
+        || q.keyword.chars().count() > 100
+        || matches!((q.start,q.end),(Some(a),Some(b)) if a>b)
+    {
+        return Err(ApiError::bad("请检查档案筛选条件"));
+    }
+    let value: Value = sqlx::query_scalar(include_str!("archive.sql"))
+        .bind(u.tenant_id)
+        .bind(market)
+        .bind(q.provider)
+        .bind(q.keyword.trim().trim_start_matches('@').to_lowercase())
+        .bind(q.batch)
+        .bind(q.start)
+        .bind(q.end)
+        .bind(i64::from(q.page.saturating_sub(1)) * 40)
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(ok(value))
+}
 pub async fn list(State(s): State<AppState>, u: AuthUser, Query(f): Query<Filter>) -> Output {
     Ok(ok(
         json!({"items":cards(&s,u.tenant_id,&f.checked()?,"").await?}),

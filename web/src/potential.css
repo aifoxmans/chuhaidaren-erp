@@ -272,3 +272,5 @@
 }
 
 .pc-context { display: block; }
+
+.pc-work-link{display:block;max-width:38ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;color:#0b6f65;font:inherit;border:0;background:transparent;cursor:pointer;padding:3px 0}.pc-work-link:hover{text-decoration:underline}

@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ErrorBox } from './components';
 import { message, useRemote } from './BusinessAccounts';
 import { actions, count, date, money, root, send, type Adoption, type Batch } from './potential';
-import { PotentialContent } from './PotentialContent';
+import { PotentialArchive } from './PotentialArchive';
 
 interface Outcome {
   hours: number;
@@ -80,8 +80,14 @@ function metrics(o: Outcome) {
   );
 }
 export function PotentialData() {
-  const [tab, setTab] = useState('works'),
-    [rev, setRev] = useState(0),
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('view') || 'works';
+  const setTab = (value: string) =>
+    setParams((prev) => {
+      prev.set('view', value);
+      return prev;
+    });
+  const [rev, setRev] = useState(0),
     [notice, setNotice] = useState('');
   const report = useRemote<Report>(tab === 'works' ? '' : root + '/report', rev),
     r = report.data;
@@ -97,7 +103,7 @@ export function PotentialData() {
         ))}
       </nav>
       {tab === 'works' ? (
-        <PotentialContent compact />
+        <PotentialArchive />
       ) : (
         <>
           <ErrorBox message={report.error || ''} />
@@ -146,7 +152,7 @@ export function PotentialData() {
                           <tr key={b.id}>
                             <td>{date(b.started_at)}</td>
                             <td>
-                              <Link to={'/trending?market=' + b.market + '&batch=' + b.id}>
+                              <Link to={'/data?section=trends&market=' + b.market + '&batch=' + b.id}>
                                 {b.market} · {b.keyword || '地区热门'}
                               </Link>
                             </td>

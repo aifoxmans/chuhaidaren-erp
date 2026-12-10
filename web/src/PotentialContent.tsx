@@ -36,7 +36,7 @@ type Observation = {
   shares?: number;
   batch_id: string;
 };
-type Detail = { item: Work; observations: Observation[] };
+export type Detail = { item: Work; observations: Observation[] };
 const label = (f: Filter) => [f.market, f.keyword || '地区热门', f.days + ' 天'].join(' · ');
 export const clipFor = (w: Work) => ({
   url: 'https://www.tiktok.com/player/v1/' + w.video_id,
@@ -104,13 +104,15 @@ function Brief({ onChange }: { onChange: (value: string) => void }) {
   );
 }
 
-function WorkDetail({
+export function WorkDetail({
+  snapshot,
   w,
   brief,
   onClose,
   onChange,
   onAdopt,
 }: {
+  snapshot?: Detail;
   w: Work;
   brief: string;
   onClose: () => void;
@@ -119,7 +121,7 @@ function WorkDetail({
 }) {
   const navigate = useNavigate(),
     panel = useDialog(true, onClose);
-  const data = useRemote<Detail>(root + '/works/' + w.video_id + '?market=' + w.market);
+  const data = useRemote<Detail>(snapshot ? '' : root + '/works/' + w.video_id + '?market=' + w.market);
   const [preview, setPreview] = useState(false),
     [reason, setReason] = useState(''),
     [busy, setBusy] = useState(''),
@@ -218,7 +220,7 @@ function WorkDetail({
                 </tr>
               </thead>
               <tbody>
-                {data.data?.observations.map((o) => (
+                {(snapshot || data.data)?.observations.map((o) => (
                   <tr key={o.batch_id}>
                     <td>{date(o.observed_at)}</td>
                     <td>
