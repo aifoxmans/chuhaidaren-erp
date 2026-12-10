@@ -40,6 +40,7 @@ export interface Work {
   market: string;
   region?: string;
   cover?: string;
+  poster_url?:string;
   provider: string;
   posted_at?: string;
   observed_at: string;

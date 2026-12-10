@@ -23,6 +23,15 @@ def run(first, other, request, sql):
     entry, = get("/potential?market=US&keyword=coffee&min_views=2000")["items"]
     assert entry["score"] == 100 and entry["coverage"] == 60 and 199 < entry["velocity"] < 201, entry
     assert not get("/potential", other["token"])["items"]
+    old = '7351234567890123457'
+    sql(f"""INSERT INTO trend_works(tenant_id,video_id,title,author,posted_at,commerce)
+        VALUES ('{tenant}','{old}','Archive only','older',now()-interval '2 years','unknown');
+        INSERT INTO trend_observations(tenant_id,video_id,batch_id,market,provider,views)
+        VALUES ('{tenant}','{old}','{next_batch}','US','shortvid',0)""")
+    assert get('/archive?batch='+next_batch)['total'] == 2
+    assert get('/archive?keyword=older')['items'][0]['views'] == 0
+    assert get('/archive',other['token'])['total'] == 0
+    assert get('/works/'+old)['item']['video_id'] == old
     assert len(get("/works/" + video + "?market=US")["observations"]) == 2
     for path in ("/works/" + video, "/batches/" + next_batch):
         assert request(root + path, token=other["token"])[0] == 404

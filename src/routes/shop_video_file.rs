@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub(super) enum MediaOwner {
     Shop(Uuid),
     BusinessAccount(Uuid),
+    PotentialWork(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,7 +37,8 @@ pub(super) fn issue(secret: &str, tenant: Uuid, owner: MediaOwner, url: Option<&
     let path = match owner {
         MediaOwner::Shop(_) => "/api/analytics/shop-video-file",
         MediaOwner::BusinessAccount(_) if poster => "/api/business/video-cover",
-        MediaOwner::BusinessAccount(_) => return None,
+        MediaOwner::PotentialWork(_) if poster => "/api/trends/covers",
+        MediaOwner::BusinessAccount(_) | MediaOwner::PotentialWork(_) => return None,
     };
     let url = url.filter(|v| v.len() <= 3000 && cdn_url(v))?;
     let ticket = Ticket {tenant, owner, url:url.into(), poster, until:Utc::now().timestamp()+900};
@@ -60,17 +62,23 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
             account.check("video.list")?;
             (account.client, false)
         }
+        MediaOwner::PotentialWork(_) if t.poster => (super::business_proxy::active_client(&s).await?,false),
+        MediaOwner::PotentialWork(_) => return Err(ApiError::bad("无效的封面链接")),
         MediaOwner::Shop(id) => shop_client(&s, t.tenant, id).await?,
     };
     let read = |client: reqwest::Client| {
         let mut req = client.get(&t.url);
+        if matches!(t.owner,MediaOwner::PotentialWork(_)){req=poster_headers(req);}
         if let Some(range) = headers.get(header::RANGE) { req = req.header(header::RANGE, range); }
         super::playback::upstream_file(req, None, t.poster)
     };
-    let (mut response, mime) = match read(client).await {
+    let (mut response, mime) = match read(client.clone()).await {
         Ok(file) => file,
         Err(_) if allow_direct_retry => read(s.media_http.clone()).await?,
-        Err(error) => return Err(error),
+        Err(error) => match t.owner {
+            MediaOwner::PotentialWork(id)=>refreshed_poster(&s,t.tenant,id,&client).await?,
+            _=>return Err(error),
+        },
     };
     let mime = if t.poster || matches!(mime.as_str(),"video/webm"|"video/quicktime") {mime.as_str()} else {"video/mp4"};
     let h = response.headers_mut();
@@ -82,6 +90,23 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
     Ok(response)
 }
 
+fn poster_headers(req:reqwest::RequestBuilder)->reqwest::RequestBuilder {
+    req.header("referer","https://www.tiktok.com/").header("user-agent","Mozilla/5.0")
+        .timeout(std::time::Duration::from_secs(10))
+}
+async fn refreshed_poster(s:&AppState,tenant:Uuid,id:u64,client:&reqwest::Client)->ApiResult<(Response,String)> {
+    let missing=||ApiError::not_found("作品封面暂不可用");
+    let author: String=sqlx::query_scalar("SELECT author FROM trend_works WHERE tenant_id=$1 AND video_id=$2")
+        .bind(tenant).bind(id.to_string()).fetch_optional(&s.pool).await?.ok_or_else(missing)?;
+    if author.is_empty() || !author.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'.'|b'-')) {return Err(missing());}
+    let url=format!("https://www.tiktok.com/@{author}/video/{id}");
+    let body=poster_headers(client.get("https://www.tiktok.com/oembed").query(&[("url",url)])).send().await.map_err(|_|missing())?
+        .error_for_status().map_err(|_|missing())?.json::<serde_json::Value>().await.map_err(|_|missing())?;
+    let cover=body["thumbnail_url"].as_str().filter(|u|u.len()<=3000 && cdn_url(u)).ok_or_else(missing)?;
+    let file=super::playback::upstream_file(poster_headers(client.get(cover)),None,true).await?;
+    sqlx::query("UPDATE trend_works SET cover=$3 WHERE tenant_id=$1 AND video_id=$2").bind(tenant).bind(id.to_string()).bind(cover).execute(&s.pool).await?;
+    Ok(file)
+}
 async fn shop_client(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<(reqwest::Client, bool)> {
     let proxy: Option<String> = sqlx::query_scalar(
         "SELECT a.proxy_enc FROM shops s JOIN platform_apps a ON a.id=s.platform_app_id

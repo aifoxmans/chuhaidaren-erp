@@ -16,6 +16,7 @@ async page => {
     else if(p.includes('/works/'))data={item,observations:[{provider:'shortvid',market:'US',keyword:'coffee',observed_at:item.observed_at,views:12800,shares:305,batch_id:'batch'}]};
     else if(p.endsWith('/analyze')){analyses++;data='对照三个开场，记录 24 小时转发率。';}
     else if(p.includes('/adoptions/'))data={id:adopt,item,reason:'近六小时持续增长'};
+    else if(p.endsWith('/archive'))data={total:1,items:[item]};
     else if(p.endsWith('/report'))data={batches:[],experiments:[],notes:[],decisions:[],outcomes:[]};
     else if(p.endsWith('/video-models'))data={models:[]};
     else if(p.endsWith('/settings'))data={};

@@ -80,6 +80,8 @@ async fn main() -> anyhow::Result<()> {
 
     let api = Router::new()
         .route("/trends/potential", get(routes::potential::list).post(routes::potential::search))
+        .route("/trends/archive", get(routes::potential::archive))
+        .route("/trends/covers/:sealed", get(routes::shop_video_file::stream))
         .route("/trends/saved", get(routes::potential::saved).put(routes::potential::save))
         .route("/trends/batches/:id", get(routes::potential::batch))
         .route("/trends/brief", get(routes::potential::brief).put(routes::potential::save_brief))

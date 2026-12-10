@@ -95,10 +95,59 @@ async fn cards(s: &AppState, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Val
         .fetch_all(&s.pool)
         .await?)
 }
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Archive {
+    market: String,
+    provider: String,
+    keyword: String,
+    batch: Option<Uuid>,
+    start: Option<chrono::NaiveDate>,
+    end: Option<chrono::NaiveDate>,
+    page: u32,
+}
+pub async fn archive(State(s): State<AppState>, u: AuthUser, Query(q): Query<Archive>) -> Output {
+    let market = q.market.trim().to_ascii_uppercase();
+    if !market.is_empty() && (market.len() != 2 || !market.bytes().all(|b| b.is_ascii_uppercase()))
+        || !["", "shortvid", "tikhub"].contains(&q.provider.as_str())
+        || q.keyword.chars().count() > 100
+        || matches!((q.start,q.end),(Some(a),Some(b)) if a>b)
+    {
+        return Err(ApiError::bad("请检查档案筛选条件"));
+    }
+    let value: Value = sqlx::query_scalar(include_str!("archive.sql"))
+        .bind(u.tenant_id)
+        .bind(market)
+        .bind(q.provider)
+        .bind(q.keyword.trim().trim_start_matches('@').to_lowercase())
+        .bind(q.batch)
+        .bind(q.start)
+        .bind(q.end)
+        .bind(i64::from(q.page.saturating_sub(1)) * 40)
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(ok(value))
+}
+fn add_poster(s: &AppState, tenant: Uuid, w: &mut Value) {
+    let Some(id) = w["video_id"].as_str().and_then(|v| v.parse().ok()) else {
+        return;
+    };
+    if let Some(url) = super::shop_video_file::issue(
+        &s.config.jwt_secret,
+        tenant,
+        super::shop_video_file::MediaOwner::PotentialWork(id),
+        w["cover"].as_str(),
+        true,
+    ) {
+        w["poster_url"] = json!(url);
+    }
+}
 pub async fn list(State(s): State<AppState>, u: AuthUser, Query(f): Query<Filter>) -> Output {
-    Ok(ok(
-        json!({"items":cards(&s,u.tenant_id,&f.checked()?,"").await?}),
-    ))
+    let mut items = cards(&s, u.tenant_id, &f.checked()?, "").await?;
+    for item in &mut items {
+        add_poster(&s, u.tenant_id, item);
+    }
+    Ok(ok(json!({"items":items})))
 }
 pub async fn search(State(s): State<AppState>, u: AuthUser, Json(f): Json<Filter>) -> Output {
     let mut f = f.checked()?;
@@ -134,12 +183,13 @@ pub async fn detail(
     Path(id): Path<String>,
     Query(f): Query<Filter>,
 ) -> Output {
-    let item = cards(&s, u.tenant_id, &f.checked()?, &id)
+    let mut item = cards(&s, u.tenant_id, &f.checked()?, &id)
         .await?
         .pop()
         .ok_or_else(|| ApiError::not_found("未找到该市场作品"))?;
     let obs:Vec<Value>=sqlx::query_scalar("SELECT (to_jsonb(o)-'tenant_id')||jsonb_build_object('keyword',b.keyword) FROM trend_observations o JOIN trend_batches b ON b.id=o.batch_id WHERE o.tenant_id=$1 AND o.video_id=$2 ORDER BY o.observed_at DESC LIMIT 100")
         .bind(u.tenant_id).bind(&id).fetch_all(&s.pool).await?;
+    add_poster(&s, u.tenant_id, &mut item);
     Ok(ok(json!({"item":item,"observations":obs})))
 }
 #[derive(Deserialize)]
@@ -176,6 +226,8 @@ pub async fn decide(
 pub async fn adoption(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
     let item:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'reason',reason,'item',evidence) FROM trend_decisions WHERE id=$1 AND tenant_id=$2 AND action='adopt'")
         .bind(id).bind(u.tenant_id).fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("找不到选题"))?;
+    let mut item = item;
+    add_poster(&s, u.tenant_id, &mut item["item"]);
     Ok(ok(item))
 }
 pub(super) async fn validate_refs(s: &AppState, t: Uuid, ids: &[Uuid]) -> ApiResult<()> {
