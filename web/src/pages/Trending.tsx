@@ -7,6 +7,7 @@ import { ContentPhonePreview, ProductPhonePreview } from '../PhonePreview';
 import { useDialog, useLatestRequest } from '../hooks';
 import { rankingItems, rankingKey, rankingSourceUrl, rankingTitle, recentRankingDate } from '../ranking';
 import { imageVariants } from '../imageSources';
+import { PotentialContent } from '../PotentialContent';
 import { TrendingReferences } from '../TrendingReferences';
 import { referenceTabs, type ReferenceKind } from '../ReferenceResults';
 import { businessHandle, ownedMedia } from '../businessMedia';
@@ -86,7 +87,7 @@ function scalarText(v: unknown): string {
 export default function Trending() {
   const [shops, setShops] = useState<Shop[]>([]);
   const [shopId, setShopId] = useState('');
-  const [source,setSource] = useState<ReferenceKind | null>('shop');
+  const [source,setSource] = useState<ReferenceKind | 'potential' | null>('potential');
   const [kind, setKind] = useState<Kind>('videos');
   const [date, setDate] = useState(recentRankingDate);
   const [slot, setSlot] = useState('7D');
@@ -304,7 +305,7 @@ export default function Trending() {
     <div>
       <div className="toolbar" style={{ marginBottom: 6 }}>
         <h1 className="page-title" style={{ margin: 0 }}>
-          带货热榜
+          潜力热榜
         </h1>
         <span className="spacer" />
         <button
@@ -315,8 +316,8 @@ export default function Trending() {
         </button>
       </div>
       <p className="page-desc" aria-live="polite">{showFavs ? '在 ERP 中收藏的视频、达人、商品和直播，可打开查看收藏时保存的榜单记录。' :
-        activeReference?.description || rankingDescriptions[kind]}
-        {!showFavs && <code className="ref-endpoint">{activeReference?.endpoint || '/analytics/202511/'+kind+'/bestselling'}</code>}</p>
+        source==='potential'?'按市场查找正在增长的作品，查看观测依据，选择适合账号和商品的创作参考。':activeReference?.description || rankingDescriptions[kind]}
+        {!showFavs && source!=='potential' && <code className="ref-endpoint">{activeReference?.endpoint || '/analytics/202511/'+kind+'/bestselling'}</code>}</p>
       <ErrorBox message={error} />
 
       {showFavs ? (
@@ -369,20 +370,13 @@ export default function Trending() {
       ) : (
         <>
           <nav className="tabs sc-tabs ref-tabs" aria-label="热榜来源">
-            {referenceTabs.map(t=><button key={t.kind} aria-pressed={source===t.kind} className={source===t.kind?'active':''}
-              onClick={()=>{setError('');setSource(t.kind);}}>{t.label}</button>)}
-            {KIND_TABS.map(([k, label]) => (
-              <button
-                key={k}
-                className={!source && kind === k ? 'active' : ''}
-                aria-pressed={!source && kind===k}
-                onClick={() => {setSource(null);setKind(k);}}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-          {source ? <TrendingReferences key={source} kind={source} shops={shops} shopId={shopId} onShop={setShopId}/> : <>
+            <button className={source==='potential'?'active':''} aria-pressed={source==='potential'} onClick={()=>{setError('');setSource('potential');}}>潜力内容</button>
+            {referenceTabs.filter(t=>t.kind==='shop'||t.kind==='organic').map(t=><button key={t.kind} aria-pressed={source===t.kind} className={source===t.kind?'active':''} onClick={()=>{setError('');setSource(t.kind);}}>{t.label}</button>)}
+            <button className={!source&&kind==='products'?'active':''} onClick={()=>{setError('');setSource(null);setKind('products');}}>热卖商品</button>
+            <select className="input" aria-label="更多热榜来源" value={source==='potential'||source==='shop'||source==='organic'||(!source&&kind==='products')?'':source||kind} onChange={e=>{const v=e.target.value;setError('');if(KIND_TABS.some(([k])=>k===v)){setSource(null);setKind(v as Kind);}else setSource(v as ReferenceKind);}}>
+              <option value="" disabled>更多热榜</option>{referenceTabs.filter(t=>t.kind!=='shop'&&t.kind!=='organic').map(t=><option key={t.kind} value={t.kind}>{t.label}</option>)}{KIND_TABS.filter(([k])=>k!=='products').map(([k,l])=><option key={k} value={k}>{l}</option>)}
+            </select></nav>
+          {source==='potential'?<PotentialContent/>:source ? <TrendingReferences key={source} kind={source} shops={shops} shopId={shopId} onShop={setShopId}/> : <>
           <div className="toolbar">
             <select className="input" value={shopId} onChange={(e) => setShopId(e.target.value)}>
               {shops.map((s) => (

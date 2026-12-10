@@ -1,4 +1,5 @@
 import { PlatformAppManager } from '../PlatformAppManager';
+import { PotentialSettings } from '../PotentialSettings';
 import { StorageSettings } from '../StorageSettings';
 import { useEffect, useState } from 'react';
 import { api, formatTime, getStoredUser } from '../api';
@@ -32,6 +33,7 @@ export default function Platforms() {
       <ErrorBox message={error} />
       <PlatformAppManager platforms={platforms}/>
       <StorageSettings/>
+      <PotentialSettings/>
       <div className="card">
         <h3>平台列表</h3>
         {platforms.length === 0 ? (

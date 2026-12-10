@@ -39,7 +39,7 @@ WITH latest AS (
   ($3='' OR strpos(lower(c.title),$3)>0 OR EXISTS(SELECT 1 FROM trend_observations o JOIN trend_batches b ON b.id=o.batch_id
      WHERE o.tenant_id=$1 AND o.market=$2 AND o.video_id=c.video_id AND b.keyword=$3)) AND
   ($5::bigint=0 OR c.views >= $5) AND ($6=0 OR c.duration >= $6) AND ($7=0 OR c.duration <= $7) AND
-  ($8='all' OR ($8='default' AND c.commerce<>'ad') OR c.commerce=$8)))
+  ($8='all' OR ($8='default' AND c.commerce<>'ad') OR c.commerce=$8))
 )
 SELECT to_jsonb(cards) FROM cards
 WHERE ($11::uuid IS NULL OR EXISTS(SELECT 1 FROM trend_observations o WHERE o.batch_id=$11 AND o.tenant_id=$1 AND o.video_id=cards.video_id))

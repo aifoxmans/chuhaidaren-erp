@@ -1,0 +1,39 @@
+"""Exercise tenant isolation, rank evidence and cache behavior without external traffic."""
+from uuid import uuid4
+
+
+def run(first, other, request, sql):
+    tenant, token = first["tenant"]["id"], first["token"]
+    video, first_batch, next_batch = "7351234567890123456", str(uuid4()), str(uuid4())
+    root = "/api/trends"
+
+    def get(path, auth=token):
+        status, value = request(root + path, token=auth)
+        assert status == 200, (path, status, value)
+        return value["data"]
+
+    sql(f"""INSERT INTO trend_batches(id,tenant_id,market,keyword,trigger_name,status,finished_at)
+      VALUES ('{first_batch}','{tenant}','US','coffee','search','ok',now()-interval '6 hours'),
+      ('{next_batch}','{tenant}','US','coffee','search','ok',now());
+      INSERT INTO trend_works(tenant_id,video_id,title,author,posted_at,commerce)
+      VALUES ('{tenant}','{video}','Coffee prep','fixture',now()-interval '1 day','unknown');
+      INSERT INTO trend_observations(tenant_id,video_id,batch_id,market,provider,observed_at,views,shares) VALUES
+      ('{tenant}','{video}','{first_batch}','US','shortvid',now()-interval '6 hours',1000,20),
+      ('{tenant}','{video}','{next_batch}','US','shortvid',now(),2200,60)""")
+    entry, = get("/potential?market=US&keyword=coffee&min_views=2000")["items"]
+    assert entry["score"] == 100 and entry["coverage"] == 60 and 199 < entry["velocity"] < 201, entry
+    assert not get("/potential", other["token"])["items"]
+    assert len(get("/works/" + video + "?market=US")["observations"]) == 2
+    for path in ("/works/" + video, "/batches/" + next_batch):
+        assert request(root + path, token=other["token"])[0] == 404
+    status, decision = request(root + "/works/" + video, "POST", {"market":"US","action":"adopt","reason":"Opening comparison"}, token)
+    assert status == 200, decision
+    adoption = "/adoptions/" + decision["data"]["id"]
+    assert get(adoption)["item"]["views"] == 2200
+    assert request(root + adoption, token=other["token"])[0] == 404
+    status, result = request(root + "/potential", "POST", {"market":"US","keyword":"coffee"}, token)
+    assert status == 200 and result["data"]["cached"], result
+    assert get("/saved")[0]["filter"]["keyword"] == "coffee"
+    assert get("/report")["decisions"][0]["item"]["video_id"] == video
+    assert get("/report", other["token"])["decisions"] == []
+    assert request(root + "/analyze", "POST", {"system":"s","input":"i","confirmed":False}, token)[0] == 400

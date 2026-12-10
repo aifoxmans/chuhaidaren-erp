@@ -92,7 +92,7 @@ export const TENANT_GROUPS: MenuGroup[] = [
   {
     label: '内容',
     items: [
-      { to: '/trending', label: '带货热榜' },
+      { to: '/trending', label: '潜力热榜' },
       { to: '/content', label: '创作发布' },
       { to: '/content-ops', label: '内容运营' },
       { to: '/assets', label: '资产资料' },
