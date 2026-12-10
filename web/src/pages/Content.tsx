@@ -284,7 +284,8 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
     <div className="studio-main">
       {!traffic && <ProductPicker current={product} shops={shops} onSelect={onSelect}/>}
       <details className="pc-brief" open={searchTrends} onToggle={e=>setSearchTrends(e.currentTarget.open)}><summary>潜力内容参考{trendIds.length?' · 已选 '+trendIds.length:''}</summary>
-        {searchTrends&&<PotentialContent compact onAdopt={a=>{if(!locked&&trendIds.length<12){selectTrends([...trendIds,a.id]);setSearchTrends(false);}}}/>}</details>
+        {searchTrends&&(locked||trendIds.length>=12?<p className="muted">{locked?'当前任务已锁定选题。':'单次创作最多关联 12 条选题。'}</p>:
+          <PotentialContent compact productTitle={product?.title} market={shops.find(s=>s.id===product?.shop_id)?.region} account={traffic?creator:''} onAdopt={a=>{selectTrends([...trendIds,a.id]);setSearchTrends(false);}}/>)}</details>
       {trendIds.map(id=><SelectedTrend key={id} id={id} locked={locked} onRemove={()=>selectTrends(trendIds.filter(v=>v!==id))} onMaterial={a=>remix(clipFor(a.item))} onScript={a=>{
         const text=[a.item.title,a.reason,workUrl(a.item)].filter(Boolean).join(' · ');
         if(prompt.length+text.length+2>4000){setMaterialError('加入参考将超出 4000 字，请先缩短脚本。');return;}

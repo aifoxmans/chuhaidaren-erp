@@ -43,6 +43,7 @@ export interface Work {
   provider: string;
   posted_at?: string;
   observed_at: string;
+  previous_at?:string;
   duration?: number;
   score?: number;
   coverage: number;
