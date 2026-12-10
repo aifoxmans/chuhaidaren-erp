@@ -23,6 +23,7 @@ import {
   type Filter,
   type Work,
 } from './potential';
+import { topicTerms, topicMatches } from './trendTopics';
 import './potential.css';
 
 type Saved = { filter: Filter; saved: boolean; subscribed: boolean };
@@ -307,14 +308,20 @@ function WorkDetail({
 export function PotentialContent({
   onAdopt,
   compact = false,
+  productTitle = '',
+  market = 'US',
+  account,
 }: {
   onAdopt?: (a: Adoption) => void;
   compact?: boolean;
+  productTitle?: string;
+  market?: string;
+  account?: string;
 }) {
   const [params] = useSearchParams();
   const [draft, setDraft] = useState<Filter>(() => ({
     ...initial,
-    market: params.get('market') || 'US',
+    market: params.get('market') || market || 'US',
     batch: params.get('batch'),
     ...(params.has('batch') ? { days: 30, commerce: 'all' } : {}),
   }));
@@ -328,6 +335,13 @@ export function PotentialContent({
   const [decision, setDecision] = useState(''),
     [limit, setLimit] = useState(compact ? 6 : 24);
   const run = useRef(0);
+  const [related, setRelated] = useState(!!productTitle);
+  const studioBrief = useRemote<string>(
+    account !== undefined ? root + '/brief?account=' + encodeURIComponent(account) : '',
+  );
+  const selectedBrief = studioBrief.data || brief;
+  const productTerms = topicTerms(productTitle);
+  const briefTerms = topicTerms(selectedBrief);
   const items = useRemote<{ items: Work[] }>(root + '/potential?' + query(f), version);
   const saved = useRemote<Saved[]>(root + '/saved', version);
   const same = saved.data?.find(
@@ -402,7 +416,10 @@ export function PotentialContent({
       setStatus(message(e));
     }
   }
-  const list = (items.data?.items || []).filter((w) => !decision || w.decision === decision);
+  const list = (items.data?.items || []).filter(
+    (w) =>
+      (!decision || w.decision === decision) && (!related || topicMatches(w.title, productTerms).length > 0),
+  );
   const refresh = () => setVersion((v) => v + 1);
   return (
     <section className="pc-board">
@@ -568,6 +585,12 @@ export function PotentialContent({
         </details>
       </form>
       {!compact && <Brief onChange={setBrief} />}
+      {productTitle && (
+        <label className="pc-brief pc-context">
+          <input type="checkbox" checked={related} onChange={(e) => setRelated(e.target.checked)} />{' '}
+          只看与当前商品名称有共同关键词的作品
+        </label>
+      )}
       <ErrorBox message={items.error || saved.error || ''} />
       <div role="status" className="pc-notice">
         {status}
@@ -611,7 +634,8 @@ export function PotentialContent({
               </div>
               <div className="pc-copy">
                 <span className="pc-kicker">
-                  {w.velocity != null ? '已观察增长' : '新发现'} · {w.coverage}% 信号覆盖
+                  {w.velocity != null ? '已复测' : w.previous_at ? '增速待确认' : '新发现'} · {w.coverage}%
+                  信号覆盖
                 </span>
                 <strong>{w.title || '未提供标题'}</strong>
                 <span>
@@ -627,10 +651,11 @@ export function PotentialContent({
                   {commercial[w.commerce]}
                   {w.decision ? ' · ' + actions[w.decision] : ''}
                 </span>
-                {brief
-                  .split(/[\s，、,。]+/)
-                  .some((t) => t.length >= 2 && w.title.toLowerCase().includes(t.toLowerCase())) && (
-                  <em>标题命中简报词</em>
+                {productTitle && topicMatches(w.title, productTerms).length > 0 && (
+                  <em>商品名称命中 · {topicMatches(w.title, productTerms).slice(0, 3).join(' / ')}</em>
+                )}
+                {selectedBrief && topicMatches(w.title, briefTerms).length > 0 && (
+                  <em>简报命中 · {topicMatches(w.title, briefTerms).slice(0, 3).join(' / ')}</em>
                 )}
               </div>
             </button>
@@ -646,7 +671,7 @@ export function PotentialContent({
         <WorkDetail
           key={sel.video_id}
           w={items.data?.items.find((w) => w.video_id === sel.video_id) || sel}
-          brief={brief}
+          brief={selectedBrief}
           onClose={() => setSel(null)}
           onAdopt={onAdopt}
           onChange={refresh}
