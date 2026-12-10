@@ -44,7 +44,7 @@ export const clipFor = (w: Work) => ({
   shareUrl: workUrl(w),
   author: w.author,
   title: w.title || w.video_id,
-  image: w.cover || '',
+  image: w.poster_url || w.cover || '',
   embedded: true,
 });
 
@@ -623,12 +623,13 @@ export function PotentialContent({
                 <span>封面暂缺</span>
                 {w.cover && (
                   <img
-                    src={imgSrc(w.cover)}
+                    src={w.poster_url || imgSrc(w.cover)}
                     alt=""
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
-                      e.currentTarget.style.display = 'none';
+                      const el=e.currentTarget;
+                      if(w.poster_url && !el.dataset.retried && w.cover){el.dataset.retried='1';el.src=imgSrc(w.cover);}else el.style.display='none';
                     }}
                   />
                 )}
