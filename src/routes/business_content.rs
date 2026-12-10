@@ -42,7 +42,15 @@ pub async fn videos(
     Path(id): Path<Uuid>,
     Query(p): Query<Page>,
 ) -> Output {
-    let a = account(&s, u.tenant_id, id).await?;
+    Ok(ok(video_data(&s,u.tenant_id,id,&p).await?))
+}
+pub(super) async fn outcome_video(s:&AppState,tenant:Uuid,account:Uuid,item:&str)->ApiResult<Value>{
+    let data=video_data(s,tenant,account,&Page{ids:Some(item.into()),..Default::default()}).await?;
+    data["videos"].as_array().and_then(|v|v.iter().find(|v|v["item_id"].as_str()==Some(item))).cloned()
+        .ok_or_else(||ApiError::not_found("平台尚未返回作品指标"))
+}
+async fn video_data(s:&AppState,tenant:Uuid,id:Uuid,p:&Page)->ApiResult<Value>{
+    let a = account(s, tenant, id).await?;
     a.check("video.list")?;
     let mut q = params(&a, &p);
     if let Some(ids) = p.ids.as_deref() {
@@ -75,12 +83,12 @@ pub async fn videos(
     let mut data = page_data(call(&a.client, "business/video/list", Some(&a.token), &q, None).await?);
     if let Some(videos) = data["videos"].as_array_mut() {
         for video in videos {
-            let cover = super::shop_video_file::issue(&s.config.jwt_secret, u.tenant_id,
+            let cover = super::shop_video_file::issue(&s.config.jwt_secret, tenant,
                 super::shop_video_file::MediaOwner::BusinessAccount(id), video["thumbnail_url"].as_str(), true);
             if let Some(url) = cover { video["poster_url"] = Value::String(url); }
         }
     }
-    Ok(ok(data))
+    Ok(data)
 }
 
 fn page_data(mut v: Value) -> Value {

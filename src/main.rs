@@ -75,9 +75,21 @@ async fn main() -> anyhow::Result<()> {
     seed_platform_app(&state).await;
     seed_platform_admin(&state).await;
     worker::spawn(state.clone());
+    routes::potential::spawn(state.clone());
     media_store::start_migration(state.clone());
 
     let api = Router::new()
+        .route("/trends/potential", get(routes::potential::list).post(routes::potential::search))
+        .route("/trends/saved", get(routes::potential::saved).put(routes::potential::save))
+        .route("/trends/batches/:id", get(routes::potential::batch))
+        .route("/trends/brief", get(routes::potential::brief).put(routes::potential::save_brief))
+        .route("/trends/works/:id", get(routes::potential::detail).post(routes::potential::decide))
+        .route("/trends/adoptions/:id", get(routes::potential::adoption))
+        .route("/trends/analyze", post(routes::potential::analyze))
+        .route("/trends/report", get(routes::potential::report).post(routes::potential::review))
+        .route("/trends/admin", get(routes::potential::admin))
+        .route("/trends/admin/key", put(routes::potential::key))
+        .route("/trends/admin/budget", put(routes::potential::budget))
         .route("/platform-storage",get(media_store::get).put(media_store::save))
         .route("/platform-storage/test",post(media_store::test))
         .route("/platform-storage/migration",get(media_store::migration_status))

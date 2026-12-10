@@ -2,6 +2,7 @@ pub mod admin;
 pub mod business;
 pub mod reference_resolver;
 pub mod reference_sources;
+pub mod potential;
 pub mod business_proxy;
 pub mod platform_apps;
 pub mod business_content;

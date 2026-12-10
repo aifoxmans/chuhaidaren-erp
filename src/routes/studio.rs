@@ -59,6 +59,8 @@ impl StudioFlow {
 
 #[derive(Serialize, Deserialize)]
 pub struct Generation {
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    trend_refs: Vec<Uuid>,
     request_id: Uuid,
     product_id: Option<Uuid>,
     #[serde(default, skip_serializing_if="StudioFlow::is_shop")]
@@ -205,6 +207,7 @@ async fn generate_task(
     mut input: Generation,
     uploads: Vec<Upload>,
 ) -> ApiResult<Json<Value>> {
+    super::potential::validate_refs(state,user.tenant_id,&input.trend_refs).await?;
     let settings = ai::load_settings(state, user.tenant_id).await?;
     let mut model = input
         .model
@@ -565,6 +568,8 @@ pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uu
 
 #[derive(Deserialize)]
 struct Submission {
+    #[serde(default)]
+    trend_refs: Vec<Uuid>,
     request_id: Uuid,
     product_id: Option<Uuid>,
     #[serde(default)]
@@ -635,6 +640,15 @@ pub async fn enqueue(
     }
     let tenant = user.tenant_id;
     m.flow.validate_product(m.product_id)?;
+    let mut refs=m.trend_refs.clone();
+    if m.mode=="ai" {
+        if let Some(task)=m.ai_task_id {
+            for id in super::potential::source_refs(&state,tenant,"ai_task",task).await? {
+                if !refs.contains(&id){refs.push(id);}
+            }
+        }
+    }
+    super::potential::validate_refs(&state,tenant,&refs).await?;
     if (m.flow.is_shop() && m.business_account_id.is_some()) ||
        (!m.flow.is_shop() && (m.precheck || m.creator_id.is_some() || !m.anchor.is_empty())) {
         return Err(ApiError::bad("预发资料与创作模式不符"));
@@ -664,7 +678,7 @@ pub async fn enqueue(
         }
     }
     let external = product.as_ref().and_then(|p|p.external.as_deref()).unwrap_or_default();
-    let payload = json!({"studio":true,"mode":m.mode,"catalog_id":m.product_id,"flow":m.flow,"business_account_id":m.business_account_id,"allow_comment":m.allow_comment,
+    let payload = json!({"studio":true,"trend_refs":refs,"mode":m.mode,"catalog_id":m.product_id,"flow":m.flow,"business_account_id":m.business_account_id,"allow_comment":m.allow_comment,
         "shop_id":product.as_ref().and_then(|p|p.shop_id),"shop_name":product.as_ref().and_then(|p|p.shop_name.as_deref()),
         "product_title":product.as_ref().map(|p|&p.title),"ai_task_id":m.ai_task_id,"precheck":m.precheck});
     let mime = video_type(&bytes)?;

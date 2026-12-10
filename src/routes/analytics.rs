@@ -77,15 +77,15 @@ fn performance_dates(range: &RangeQuery, latest: chrono::NaiveDate) -> ApiResult
 
 async fn shop_analytics(
     state: &AppState,
-    user: &AuthUser,
+    tenant: Uuid,
     q: &RangeQuery,
     path: &str,
     extra: Vec<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let latest = chrono::Utc::now().date_naive() - chrono::Duration::days(1);
     let dates = performance_dates(q, latest)?;
-    let ctx = load_shop_ctx(state, user.tenant_id, q.shop_id).await?;
-    let log = shop_log(state, user.tenant_id, q.shop_id, ctx.app_id);
+    let ctx = load_shop_ctx(state, tenant, q.shop_id).await?;
+    let log = shop_log(state, tenant, q.shop_id, ctx.app_id);
     let mut query = cipher_q(&ctx);
     query.extend(dates);
     query.extend(extra);
@@ -95,12 +95,29 @@ async fn shop_analytics(
     Ok(ok(v))
 }
 
+pub(super) async fn trend_video(state:&AppState,tenant:Uuid,shop:Uuid,id:&str,start:chrono::NaiveDate,end:chrono::NaiveDate)->ApiResult<Value>{
+    let range=RangeQuery{shop_id:shop,start_date:start.to_string(),end_date:end.to_string()};
+    let mut cursor=String::new();
+    for _ in 0..10 {
+        let mut extra=vec![("page_size".into(),"100".into())];
+        if !cursor.is_empty(){extra.push(("page_token".into(),cursor.clone()));}
+        let Json(resp)=shop_analytics(state,tenant,&range,"/analytics/202605/shop_videos/performance",extra).await?;
+        let data=&resp["data"];
+        if let Some(v)=data["videos"].as_array().and_then(|rows|rows.iter().find(|v|v["id"].as_str()==Some(id))){
+            let mut out=v.clone();out["window_start"]=json!(start);out["window_end"]=json!(end);return Ok(out)
+        }
+        let next=data["next_page_token"].as_str().unwrap_or("");
+        if next.is_empty() || next==cursor{break}cursor=next.to_string();
+    }
+    Err(ApiError::not_found("平台在归因窗口尚未返回该作品"))
+}
+
 pub async fn shop_performance(
     State(state): State<AppState>,
     user: AuthUser,
     Query(q): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
-    shop_analytics(&state, &user, &q, "/analytics/202609/shop/performance", vec![]).await
+    shop_analytics(&state, user.tenant_id, &q, "/analytics/202609/shop/performance", vec![]).await
 }
 
 pub async fn shop_products_performance(
@@ -108,7 +125,7 @@ pub async fn shop_products_performance(
     user: AuthUser,
     Query(q): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
-    shop_analytics(&state, &user, &q, "/analytics/202605/shop_products/performance", vec![]).await
+    shop_analytics(&state, user.tenant_id, &q, "/analytics/202605/shop_products/performance", vec![]).await
 }
 
 #[derive(Deserialize)]
@@ -127,7 +144,7 @@ pub async fn shop_video_overview(
     user: AuthUser,
     Query(q): Query<RangeQuery>,
 ) -> ApiResult<Json<Value>> {
-    shop_analytics(&state, &user, &q, "/analytics/202609/shop_videos/overview_performance",
+    shop_analytics(&state, user.tenant_id, &q, "/analytics/202609/shop_videos/overview_performance",
         vec![("granularity".into(), "1D".into())]).await
 }
 
@@ -149,7 +166,7 @@ pub async fn shop_videos_performance(
             extra.push(("page_token".into(),t));
         }
         if let Some(n) = size { extra.push(("page_size".into(),n.to_string())); }
-        let Json(mut response) = shop_analytics(&state,&user,&q.range,"/analytics/202605/shop_videos/performance",extra).await?;
+        let Json(mut response) = shop_analytics(&state,user.tenant_id,&q.range,"/analytics/202605/shop_videos/performance",extra).await?;
         let Some(data) = response["data"].as_object_mut() else { return Ok(Json(response)); };
         if q.product_id.is_some() || q.posted_in_range {
             if let Some(rows) = data.get_mut("videos").and_then(Value::as_array_mut) {
