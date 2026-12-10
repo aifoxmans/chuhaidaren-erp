@@ -66,22 +66,28 @@ const STATUS_OPTIONS: [string, string][] = [
 
 export default function ContentOps() {
   const navigate = useNavigate();
-  const search = useLocation().search;
+  const {search,state} = useLocation();
   const params = new URLSearchParams(search);
   const source = params.get('source') || '';
   const id = params.get('material') || '';
-  const [material,setMaterial] = useState<PublishMaterial>();
+  const [selection,setSelection] = useState<{key:string;value:PublishMaterial}>();
+  const key=source+'/'+id;
+  const material=selection?.key===key ? selection.value : undefined;
   const [materialError,setMaterialError] = useState('');
   const [attempt,setAttempt] = useState(0);
   useEffect(()=>{
     const controller = new AbortController();
-    setMaterial(undefined);setMaterialError('');
+    setMaterialError('');
     if(id && !source)setMaterialError('素材来源缺失，请返回素材库重新选择');
-    if(source && id) api.material(source,id,controller.signal).then(m=>{
-      if(!controller.signal.aborted)setMaterial(m);
-    }).catch(e=>{if(!controller.signal.aborted)setMaterialError(errorMessage(e));});
+    if(source && id) void (async()=>{
+      const info=await api.materialSelection(source,id,controller.signal);
+      if(controller.signal.aborted)return;
+      setSelection({key,value:{...info,urls:[],expires_at:null}});
+      const original=await api.material(source,id,controller.signal);
+      if(!controller.signal.aborted)setSelection({key,value:{...original,...info}});
+    })().catch(e=>{if(!controller.signal.aborted)setMaterialError(errorMessage(e));});
     return ()=>controller.abort();
-  },[source,id,attempt]);
+  },[source,id,key,attempt]);
   const [tab, setTab] = useState<Tab>(()=>location.hash==='#accounts'?'accounts':'publish');
   useEffect(()=>{ const sync=()=>{if(location.hash==='#accounts')setTab('accounts');}; window.addEventListener('hashchange',sync);return ()=>window.removeEventListener('hashchange',sync); },[]);
   useEffect(() => { setError(''); }, [tab]);
@@ -138,7 +144,8 @@ export default function ContentOps() {
 
       {tab === 'publish' && id && !material && (materialError ? <div className="card"><ErrorBox message={materialError}/><button className="btn" onClick={()=>setAttempt(v=>v+1)}>重试</button> <Link to="/assets">返回素材库</Link> · <Link to={params.get('flow')==='traffic'?'/content-ops?flow=traffic':'/content-ops'}>使用其他原片</Link></div> : <Loading/>)}
       {tab === 'publish' && (!id || material?.id===id) && (
-        <PublishTab key={search} material={material}
+        <PublishTab key={search} material={material} thumbnail={state?.workId===key ? state.thumbnail : undefined}
+          materialError={materialError} retryMaterial={()=>setAttempt(v=>v+1)}
           creators={creators}
           posts={posts}
           creatorById={creatorById}
@@ -171,6 +178,9 @@ export default function ContentOps() {
 
 function PublishTab(props: {
   material?: PublishMaterial;
+  thumbnail?: string;
+  materialError: string;
+  retryMaterial: () => void;
   creators: Creator[];
   posts: ContentPost[];
   creatorById: Map<string, Creator>;
@@ -196,11 +206,14 @@ function PublishTab(props: {
   const businessId=business ?? accounts[0]?.id ?? '';
   const policy=useRemote<{privacy_level_options?:string[];comment_disabled?:boolean}>(!shop && businessId?accountPath(businessId)+'/privacy':'');
   const [photoTitle,setPhotoTitle]=useState(''),[level,setLevel]=useState('');
-  const [allow,setAllow]=useState(true),[ai,setAi]=useState(!!material?.ai_generated),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
+  const [allow,setAllow]=useState(true),[aiOverride,setAi]=useState<boolean>(),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
+  const ai=aiOverride ?? !!material?.ai_generated;
   const [sent,setSent]=useState(false);
   const retry=useRef({signature:'',id:''});
   const [creatorId, setCreatorId] = useState('');
-  const [selectedProduct, setSelectedProduct] = useState<ShopProduct | null>(null);
+  const [selectedProduct, setSelectedProduct] = useState<ShopProduct | null>(
+    () => material?.product ?? (material?.product_id ? {id:material.product_id} : null)
+  );
   const pickerButton = useRef<HTMLButtonElement>(null);
   const [manualId, setManualId] = useState('');
   const [zoom, setZoom] = useState<ShopProduct | null>(null);
@@ -208,17 +221,16 @@ function PublishTab(props: {
   const productId = selectedProduct ? spId(selectedProduct) : '';
   const productName = selectedProduct?.title || selectedProduct?.name || '';
   useEffect(() => {
-    if (!productId || productName) return;
+    if (!productId || productName || productId===material?.product_id) return;
     let current = true;
     api.productsOfficial({ q: productId, page_size: 10 }).then(({items}) => {
       const item = items.find(p => p.tiktok_product_id === productId);
       if (current && item) setSelectedProduct({ id: productId, title: item.title, main_image_url: item.main_image_url });
     }).catch(() => {});
     return () => { current = false; };
-  }, [productId, productName]);
-  const [anchorTitle, setAnchorTitle] = useState('');
+  }, [productId, productName, material?.product_id]);
+  const [anchorTitle, setAnchorTitle] = useState(material?.anchor || '');
   const [title, setTitle] = useState(material?.caption || '');
-  const usedProductPreset = useRef(false);
   const [precheck, setPrecheck] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shopProducts, setShopProducts] = useState<ShopProduct[]>([]);
@@ -254,15 +266,11 @@ function PublishTab(props: {
     beginProducts();
     setShopProducts([]);
     setProductCursor('');
-    const usePreset = !!creatorId && !usedProductPreset.current && !!material;
-    if(creatorId) usedProductPreset.current = true;
-    setSelectedProduct(usePreset && material.product_id ? { id: material.product_id } : null);
     setManualId('');
     setZoom(null);
-    setAnchorTitle(usePreset ? material.anchor || '' : '');
     setPickerError('');
     return () => setBusy(previous => previous === 'products' ? '' : previous);
-  }, [creatorId, beginProducts, material, setBusy]);
+  }, [creatorId, beginProducts, setBusy]);
 
   useEffect(() => {
     const preset = sessionStorage.getItem('co_preset_creator');
@@ -306,7 +314,7 @@ function PublishTab(props: {
 
   const visibility=policy.data?.privacy_level_options || [];
   const privacy=visibility.includes(level)?level:visibility[0] || '';
-  const ready=!!material && !!title.trim() && (!shop || (!!productId && !!anchorTitle.trim()));
+  const ready=!!material?.urls.length && !!title.trim() && (!shop || (!!productId && !!anchorTitle.trim()));
   const canDirect=ready && (shop?!!creatorId && !precheck:!!businessId && (photo?!!privacy:visibility.includes('PUBLIC_TO_EVERYONE')));
   async function submitPlan(intent:'queue'|'publish') {
     if(!ready || !material || busy || sent || (intent==='publish' && !canDirect))return;
@@ -352,10 +360,13 @@ function PublishTab(props: {
   return (
     <div className="co-publish-grid">
       <div className="card co-form library-publish-form">
-        <PublishLibraryPicker material={material} disabled={!!busy} onPick={w=>{
+        <PublishLibraryPicker material={material} thumbnail={props.thumbnail} disabled={!!busy} onPick={(w,thumbnail)=>{
           const next=new URLSearchParams({source:w.source,material:w.id,flow:w.kind==='photo'?'traffic':flow});
-          navigate('/content-ops?'+next);setSent(false);retry.current={signature:'',id:''};
+          navigate('/content-ops?'+next,{state:{workId:w.source+'/'+w.id,thumbnail}});setSent(false);retry.current={signature:'',id:''};
         }}/>
+        {material && !material.urls.length && (props.materialError
+          ? <div className="library-origin-status" role="alert">{props.materialError} <button type="button" className="btn small" onClick={props.retryMaterial}>重试读取原片</button></div>
+          : <small className="library-origin-status" role="status">正在准备发布原片…</small>)}
         <label className="publish-flow-check"><input type="checkbox" checked={shop} disabled={photo || !!busy}
           onChange={e=>{setFlow(e.target.checked?'shoppable':'traffic');setError('');}}/>
           <span><strong>带货作品</strong><small>{photo?'图文使用自然流量发布':shop?'关联商品并使用达人账号':'自然流量 · 使用 TikTok 运营账号'}</small></span></label>
@@ -366,7 +377,10 @@ function PublishTab(props: {
                 管理授权账号{' '}
                 <a href="#" onClick={(e) => { e.preventDefault(); props.goAccounts(); }}>去账号管理</a>
               </div>
-              <AccountPicker label="发布账号" value={creatorId} options={creatorChoices} onChange={setCreatorId} disabled={!!busy}/>
+              <AccountPicker label="发布账号" value={creatorId} options={creatorChoices} onChange={id=>{
+                if(id===creatorId)return;
+                setCreatorId(id);setSelectedProduct(null);setAnchorTitle('');
+              }} disabled={!!busy}/>
             </div>
 
             <div className="co-field">

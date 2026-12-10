@@ -310,6 +310,12 @@ def run(base, request, sql, tenant, token, other_token, product):
         # HTTP 200 can be a JSON error. Obtain a fresh binary URL from the same job, without resubmitting.
         use_result_url.set()
         sql(f"UPDATE ai_tasks SET result_url='{gateway}/expired' WHERE id='{job}'")
+        product_image='https://example.test/catalog-image.jpg'
+        sql(f"UPDATE products SET main_image_url='{product_image}' WHERE id='{product}'")
+        selection=request(material_path,token=token)[1]['data']
+        assert selection['id']==job and selection['display_title']==generation['prompt']
+        assert selection['product']['main_image_url']==product_image and selection['product']['title']
+        assert request(material_path,token=other_token)[0]==404
         material=request(material_path,'POST',{},token)[1]['data']
         use_result_url.clear()
         assert material['ai_generated'] and material['expires_at'] and len(material['urls'])==1
@@ -353,6 +359,9 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert json.loads(calls[-1][1])['product_link_info']['title'] == 'CI anchor'
         post_material=request('/api/assets/materials/post/'+meta['request_id'],'POST',{},token)[1]['data']
         assert post_material['caption']=='CI video' and post_material['anchor']=='CI anchor' and post_material['ai_generated']
+        info=request('/api/assets/materials/post/'+meta['request_id'],token=token)[1]['data']
+        assert info['cover_url']==product_image and info['product']==selection['product']
+        assert request('/api/assets/materials/upload/'+photo['id'],token=token)[1]['data']['product'] is None
         assert not any(w['id']==job for w in works())
         assert any(w['id']==meta['request_id'] and w['publishable'] for w in works())
         path = '/api/content/studio/' + meta['request_id']

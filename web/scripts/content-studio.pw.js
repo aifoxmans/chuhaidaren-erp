@@ -78,6 +78,11 @@ async page => {
       data={more:false,items:[{source:'post',id:available?'photo-new':'old-13',kind:'photo',title:available?'未使用图文':'历史图文 13',publishable:true,used:!available,created_at:'2026-01-01T00:00:00Z'},
         {source:'post',id:'archive-preview',kind:'video',title:'素材库视频',publishable:true,created_at:'2026-01-02T00:00:00Z'}]};
     }
+    else if(path==='/api/assets/materials/post/archive-preview'){
+      data=req.method()==='GET' ? {id:'archive-preview',kind:'video',display_title:'素材库视频',caption:'归档视频文案',
+        product_id:'12345',product:{id:'12345',title:product.title,main_image_url:product.main_image_url},anchor:'Fixture anchor'} :
+        {id:'archive-preview',kind:'video',caption:'归档视频文案',urls:[clipUrl]};
+    }
     else if(path.startsWith('/api/assets/materials/post/'))data={id:path.split('/').pop(),kind:'photo',caption:'素材图文文案',source_url:'https://www.tiktok.com/@shop/photo/12345678901234567',urls:[product.main_image_url]};
     else if(path==='/api/business/accounts/business/privacy')data={privacy_level_options:['SELF_ONLY','PUBLIC_TO_EVERYONE'],comment_disabled:false};
     else if(path==='/api/content/plans'){const input=req.postDataJSON();if(input.source!=='post' || input.material_id!=='old-13' || input.flow!=='traffic' || input.product_id || input.intent!=='queue')throw Error('Unexpected publication plan');planned++;data={status:'pending_publish'};}
@@ -478,11 +483,21 @@ async page => {
   await library.getByRole('button',{name:'关闭'}).click();
   await page.getByRole('button',{name:/从素材库选择作品/}).click();
   await phone.getByAltText('素材图片 1').waitFor();
+  await library.getByRole('button',{name:/素材库视频/}).click();
+  await page.waitForFunction(()=>document.querySelector('.library-phone video')?.readyState>=2);
+  await library.getByRole('button',{name:'使用此作品'}).click();
+  const thumb=page.locator('.library-selected-thumb');
+  const selectedProduct=page.locator('.co-picked-product.has-product');
+  await thumb.getByAltText('作品封面').evaluate(img=>img.decode());
+  await selectedProduct.locator('img').evaluate(img=>img.decode());
+  if(!await selectedProduct.getByText(product.title,{exact:true}).isVisible() || await selectedProduct.locator('img').getAttribute('src')!==product.main_image_url)throw Error('Lost linked product after selecting work');
+  await page.getByRole('button',{name:/素材库视频.*更换/}).click();
   await library.getByLabel('使用状态').selectOption('used');
   await library.getByRole('button',{name:/历史图文 13/}).click();
   await library.getByRole('button',{name:'使用此作品'}).click();
   await page.getByLabel('作品文案',{exact:true}).waitFor();
   await page.getByRole('button',{name:'手机预览',exact:true}).click();
+  await thumb.getByAltText('图文首图').evaluate(img=>img.decode());
   const pickedWork=page.getByRole('dialog',{name:'素材手机预览'});
   await pickedWork.getByRole('button',{name:'复制作品链接'}).click();
   if(await page.evaluate(()=>navigator.clipboard.readText())!=='https://www.tiktok.com/@shop/photo/12345678901234567')throw Error('Selected work lost its TikTok source');
