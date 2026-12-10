@@ -369,7 +369,7 @@ export default function Trending() {
         </table>
       ) : (
         <>
-          <nav className="tabs sc-tabs ref-tabs" aria-label="热榜来源">
+          <nav className="tabs sc-tabs ref-tabs pc-nav" aria-label="热榜来源">
             <button className={source==='potential'?'active':''} aria-pressed={source==='potential'} onClick={()=>{setError('');setSource('potential');}}>潜力内容</button>
             {referenceTabs.filter(t=>t.kind==='shop'||t.kind==='organic').map(t=><button key={t.kind} aria-pressed={source===t.kind} className={source===t.kind?'active':''} onClick={()=>{setError('');setSource(t.kind);}}>{t.label}</button>)}
             <button className={!source&&kind==='products'?'active':''} onClick={()=>{setError('');setSource(null);setKind('products');}}>热卖商品</button>

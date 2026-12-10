@@ -24,6 +24,8 @@ pub struct Filter {
     pub keyword: String,
     pub days: i32,
     pub min_views: i64,
+    pub provider: String,
+    pub author: String,
     pub min_duration: i32,
     pub max_duration: i32,
     pub commerce: String,
@@ -37,6 +39,8 @@ impl Default for Filter {
             keyword: String::new(),
             days: 7,
             min_views: 0,
+            provider: String::new(),
+            author: String::new(),
             min_duration: 0,
             max_duration: 0,
             commerce: "default".into(),
@@ -58,6 +62,8 @@ impl Filter {
             || !self.market.bytes().all(|b| b.is_ascii_uppercase())
             || self.keyword.chars().count() > 100
             || !(1..=30).contains(&self.days)
+            || self.author.chars().count() > 100
+            || !["", "shortvid", "tikhub"].contains(&self.provider.as_str())
             || self.min_views < 0
             || !(0..=3600).contains(&self.min_duration)
             || !(0..=3600).contains(&self.max_duration)
@@ -84,6 +90,8 @@ async fn cards(s: &AppState, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Val
         .bind(id)
         .bind(&f.sort)
         .bind(f.batch)
+        .bind(&f.provider)
+        .bind(f.author.trim().trim_start_matches('@').to_lowercase())
         .fetch_all(&s.pool)
         .await?)
 }

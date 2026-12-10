@@ -176,8 +176,12 @@ async fn run(s: &AppState, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
             added += 1
         }
     }
-    sqlx::query("UPDATE trend_batches SET received=$2,inserted=$3,status='ok',finished_at=now() WHERE id=$1")
-        .bind(b).bind(works.len() as i32).bind(added).execute(&mut *tx).await?;
+    sqlx::query("UPDATE trend_batches SET received=$2,inserted=$3 WHERE id=$1")
+        .bind(b)
+        .bind(works.len() as i32)
+        .bind(added)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     let group = cards(
         s,
@@ -225,6 +229,10 @@ async fn run(s: &AppState, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
                 .bind(b).bind(v["video_id"].as_str()).bind(v).bind(&arms).bind(hours).execute(&mut *tx).await?;
         }
     }
+    sqlx::query("UPDATE trend_batches SET status='ok',finished_at=now() WHERE id=$1")
+        .bind(b)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

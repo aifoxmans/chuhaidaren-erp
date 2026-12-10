@@ -1,6 +1,6 @@
 WITH latest AS (
  SELECT DISTINCT ON (o.video_id) o.*
- FROM trend_observations o WHERE o.tenant_id=$1 AND o.market=$2
+ FROM trend_observations o WHERE o.tenant_id=$1 AND o.market=$2 AND ($12='' OR o.provider=$12)
  ORDER BY o.video_id,o.observed_at DESC,o.batch_id DESC
 ), metrics AS (
  SELECT l.*,w.title,w.author,w.region,w.duration,w.posted_at,w.cover,w.commerce,
@@ -42,7 +42,7 @@ WITH latest AS (
   ($8='all' OR ($8='default' AND c.commerce<>'ad') OR c.commerce=$8))
 )
 SELECT to_jsonb(cards) FROM cards
-WHERE ($11::uuid IS NULL OR EXISTS(SELECT 1 FROM trend_observations o WHERE o.batch_id=$11 AND o.tenant_id=$1 AND o.video_id=cards.video_id))
+WHERE ($13='' OR strpos(lower(author),$13)>0) AND ($11::uuid IS NULL OR EXISTS(SELECT 1 FROM trend_observations o WHERE o.batch_id=$11 AND o.tenant_id=$1 AND o.video_id=cards.video_id))
 ORDER BY CASE $10 WHEN 'views' THEN views::float8 WHEN 'growth' THEN velocity::float8 WHEN 'shares' THEN share_rate
  WHEN 'new' THEN extract(epoch FROM posted_at)::float8 ELSE score::float8 END DESC NULLS LAST,video_id
 LIMIT 200

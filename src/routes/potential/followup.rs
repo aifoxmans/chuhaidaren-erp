@@ -140,6 +140,7 @@ pub(super) async fn outcome(s: &AppState) -> ApiResult<()> {
                 "full_video_watched_rate",
                 "product_clicks",
                 "sku_orders",
+                "items_sold",
                 "attributed_gmv",
                 "click_through_rate",
                 "video_finish_rate",
@@ -177,10 +178,14 @@ pub(super) async fn report(s: &AppState, t: Uuid) -> ApiResult<Value> {
         'median_growth',percentile_cont(0.5) WITHIN GROUP(ORDER BY p.final_views-(p.evidence->>'views')::bigint) FILTER(WHERE p.final_views>=(p.evidence->>'views')::bigint))
         FROM trend_probes p JOIN trend_batches b ON b.id=p.batch_id CROSS JOIN unnest(p.arms) arm WHERE b.tenant_id=$1 AND p.hours=24 GROUP BY b.id,arm ORDER BY b.started_at DESC LIMIT 120").await?;
     let own=read("SELECT jsonb_build_object('caption',p.caption,'account',COALESCE(b.account_id,p.creator_id),'product',p.product_id_external,'reference',jsonb_array_length(COALESCE(p.payload->'trend_refs','[]'))>0,'hours',o.hours,'item_id',o.item_id,'observed_at',o.observed_at,'public_at',p.trend_public_at,'metrics',o.metrics) FROM trend_outcomes o JOIN content_posts p ON p.id=o.post_id LEFT JOIN business_posts b ON b.studio_post_id=p.id WHERE p.tenant_id=$1 ORDER BY o.observed_at DESC LIMIT 150").await?;
+    let weekly:Value=sqlx::query_scalar("WITH adopted AS (SELECT count(DISTINCT video_id) n FROM trend_decisions WHERE tenant_id=$1 AND action='adopt' AND created_at>=now()-interval '7 days'),
+        costs AS (SELECT COALESCE(sum(cost_micros),0) n FROM trend_calls WHERE tenant_id=$1 AND created_at>=now()-interval '7 days')
+        SELECT jsonb_build_object('cost',c.n,'adopted',a.n,'per_adoption',round(c.n/NULLIF(a.n,0))) FROM costs c,adopted a")
+        .bind(t).fetch_one(&s.pool).await?;
     let notes=read("SELECT jsonb_build_object('at',created_at,'note',review) FROM trend_reviews WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 30").await?;
     let budget:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(b)-'tenant_id'||jsonb_build_object('today',(SELECT count(*) FROM trend_calls WHERE tenant_id=$1 AND created_at>=(now() AT TIME ZONE 'UTC')::date AT TIME ZONE 'UTC'),'month',(SELECT COALESCE(sum(cost_micros),0) FROM trend_calls WHERE tenant_id=$1 AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) FROM trend_budgets b WHERE tenant_id=$1")
         .bind(t).fetch_optional(&s.pool).await?;
     Ok(
-        json!({"batches":batches,"decisions":decisions,"experiments":experiments,"outcomes":own,"notes":notes,"budget":budget}),
+        json!({"weekly":weekly,"batches":batches,"decisions":decisions,"experiments":experiments,"outcomes":own,"notes":notes,"budget":budget}),
     )
 }

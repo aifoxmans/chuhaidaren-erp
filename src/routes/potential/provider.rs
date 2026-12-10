@@ -102,6 +102,12 @@ pub(super) async fn fetch(
     params: &[(&str, String)],
     max_cost: i64,
 ) -> ApiResult<Reply> {
+    // Reserve using the higher published entry-tier dollar price per credit.
+    let max_cost = if p == "shortvid" {
+        max_cost * 12 / 10
+    } else {
+        max_cost
+    };
     let mut tx = s.pool.begin().await?;
     let rule:Option<(i32,i64,String)>=sqlx::query_as("SELECT b.daily_calls,b.monthly_micros,p.key_enc FROM trend_budgets b JOIN trend_providers p ON p.provider=$2 AND p.provider=ANY(b.providers) WHERE b.tenant_id=$1 FOR UPDATE OF b")
         .bind(t).bind(p).fetch_optional(&mut *tx).await?;
@@ -151,8 +157,8 @@ pub(super) async fn fetch(
     let count = rows(&data).len();
     let cost = if !ok {
         0
-    } else if short && max_cost > 1000 {
-        (count as i64 * 200).max(1000).min(max_cost)
+    } else if short && max_cost > 1200 {
+        (count as i64 * 240).max(1200).min(max_cost)
     } else {
         max_cost
     };
