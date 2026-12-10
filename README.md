@@ -4,6 +4,7 @@ erp.kuaxixing.com 后台系统：多租户跨境电商 ERP，与出海达人插�
 [chuhaidaren](https://github.com/aifoxmans/chuhaidaren) 配套。
 
 - **技术栈**：Rust（axum + sqlx）+ PostgreSQL + React（Vite + TypeScript）
+- **潜力热榜**：[内容发现、创作与效果复盘](docs/potential-content.md)
 - **设计文档**：[docs/DESIGN.md](docs/DESIGN.md)
 
 ## 核心功能

@@ -72,6 +72,8 @@ def sql(statement):
 sql(f"INSERT INTO products (id, tenant_id, title) VALUES ('{product}', '{tenant}', 'CI product');"
     f"INSERT INTO product_skus (id, product_id, price_sale, stock) VALUES ('{sku}', '{product}', 10, 5);")
 token = first["token"]
+from potential_smoke import run as run_potential_checks
+run_potential_checks(first, other, request, sql)
 from business_smoke import run as run_business_checks
 run_business_checks(first, other, request, sql)
 assert request(f"/api/products/{product}", token=other["token"])[0] == 404

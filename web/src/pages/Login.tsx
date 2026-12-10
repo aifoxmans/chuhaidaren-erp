@@ -74,7 +74,7 @@ function VideoIco() {
 const FEATURES: { icon: ReactNode; title: string; desc: string }[] = [
   { icon: <PackageIco />, title: '商品与订单', desc: '商品、库存、定价与订单履约一站管理' },
   { icon: <VideoIco />, title: '达人与内容', desc: '达人合作、带货视频与图文内容运营' },
-  { icon: <TrendIco />, title: '数据与财务', desc: '店铺表现、带货热榜与财务对账' },
+  { icon: <TrendIco />, title: '数据与财务', desc: '店铺表现、潜力热榜与财务对账' },
   { icon: <Ico d={ICONS.msg} />, title: '客服工作台', desc: '店铺会话与消息集中处理' },
   { icon: <Ico d={ICONS.zap} />, title: 'AI 优化', desc: '标题、图片与详情的 AI 优化建议' },
 ];

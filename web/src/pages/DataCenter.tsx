@@ -1,3 +1,5 @@
+import { PotentialData } from '../PotentialData';
+import { useSearchParams } from 'react-router-dom';
 import { AccountPicker, creatorOption } from '../AccountPicker';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -10,6 +12,11 @@ function isoDaysAgo(n: number): string {
 }
 
 export default function DataCenter() {
+  const [params,setParams]=useSearchParams();
+  const trends=params.get('section')==='trends';
+  return <div><h1 className="page-title">数据中心</h1><nav className="tabs sc-tabs" aria-label="数据中心来源"><button className={!trends?'active':''} onClick={()=>setParams({})}>平台原始数据</button><button className={trends?'active':''} onClick={()=>setParams({section:'trends'})}>外部内容数据</button></nav>{trends?<PotentialData/>:<PlatformData/>}</div>;
+}
+function PlatformData() {
   const [shops, setShops] = useState<Shop[]>([]);
   const [creators, setCreators] = useState<Creator[]>([]);
   const [shopId, setShopId] = useState('');
@@ -57,7 +64,6 @@ export default function DataCenter() {
 
   return (
     <div>
-      <h1 className="page-title">数据中心</h1>
       <p className="page-desc">平台原始数据直查：店铺/商品/视频表现、爆款榜单（选品参考）、达人直播间数据。</p>
       <ErrorBox message={error} />
       <div className="card">

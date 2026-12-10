@@ -1,3 +1,5 @@
+import { PotentialContent, clipFor } from '../PotentialContent';
+import { root as trendsRoot, workUrl, type Adoption } from '../potential';
 import { AccountPicker, businessOption, creatorOption } from '../AccountPicker';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -120,15 +122,15 @@ export default function Content() {
   },[pending,refresh]);
   const activeProduct=product?.id===id ? product : null;
   const shared={shops,creators,model,models,catalogSource,configured,catalogStatus,syncing,
-    sync:()=>setCatalogRevision(i=>i+1),onSelect:(product:string)=>setParams({product})};
+    sync:()=>setCatalogRevision(i=>i+1),onSelect:(product:string)=>setParams(prev=>{prev.set('product',product);return prev;})};
   return <div className="creation-studio">
     <header className="edit-head studio-heading">
       <h1 className="page-title">创作发布</h1>
       <Link className="btn" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link>
     </header>
     <div className="studio-flow-switch" role="group" aria-label="创作模式">
-      <button aria-pressed={!traffic} onClick={()=>{if(traffic)setParams(params.get('product')?{product:params.get('product')!}:{});}}>带货模式</button>
-      <button aria-pressed={traffic} onClick={()=>{if(!traffic)setParams({...Object.fromEntries(params),flow:'traffic'});}}>流量模式</button>
+      <button aria-pressed={!traffic} onClick={()=>{if(traffic)setParams(prev=>{prev.delete('flow');return prev;});}}>带货模式</button>
+      <button aria-pressed={traffic} onClick={()=>{if(!traffic)setParams(prev=>{prev.set('flow','traffic');return prev;});}}>流量模式</button>
     </div>
     {(registry.error || creatorList.error) && <ErrorBox message={registry.error || creatorList.error || ''}/>}
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
@@ -147,10 +149,18 @@ interface StudioProps {
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
 }
+function SelectedTrend({id,onRemove,onScript,onMaterial,locked}:{id:string;onRemove:()=>void;onScript:(a:Adoption)=>void;onMaterial:(a:Adoption)=>void;locked:boolean}){
+  const result=useRemote<Adoption>(trendsRoot+'/adoptions/'+encodeURIComponent(id)),a=result.data;
+  return <div className="pc-brief"><strong>{a?.item.title||result.error||'读取选题…'}</strong><div className="pc-line">{a&&<><span>{a.item.market} · 采用时评分 {a.item.score??'—'}</span><button className="btn small" disabled={locked} onClick={()=>onScript(a)}>将参考写入脚本</button><button className="btn small" disabled={locked} onClick={()=>onMaterial(a)}>使用已获授权的原片</button></>}<button className="btn small" disabled={locked} onClick={onRemove}>移除选题</button></div></div>;
+}
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
 function Studio({active,product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+  const [params,setParams]=useSearchParams();
+  const trendIds=params.getAll('trend');
+  const [searchTrends,setSearchTrends]=useState(false);
+  function selectTrends(ids:string[]){setParams(prev=>{prev.delete('trend');for(const id of new Set(ids))prev.append('trend',id);return prev;},{replace:true});}
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -182,6 +192,7 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   function pickTask(t:AiTask) {
     setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError('');
     if(!t.studio_input)return;
+    selectTrends(t.studio_input.trend_refs||[]);
     const saved=t.studio_input.prompt;
     const restored=video.restore(t);
     const number=Number(saved.match(/^参考 @视频(\d+) /)?.[1] || 0);
@@ -198,7 +209,7 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
     if(video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
-    const input = {flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
+    const input = {...(trendIds.length?{trend_refs:trendIds}:{}),flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
       assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
     const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
     const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
@@ -219,7 +230,7 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
     setBusy('submit');setSubmitError('');setSuccess('');
     try {
       const form=new FormData();
-      form.append('metadata',JSON.stringify({request_id:requestId.current,flow:traffic?'traffic':'shoppable',product_id:product?.id,creator_id:traffic?null:creator || null,business_account_id:traffic?creator || null:null,allow_comment:allow,mode,
+      form.append('metadata',JSON.stringify({request_id:requestId.current,...(trendIds.length?{trend_refs:trendIds}:{}),flow:traffic?'traffic':'shoppable',product_id:product?.id,creator_id:traffic?null:creator || null,business_account_id:traffic?creator || null:null,allow_comment:allow,mode,
         title:caption.trim(),anchor:traffic?'':anchor.trim(),precheck:!traffic && precheck,ai_task_id:mode==='ai'?taskId:null}));
       if(mode==='upload' && file)form.append('file',file);
       if(mode==='ai' && task)form.append('file',await generatedFile(task,undefined,archive?.id),'generated.mp4');
@@ -272,6 +283,13 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   return <div className="studio-layout">
     <div className="studio-main">
       {!traffic && <ProductPicker current={product} shops={shops} onSelect={onSelect}/>}
+      <details className="pc-brief" open={searchTrends} onToggle={e=>setSearchTrends(e.currentTarget.open)}><summary>潜力内容参考{trendIds.length?' · 已选 '+trendIds.length:''}</summary>
+        {searchTrends&&<PotentialContent compact onAdopt={a=>{if(!locked&&trendIds.length<12){selectTrends([...trendIds,a.id]);setSearchTrends(false);}}}/>}</details>
+      {trendIds.map(id=><SelectedTrend key={id} id={id} locked={locked} onRemove={()=>selectTrends(trendIds.filter(v=>v!==id))} onMaterial={a=>remix(clipFor(a.item))} onScript={a=>{
+        const text=[a.item.title,a.reason,workUrl(a.item)].filter(Boolean).join(' · ');
+        if(prompt.length+text.length+2>4000){setMaterialError('加入参考将超出 4000 字，请先缩短脚本。');return;}
+        setScriptBody(old=>[old,text].filter(Boolean).join('\n\n'));setMode('ai');
+      }}/>)}
       <References traffic={traffic} accounts={accounts} marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
 
       <section className="studio-card studio-editor" aria-labelledby="studio-editor-title">

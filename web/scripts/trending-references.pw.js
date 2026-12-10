@@ -29,12 +29,14 @@ async page => {
   await page.goto(origin+'/trending');
   const nav=page.getByRole('navigation',{name:'热榜来源'}),menu=nav.getByRole('button');
   await menu.first().waitFor();
-  const expected=['店铺参考视频','开放合作','账号作品','热门话题','热门音乐','GMV Max 素材','热门广告','带货视频','带货达人','热卖商品','热门直播'];
+  const expected=['潜力内容','店铺参考视频','账号作品','热卖商品'];
   if(JSON.stringify(await menu.allTextContents())!==JSON.stringify(expected))throw Error('热榜来源顺序错误');
   async function tab(name,description){
-    await nav.getByRole('button',{name,exact:true}).click();
+    const button=nav.getByRole('button',{name,exact:true});
+    if(await button.count())await button.click();else await nav.getByLabel('更多热榜来源').selectOption({label:name});
     await page.locator('.page-desc').filter({hasText:description}).waitFor();
   }
+  await tab('店铺参考视频','本店');
   await page.getByRole('button',{name:'预览 关联视频'}).waitFor();
   await page.getByLabel('商品',{exact:true}).selectOption('321');
   await page.getByRole('button',{name:'下一页',exact:true}).click();

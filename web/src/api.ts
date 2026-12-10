@@ -740,6 +740,7 @@ export interface AiTask {
 
 export type StudioFlow = 'shoppable' | 'traffic';
 export interface VideoGeneration {
+  trend_refs?:string[];
   request_id: string;
   product_id?: string;
   flow?: StudioFlow;

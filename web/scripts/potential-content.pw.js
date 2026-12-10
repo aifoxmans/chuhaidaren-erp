@@ -1,0 +1,42 @@
+// Isolated browser fixture. Never contacts a provider or publishes a work.
+async page => {
+  const origin='http://127.0.0.1:5173',video='7351234567890123456',adopt='19bbde95-3398-447e-8ecd-9b96a75a68dd';
+  const item={video_id:video,title:'Three ways to brew better coffee at home',author:'coffeelab',market:'US',provider:'shortvid',views:12800,shares:305,velocity:850,coverage:60,score:91.2,version:1,age_n:24,share_rate:.0238,commerce:'unknown',posted_at:'2026-12-10T02:30:00Z',observed_at:'2026-12-10T08:30:00Z',duration:27};
+  await page.addInitScript(()=>localStorage.setItem('kxx_token','fixture'));
+  let analyses=0,collections=0,decision;
+  await page.route(origin+'/api/**',async route=>{
+    const p=new URL(route.request().url()).pathname,method=route.request().method(); let data=[];
+    if(p.endsWith('/shops'))data=[];
+    else if(p.endsWith('/favorites'))data={items:[]};
+    else if(p.endsWith('/business/accounts'))data={configured:false,accounts:[]};
+    else if(p.endsWith('/trends/brief'))data='';
+    else if(p.endsWith('/potential')&&method==='POST'){collections++;data={id:'batch',status:'ok',cached:true};}
+    else if(p.endsWith('/potential'))data={items:[{...item,decision}]};
+    else if(p.includes('/works/')&&method==='POST'){decision=route.request().postDataJSON().action;data={id:adopt,item};}
+    else if(p.includes('/works/'))data={item,observations:[{provider:'shortvid',market:'US',keyword:'coffee',observed_at:item.observed_at,views:12800,shares:305,batch_id:'batch'}]};
+    else if(p.endsWith('/analyze')){analyses++;data='对照三个开场，记录 24 小时转发率。';}
+    else if(p.includes('/adoptions/'))data={id:adopt,item,reason:'近六小时持续增长'};
+    else if(p.endsWith('/report'))data={batches:[],experiments:[],notes:[],decisions:[],outcomes:[]};
+    else if(p.endsWith('/video-models'))data={models:[]};
+    else if(p.endsWith('/settings'))data={};
+    else if(p.includes('/assets')||p.includes('/tasks')||p.includes('/products'))data={items:[],total:0};
+    await route.fulfill({json:{code:0,data}}).catch(()=>{});
+  });
+  await page.setViewportSize({width:1440,height:960});
+  await page.goto(origin+'/trending');
+  const title=page.getByRole('button',{name:/Three ways/});await title.waitFor();
+  if(collections)throw Error('Opening the ranking triggered a paid search');
+  await page.screenshot({path:'output/playwright/potential-board.png'});
+  await page.getByRole('button',{name:'查询并更新'}).click();await page.getByText('使用半小时内的采集缓存').waitFor();
+  await title.click();const panel=page.getByRole('dialog',{name:'作品选题依据'});await panel.waitFor();
+  await panel.getByRole('button',{name:'AI 拆解'}).click();if(analyses)throw Error('Unconfirmed inference');
+  await panel.getByText('查看系统提示词').click();await panel.getByText('查看其他输入').click();
+  await panel.getByRole('button',{name:'确认并请求 AI'}).click();await panel.getByText('对照三个开场，记录 24 小时转发率。').waitFor();
+  await page.screenshot({path:'output/playwright/potential-evidence.png'});
+  await panel.getByRole('button',{name:'用于创作'}).click();await page.waitForURL('**/content?flow=traffic&trend=*');
+  await page.getByRole('button',{name:'将参考写入脚本'}).waitFor();
+  await page.goto(origin+'/data?section=trends');await page.getByRole('button',{name:'采集与成本'}).click();await page.getByText('暂无采集记录').waitFor();
+  await page.getByRole('button',{name:'选题与效果'}).click();await page.getByRole('heading',{name:'运营周复盘'}).waitFor();
+  await page.setViewportSize({width:390,height:844});await page.goto(origin+'/trending');await title.waitFor();await page.screenshot({path:'output/playwright/potential-mobile.png'});
+  if(await page.locator('.pc-board').evaluate(el=>el.scrollWidth>el.clientWidth+1))throw Error('Ranking overflows on mobile');
+}
