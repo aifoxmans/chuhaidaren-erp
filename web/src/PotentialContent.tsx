@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { imgSrc, request } from './api';
 import { ErrorBox, SafeImg } from './components';
 import { accountName, message, useRemote, type Registry } from './BusinessAccounts';
@@ -45,7 +45,7 @@ export const clipFor = (w: Work) => ({
   shareUrl: workUrl(w),
   author: w.author,
   title: w.title || w.video_id,
-  prompt: w.sound ? "参考作品已登记音轨："+w.sound : undefined,
+  prompt: [w.matched_terms?.length?'借鉴与「'+w.matched_terms.join(' / ')+'」相关的展示场景。':'',w.sound?'参考作品已登记音轨：'+w.sound:''].filter(Boolean).join('\n'),
   image: w.s3_cover_url || w.poster_url || w.cover || '',
   alternatives: [w.poster_url, w.cover].filter((v): v is string => !!v),
   embedded: true,
@@ -154,7 +154,7 @@ export function WorkDetail({
     setBusy(action);
     setNotice('');
     try {
-      const a = await send<Adoption>('/works/' + w.video_id, 'POST', { market: w.market, action, reason });
+      const a = await send<Adoption>('/works/' + w.video_id, 'POST', { market: w.market, action, reason, product_terms:w.matched_terms?.join('|')||'' });
       if (action === 'adopt') {
         if (onAdopt) {
           onAdopt({ ...a, reason });
@@ -326,13 +326,14 @@ export function PotentialContent({
   account?: string;
 }) {
   const [params] = useSearchParams();
+  const sourceTerms=useLocation().state?.discovery as {phrase:string;reason:string;group:string}[]|undefined;
   const navigate = useNavigate();
   const [openingWork,setOpeningWork]=useState('');
   async function startRemix(w: Work) {
     if(openingWork)return;
     setOpeningWork(w.video_id);setStatus('');
     try {
-      const a=await send<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:['潜力热榜复刻创作',w.matched_terms?.length?'命中 '+w.matched_terms.join(' / '):''].filter(Boolean).join(' · ').slice(0,380)});
+      const a=await send<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',product_terms:w.matched_terms?.join('|')||'',reason:['潜力热榜复刻创作',w.matched_terms?.length?'命中 '+w.matched_terms.join(' / '):''].filter(Boolean).join(' · ').slice(0,380)});
       navigate(studioRemixUrl(a.id));
     } catch(e) {setStatus(message(e));}
     finally {setOpeningWork('');}
@@ -467,7 +468,7 @@ export function PotentialContent({
           apply({ ...draft, keyword: draft.keyword.trim() });
         }}
       >
-        {!!extracted.length && <div className="product-keywords"><strong>商品关键词</strong>{extracted.map(term=><button key={term} type="button" aria-pressed={terms.includes(term)&&!f.keyword} className="sc-chip" disabled={submitting} onClick={()=>{setTerms(old=>old.includes(term)?old.filter(t=>t!==term):[...old,term]);setF({...f,keyword:''});field('keyword','');}}>{term}</button>)}<small>匹配任一选中词</small></div>}
+        {!!extracted.length && <div className="product-keywords"><strong>商品关键词</strong>{extracted.map(term=><button key={term} type="button" aria-pressed={terms.includes(term)&&!f.keyword} className="sc-chip" disabled={submitting} onClick={()=>{setTerms(old=>old.includes(term)?old.filter(t=>t!==term):[...old,term]);setF({...f,keyword:''});field('keyword','');}}>{term}</button>)}<small>匹配任一选中词</small>{sourceTerms?.length ? <details><summary>查看 AI 关联理由</summary>{sourceTerms.map(t=><p key={t.phrase}><b>{t.phrase}</b> · {t.group}<br/>{t.reason}</p>)}</details>:null}</div>}
         <div className="pc-line">
           <label>
             市场

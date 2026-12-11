@@ -52,8 +52,10 @@ async (page) => {
   const more = page.getByRole('button', { name: /更多操作/ });
   await more.click();
   await page.getByRole('button', { name: 'AI分析后查潜力内容',exact:true }).click();
+  await page.getByRole('dialog',{name:'AI分析后查潜力内容'}).screenshot({path:'output/playwright/product-input-review.png'});
   await page.getByRole('button',{name:'确认并让 AI 出词'}).click();
   await page.getByRole('textbox',{name:'同用途可替换搜索词'}).fill('skater cap');
+  await page.getByRole('dialog',{name:'AI分析后查潜力内容'}).screenshot({path:'output/playwright/product-search-terms.png'});
   await page.getByRole('button',{name:/查询已存作品/}).click();
   await page.getByText('商品关键词', { exact: true }).waitFor();
   if (

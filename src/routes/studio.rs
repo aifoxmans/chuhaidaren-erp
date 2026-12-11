@@ -477,7 +477,7 @@ pub(super) async fn download_generation(
     ))
 }
 
-pub(super) async fn read_video_file(request: reqwest::RequestBuilder) -> ApiResult<Vec<u8>> {
+async fn read_video_file(request: reqwest::RequestBuilder) -> ApiResult<Vec<u8>> {
     let mut r = request
         .timeout(std::time::Duration::from_secs(120))
         .send()

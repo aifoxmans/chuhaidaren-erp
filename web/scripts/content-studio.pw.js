@@ -49,7 +49,7 @@ async page => {
   await page.route('https://www.tiktok.com/player/**', route=>{
     const message={type:'onPlayerError',value:{errorCode:1001},'x-tiktok-player':true};
     // Some playable embeds display their controls without sending onPlayerReady.
-    const body=++playerLoads===1 ? '<script>parent.postMessage('+JSON.stringify(message)+','+JSON.stringify(origin)+')</script>' : '<button>Play</button>';
+    const body=++playerLoads===1 ? '<script>parent.postMessage('+JSON.stringify(message)+','+JSON.stringify(origin)+')</script>' : `<button onclick="parent.postMessage({type:'onStateChange',value:1,'x-tiktok-player':true},'*')">Play</button>`;
     return route.fulfill({contentType:'text/html',body});
   });
   await page.route(origin+'/api/**',async route=>{
@@ -58,6 +58,7 @@ async page => {
     let data;
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
     else if(path==='/api/ai/copy/preferences')data={system_prompt:'视觉文案规则',default_prompt:'视觉文案规则',changes:{}};
+    else if(path==='/api/references/video-objects')data={id:'archived-ref',url:clipUrl+'?stored=1',size:clip.length,duration:1,width:18,height:32};
     else if(path==='/api/references/resolve-video'){
       const {url}=req.postDataJSON();resolveCalls.push(url);
       if(req.method()!=='POST')throw Error('Expected an explicit remix');
@@ -260,7 +261,8 @@ async page => {
   await page.waitForFunction(()=>document.querySelector('.studio-player-actions [role=status]')?.textContent==='');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Escape');
-  await page.getByRole('dialog',{name:'参考视频预览'}).waitFor({state:'hidden'});
+  await page.getByRole('dialog',{name:'参考视频预览'}).waitFor();
+  await page.getByRole('button',{name:'关闭预览'}).click();
   if(!await reference.evaluate(el=>el===document.activeElement))throw Error('Preview close must return focus to its card');
   await page.getByRole('button',{name:'预览 Direct reference'}).click();
   await page.waitForFunction(()=>document.querySelector('.studio-reference-view video')?.readyState>=2);
@@ -301,6 +303,7 @@ async page => {
   await modeChoice.selectOption('text');
   await reference.click();
   await page.getByRole('dialog').getByRole('button',{name:'复刻',exact:true}).click();
+  await page.getByRole('button',{name:'关闭预览'}).click();
   const prefix=await script.inputValue();
   const direction='参考 @视频1 的开场、镜头节奏和卖点展示顺序，用当前商品重新设计画面与旁白。';
   if(prefix!==direction+'\n参考视频播放地址：'+playerBase+'12345678901234567\n\n保留原有脚本' || await modeChoice.inputValue()!=='reference')throw Error('Incorrect remix prompt or mode');
@@ -312,7 +315,7 @@ async page => {
   if(await script.inputValue()!==prefix)throw Error('Duplicate remix prompt');
   await usage.getByRole('img',{name:'视频 1/10'}).waitFor();
   const generate=page.getByRole('button',{name:'生成视频',exact:true});
-  const missing=page.getByRole('status').filter({hasText:'缺少参考视频原片'});
+  const missing=page.getByRole('status').filter({hasText:'参考素材处理失败'});
   await missing.waitFor();
   if(!await generate.isDisabled() || await generate.getAttribute('aria-describedby')!==await missing.getAttribute('id'))throw Error('Explain the disabled generation button before it is clicked');
   await generate.evaluate(button=>button.click());
@@ -336,32 +339,34 @@ async page => {
   if(!await generate.isDisabled())throw Error('A cover must not unlock generation');
   await original.getByLabel('视频文件直链').fill(clipUrl);
   await original.getByRole('button',{name:'使用直链'}).click();
+  await page.getByText(/参考视频已转存/).waitFor();
   if(!await generate.isEnabled() || await missing.count())throw Error('A supplied video URL should clear the missing-original warning');
   const generation=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
   await page.getByRole('button',{name:'生成视频',exact:true}).click();
   await generation;
-  if(remixInput.prompt!==prefix || remixInput.assets[1]?.url!==clipUrl)throw Error('Incorrect resolved remix payload');
+  if(remixInput.prompt!==prefix || remixInput.assets[1]?.url!=='studio-object:archived-ref')throw Error('Incorrect resolved remix payload');
   await chooseModel(omni.id);
   await page.getByRole('button',{name:'复刻 Extractable reference'}).click();
-  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?resolved=1'));
+  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?stored=1'));
   if(await script.inputValue()!==direction+'\n\n保留原有脚本' || !await generate.isEnabled())throw Error('Resolved video must retain the script and unlock generation');
   await usage.getByRole('img',{name:'视频 1/1'}).waitFor();
   await usage.getByRole('img',{name:'图片 1/5'}).waitFor();
   const extracted=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
   await generate.click();await extracted;
-  if(remixInput.model!==omni.id || remixInput.assets[1]?.url!==clipUrl+'?resolved=1' || resolveCalls.filter(url=>url===playerBase+'7713404436013518093').length!==1)throw Error('Resolved material did not reach generation exactly once');
+  if(remixInput.model!==omni.id || remixInput.assets[1]?.url!=='studio-object:archived-ref' || resolveCalls.filter(url=>url===playerBase+'7713404436013518093').length!==1)throw Error('Resolved material did not reach generation exactly once');
   await chooseModel(seedance.id);
   await page.getByRole('button',{name:'复刻 Archived reference'}).click();
-  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
+  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?stored=1'));
   if(!await generate.isEnabled() || await missing.count())throw Error('A matched shop original should unlock generation');
   await page.getByRole('button',{name:'复刻 Fixture reference'}).click();
   await page.getByRole('button',{name:'补充原片'}).click();
   await original.getByLabel('上传原片').setInputFiles({name:'original.webm',mimeType:'video/webm',buffer:Buffer.from(clip)});
-  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.startsWith('blob:'));
+  await page.waitForFunction(()=>document.querySelector('.studio-material-tile video')?.src.endsWith('?stored=1'));
   if(!await generate.isEnabled() || await missing.count())throw Error('An uploaded original should unlock generation');
   await page.getByRole('button',{name:'复刻 Direct reference'}).click();
+  await page.getByText(/参考视频已转存/).waitFor();
   const custom=direction+'\n以特写开场。\n\n保留原有脚本';
-  if(await script.inputValue()!==custom || await page.locator('.studio-material-tile video').getAttribute('src')!==clipUrl)throw Error('Failed to replace remix source or prefix');
+  if(await script.inputValue()!==custom || await page.locator('.studio-material-tile video').getAttribute('src')!==clipUrl+'?stored=1')throw Error('Failed to replace remix source or prefix');
   const extraUrl=clipUrl+'?other=1';
   await page.getByRole('button',{name:'使用素材网址'}).click();
   const addVideo=page.getByRole('dialog',{name:'使用素材网址'});
@@ -377,7 +382,7 @@ async page => {
   await page.waitForFunction(()=>document.querySelector('#studio-prompt').value.startsWith('参考 @视频2 '));
   const reordered=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
   await generate.click();await reordered;
-  if(remixInput.prompt!==custom.replace('@视频1','@视频2') || remixInput.assets[1].url!==extraUrl || remixInput.assets[2].url!==clipUrl)throw Error('Reordered prompt and gateway materials disagree');
+  if(remixInput.prompt!==custom.replace('@视频1','@视频2') || remixInput.assets[1].url!==extraUrl || remixInput.assets[2].url!=='studio-object:archived-ref')throw Error('Reordered prompt and gateway materials disagree');
   await page.getByRole('button',{name:'移除素材 2'}).click();
   if(await script.inputValue()!==custom)throw Error('Removing the earlier video must renumber the reference');
   await page.getByRole('button',{name:'移除素材 2'}).click();

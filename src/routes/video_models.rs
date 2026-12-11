@@ -202,10 +202,14 @@ impl Profile {
             return;
         }
         let contract = profile(&self.id);
+        let reference_seconds=self.caps.max_reference_video_seconds;
         self.caps = contract.caps;
+        self.caps.max_reference_video_seconds=reference_seconds;
         self.durations = contract.durations;
         for variant in &mut self.variants {
+            let limit=variant.capabilities.max_reference_video_seconds;
             variant.capabilities = self.caps.clone();
+            variant.capabilities.max_reference_video_seconds=limit;
             variant.durations = self.durations.clone();
         }
     }

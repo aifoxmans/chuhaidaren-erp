@@ -14,7 +14,7 @@ import { rankingItems, rankingSourceUrl, rankingTitle, recentRankingDate } from 
 import { imageVariants } from './imageSources';
 import { ownedMedia } from './businessMedia';
 import { MaterialIcon } from './StudioMaterialTile';
-import { findShopOriginal, isTikTokPage, referenceSource, shopVideoMedia, shopVideoReference, type StudioReference } from './studioReference';
+import { extractedOriginal, findShopOriginal, isTikTokPage, referenceSource, shopVideoMedia, shopVideoReference, type StudioReference } from './studioReference';
 import { VideoPlayer } from './StudioVideoPlayer';
 export { VideoPlayer };
 
@@ -54,7 +54,7 @@ export function TikTokPlayer({ url,title,reference }:{url:string;title:string;re
       if(e.data.type==='onPlayerError'){
         clearTimeout(timer);setUnavailable(e.data.value?.errorCode!==3002);
         const code=e.data.value?.errorCode;
-        setNotice(code===1001?'TikTok 已无法提供此视频。':code===2001?'TikTok 未允许播放这个作品，可打开详情页。':code===3001?'播放器读取视频失败，请重试。':code===3002?'请点击播放器开始播放。':'TikTok 播放器返回错误，可重试或打开原视频。');
+        setNotice(code===1001?'TikTok 已无法提供此视频。':code===2001?'TikTok 服务暂未返回此作品，可重试或打开详情页。':code===3001?'播放器读取视频失败，请重试。':code===3002?'请点击播放器开始播放。':'TikTok 播放器返回错误，可重试或打开原视频。');
       }
     }
     window.addEventListener('message',receive);
@@ -96,6 +96,19 @@ function ReferencePlayer({item,onRemix,locked}:Omit<PreviewProps,'onClose'>) {
     }).catch(()=>{}).finally(()=>{clearTimeout(timer);if(!controller.signal.aborted)setLoading(false);});
     return ()=>{clearTimeout(timer);controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[item.embedded,item.videoId,item.shopId]);
+  const manual=useRef<AbortController>();
+  const [originalError,setOriginalError]=useState('');
+  useEffect(()=>()=>manual.current?.abort(),[]);
+  async function loadOriginal(){
+    manual.current?.abort();
+    const controller=new AbortController();manual.current=controller;setOriginalError('');setLoading(true);
+    try{
+      const url=await extractedOriginal(item,controller.signal);
+      if(!url)throw Error('未取得可播放的原片。');
+      if(!controller.signal.aborted){setOriginal(url);setFailed(false);}
+    }catch(e){if(!controller.signal.aborted)setOriginalError(errorMessage(e));}
+    finally{if(!controller.signal.aborted)setLoading(false);}
+  }
   const src=original || (!item.embedded ? item.url : '');
   const embed = item.videoId ? rankingSourceUrl({video_id:item.videoId},'videos') : '';
   const player = loading ? <div className="studio-unavailable-clip" role="status">正在读取视频…</div> :
@@ -107,6 +120,8 @@ function ReferencePlayer({item,onRemix,locked}:Omit<PreviewProps,'onClose'>) {
       <header><h3 id="studio-preview-title">{onRemix ? '参考视频预览' : '视频手机预览'}</h3>
         <CopyWorkLink url={sourceWorkLink(item.url,item.videoId,item.shareUrl) || item.sourceLink || ''}/></header>
       {onRemix ? player : <PhoneFrame dark>{player}</PhoneFrame>}
+      {item.embedded && !loading && (!original||failed) && <button className="btn small" type="button" onClick={loadOriginal}>读取原片预览</button>}
+      {originalError && <small role="status">{originalError}</small>}
       <footer><div><strong title={item.title}>{item.title}</strong>{item.author && <small>{item.author}</small>}</div>
         {onRemix && <button type="button" className="btn teal" disabled={locked} onClick={onRemix}><MaterialIcon name="remix"/>复刻</button>}</footer>
   </div>;

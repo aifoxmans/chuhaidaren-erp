@@ -206,6 +206,8 @@ pub async fn detail(
 }
 #[derive(Deserialize)]
 pub struct Decision {
+    #[serde(default)]
+    product_terms:String,
     market: String,
     action: String,
     #[serde(default)]
@@ -224,6 +226,7 @@ pub async fn decide(
     }
     let f = Filter {
         market: d.market,
+        product_terms:d.product_terms,
         ..Default::default()
     }
     .checked()?;

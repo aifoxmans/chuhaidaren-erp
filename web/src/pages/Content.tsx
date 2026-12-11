@@ -278,7 +278,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     if(trendIds.some(id=>selectedWorks.current.get(id)===w.video_id)){remix(clipFor(w));return;}
     setAdopting(true);
     try{
-      const adoption=await trendSend<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:'创作发布复刻参考'});
+      const adoption=await trendSend<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:'创作发布复刻参考',product_terms:w.matched_terms?.join('|')||''});
       selectTrends([...trendIds,adoption.id]);remix(clipFor(w));
     }catch(e){setMaterialError(errorMessage(e));}finally{setAdopting(false);}
   }

@@ -5,6 +5,18 @@ async page => {
   await page.addInitScript(()=>localStorage.setItem('kxx_token','fixture'));
   let analyses=0,collections=0,decision,resolutions=0;
   const source=origin+'/fixture/source-cover',stored=origin+'/fixture/stored-cover';
+  const clip=Buffer.from(
+    'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJvEU2bdLtNu4tTq4QVSalmU6yB5U27jFO' +
+    'rhBZUrmtTrIIBCk27jFOrhBJUw2dTrIIBSk27jFOrhBxTu2tTrIICWewBAAAAAAAAnAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABVJqWagKtex' +
+    'gw9CQE2AhExhdmZXQYRMYXZmRImIQI9AAAAAAAAWVK5ru64BAAAAAAAAMteBAXPFgQGcgQAitZyDdW5khoVWX1ZQOIOBASP' +
+    'jg4QO5rKA4AEAAAAAAAAGsIESuoEgElTDZ/5zcwEAAAAAAAAwY8ABAAAAAAAABGPFgQFnyAEAAAAAAAAYRaOHRU5DT0RFUk' +
+    'SHi0xhdmMgbGlidnB4c3MBAAAAAAAAOmPAAQAAAAAAAARjxYEBZ8gBAAAAAAAAIkWjiERVUkFUSU9ORIeUMDA6MDA6MDEuM' +
+    'DAwMDAwMDAwAAAfQ7Z1QIbngQCjvIEAAIDQAgCdASoSACAAAEcIhYWIhYSIAgICdaoD+AIIISmecP77aJf/PTNeYP8nP/25' +
+    'H+3I/25H/7bCAKOVgQD6ALEBAAEQEAAYABhYL/QACHAAo5WBAfQAsQEAARAQABgAGFgv9AAIcACjlYEC7gCxAQABEBAAGAA' +
+    'YWC/0AAhwABxTu2uRu4+zgQC3iveBAfGCAc3wgQM=','base64');
+  await page.route(origin+'/original.mp4',r=>r.fulfill({contentType:'video/webm',body:clip}));
   let archived=false,storageOffline=false;
   await page.route(origin+'/fixture/*-cover',route=>{
     if(route.request().url()===stored&&storageOffline)return route.fulfill({status:503,body:''});
@@ -25,6 +37,7 @@ async page => {
     else if(p.endsWith('/archive'))data={total:1,items:[item]};
     else if(p.endsWith('/report'))data={batches:[],experiments:[],notes:[],decisions:[],outcomes:[]};
     else if(p.endsWith('/video-models'))data={models:[{id:'muse-video',modes:['reference'],ratios:['9:16'],resolutions:['720p'],durations:[15],images:3,videos:1,audio:0,frames:1,total:4}]};
+    else if(p.endsWith('/video-objects'))data={id:'prepared',url:origin+'/original.mp4',duration:1,size:clip.length,width:18,height:32};
     else if(p.endsWith('/resolve-video')){resolutions++;data={url:origin+'/original.mp4'};}
     else if(p.endsWith('/products'))data={items:[{id:'kettle',title:'Coffee kettle',main_image_url:stored}],total:1};
     else if(p.endsWith('/products/kettle'))data={id:'kettle',title:'Coffee kettle',main_image_url:stored,images:[],skus:[]};
@@ -43,6 +56,21 @@ async page => {
   storageOffline=false;await page.reload();await displayed(stored);
   await page.screenshot({path:'output/playwright/potential-board.png'});
   await page.getByRole('button',{name:'查询并更新'}).click();await page.getByText('使用半小时内的采集缓存').waitFor();
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    await title.scrollIntoViewIfNeeded();const before=await title.boundingBox();
+    await title.click();const panel=page.getByRole('dialog',{name:'作品选题依据'});
+    await panel.getByRole('button',{name:'预览视频'}).click();
+    const dock=page.locator('.video-preview-dock');
+    const rect=await dock.boundingBox(),after=await title.boundingBox();
+    if(!rect || Math.abs(rect.x+rect.width-width)>1 || Math.abs(after.width-before.width)>1 || Math.abs(after.x-before.x)>1)throw Error('Preview or drawer shifted layout');
+    await page.keyboard.press('Escape');await dock.waitFor();
+    await panel.getByRole('button',{name:'关闭',exact:true}).click();
+    await page.getByLabel('关键词',{exact:true}).fill('coffee');await dock.waitFor();
+    await page.screenshot({path:'output/playwright/potential-preview-'+width+'.png'});
+    await dock.getByRole('button',{name:'关闭预览'}).click();
+  }
+  await page.setViewportSize({width:1440,height:960});
   await title.click();const panel=page.getByRole('dialog',{name:'作品选题依据'});await panel.waitFor();
   await panel.getByRole('button',{name:'AI 拆解'}).click();if(analyses)throw Error('Unconfirmed inference');
   await panel.getByText('查看系统提示词').click();await panel.getByText('查看其他输入').click();

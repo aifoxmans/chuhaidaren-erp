@@ -122,6 +122,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
       if(!signal.aborted)setDraft(list=>list?.map(a=>a.key===key?{...a,...patch}:a) ?? null);
     };
     async function prepare(){
+      let lookup=item.lookup;
       let archived=prepared.current.get(cacheKey), source:string|Blob|undefined=item.originalUrl;
       if(!archived && item.storedId){
         archived=await request<ArchivedVideo>('/api/references/video-objects/'+item.storedId,{signal});
@@ -136,7 +137,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
             if(!ref.embedded)source=ref.url;
             else {
               let reason='';
-              try {source=await extractedOriginal(ref,signal);}catch(e){reason=e instanceof Error?e.message:'';}
+              try {source=await extractedOriginal(ref,signal);if(source)lookup='extracted';}catch(e){reason=e instanceof Error?e.message:'';}
               signal.throwIfAborted();
               if(!source && ref.videoId)source=await findShopOriginal(ref.videoId,signal,ref.shopId);
               if(!source)throw Error(reason || '未取得可读原片，请上传文件或填写视频直链。');
@@ -149,7 +150,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
         archived=await prepareReference(file,referenceCap,signal,status=>update({status,lookupError:undefined}));
       }
       signal.throwIfAborted();prepared.current.set(cacheKey,archived);
-      update({archived,url:archived.url,preparedCap:referenceCap,failedCap:undefined,status:'',lookup:'extracted',lookupError:undefined});
+      update({archived,url:archived.url,preparedCap:referenceCap,failedCap:undefined,status:'',lookup,lookupError:undefined});
     }
     void prepare().catch(e=>update({failedCap:referenceCap,status:'',lookup:'fallback',lookupError:e instanceof Error?e.message:'处理失败，请重试。'}));
     return ()=>controller.abort();
@@ -335,7 +336,7 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
         </ol>
       </SortableContext>
     </DndContext>
-    {v.assets.filter(a=>a.archived && a.preparedCap===v.referenceCap).map(a=><small key={a.key} className="muted">参考视频已转存 · {Number(a.archived!.duration.toFixed(2))} 秒 · {a.archived!.width} × {a.archived!.height} · {(a.archived!.size/1048576).toFixed(1)} MiB</small>)}
+    {v.assets.filter(a=>a.archived && a.preparedCap===v.referenceCap).map(a=><small key={a.key} className="muted">参考视频已转存 · {Number(a.archived!.duration.toFixed(2))} 秒 · {a.archived!.width} × {a.archived!.height} · {a.archived!.has_audio?'含音轨':'无音轨'} · {(a.archived!.size/1048576).toFixed(1)} MiB</small>)}
     {pending && <div className="studio-original-required">
       <div id="studio-missing-original" role="status">
         <strong>{pending.failedCap===v.referenceCap?'参考素材处理失败':pending.status || '正在准备参考素材…'}</strong>
