@@ -49,19 +49,19 @@ function fits(assets: DraftAsset[], limits: Limits) {
 }
 
 type OriginalVideo = {file:Blob; extracted:boolean};
-async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortSignal):Promise<OriginalVideo> {
+async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortSignal, status:(text:string)=>void):Promise<OriginalVideo> {
   if(item.originalFile)return {file:item.originalFile,extracted:false};
   const ref=item.reference;
   const direct=url || (ref && !ref.embedded && ref.url);
-  if(direct)return {file:await readOriginal(direct,signal),extracted:false};
+  if(direct)return {file:await readOriginal(direct,signal,status),extracted:false};
   if(!ref)throw Error('缺少参考视频原片。');
   let cause:unknown;
   try {
     const parsed=await extractedOriginal(ref,signal);
-    if(parsed)return {file:await readOriginal(parsed,signal),extracted:true};
+    if(parsed)return {file:await readOriginal(parsed,signal,status),extracted:true};
   } catch(e) {signal.throwIfAborted();cause=e;}
   const shop=ref.videoId && await findShopOriginal(ref.videoId,signal,ref.shopId);
-  if(shop)return {file:typeof shop==='string'?await readOriginal(shop,signal):shop,extracted:false};
+  if(shop)return {file:typeof shop==='string'?await readOriginal(shop,signal,status):shop,extracted:false};
   throw cause instanceof Error?cause:Error('未取得可读原片，请上传文件或填写视频直链。');
 }
 
@@ -151,7 +151,10 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
         let original=originals.current.get(sourceKey);
         if(!original){
           const sourceController=new AbortController();
-          original={controller:sourceController,result:loadOriginal(item,source,sourceController.signal)};
+          const progress=(status:string)=>{
+            if (!sourceController.signal.aborted) setDraft(list=>list?.map(a=>(a.revision||a.key)===sourceKey ? {...a,status} : a) ?? null);
+          };
+          original={controller:sourceController,result:loadOriginal(item,source,sourceController.signal,progress)};
           originals.current.set(sourceKey,original);
         }
         let result:OriginalVideo;

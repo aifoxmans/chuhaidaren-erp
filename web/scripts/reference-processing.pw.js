@@ -17,6 +17,30 @@ async page=>{
     return inspectVideo(await readOriginal(url, signal), signal);
   }, stalled);
   if (relays !== 1 || !recovered.has_audio) throw Error('Stalled CDN must fall back to a readable original');
+  const transfer = await page.evaluate(async () => {
+    const { readOriginal } = await import('/src/referenceVideo.ts');
+    const realFetch = window.fetch, realTimer = window.setTimeout.bind(window);
+    const progress = [];
+    try {
+      // Scale the idle window. Each arriving chunk must start a new window.
+      window.setTimeout = (fn, ms, ...args) => realTimer(fn, ms === 45000 ? 700 : ms, ...args);
+      window.fetch = async (url, options) => new Response(new ReadableStream({
+        start(controller) {
+          options.signal.addEventListener('abort', () => controller.error(options.signal.reason), {once:true});
+          if (!url.endsWith('/slow')) return;
+          for (let i = 1; i <= 5; i++) realTimer(() => {
+            controller.enqueue(new Uint8Array(1024));
+            if (i === 5) controller.close();
+          }, i * 270);
+        }
+      }), {headers:{'content-type':'video/mp4','content-length':'5120'}});
+      const signal = new AbortController().signal;
+      const file = await readOriginal(location.origin + '/slow', signal, message => progress.push(message));
+      const stalled = await readOriginal(location.origin + '/stuck', signal).then(() => '', e => e.message);
+      return {size: file.size, reports: progress.length, stalled};
+    } finally { window.fetch = realFetch; window.setTimeout = realTimer; }
+  });
+  if (transfer.size !== 5120 || transfer.reports < 2 || !transfer.stalled.includes('没有返回新数据')) throw Error('Idle timeout or progress regression');
   const calls=[];
   await page.route('**/api/references/video-objects?*',async r=>{
     const q=new URL(r.request().url()).searchParams, size=r.request().postDataBuffer().length;

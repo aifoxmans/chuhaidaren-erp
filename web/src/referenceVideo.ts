@@ -13,34 +13,71 @@ export interface ArchivedVideo extends VideoInfo {
   size: number;
 }
 
-export async function readOriginal(url: string, signal: AbortSignal): Promise<Blob> {
-  const firstByte = new AbortController();
+async function downloadVideo(url: string, options: RequestInit, signal: AbortSignal, headerWait: number, status?: (text: string) => void) {
+  const timeout = new AbortController();
+  const expire = () => timeout.abort();
+  let timer = window.setTimeout(expire, headerWait);
+  try {
+    const response = await fetch(url, { ...options, signal: AbortSignal.any([signal, timeout.signal]) });
+    if (!response.ok) {
+      if (options.method === 'POST') {
+        const detail = await response.json().catch(() => null);
+        if (detail?.msg) throw Error(detail.msg);
+      }
+      throw Error('视频来源暂时无法读取。');
+    }
+    const mime = response.headers.get('content-type') || 'application/octet-stream';
+    if (!response.body || mime.startsWith('text/')) throw Error('素材链接没有返回视频文件。');
+    const total = Number(response.headers.get('content-length')) || 0;
+    const reader = response.body.getReader();
+    const chunks: BlobPart[] = [];
+    let size = 0, lastReport = 0;
+    while (true) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(expire, 45000);
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+      if (Date.now() - lastReport >= 500) {
+        const amount = (size / 1048576).toFixed(1);
+        const limit = total ? ' / ' + (total / 1048576).toFixed(1) : '';
+        status?.('正在读取视频原片 · ' + amount + limit + ' MiB');
+        lastReport = Date.now();
+      }
+    }
+    return new Blob(chunks, { type: mime });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (timeout.signal.aborted) throw Error('视频来源长时间没有返回新数据，请重试或更换原片。');
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function readOriginal(url: string, signal: AbortSignal, status?: (text: string) => void): Promise<Blob> {
   const host = new URL(url, location.href).hostname;
   const canRelay = /(^|[.])(tokcdn|tiktokcdn(?:-us|-eu)?|tiktokv|byteoversea|muscdn)[.]com$/i.test(host);
-  const timer = canRelay ? window.setTimeout(() => firstByte.abort(), 8000) : undefined;
   try {
-    const directSignal = AbortSignal.any([signal, firstByte.signal, AbortSignal.timeout(90000)]);
-    const r = await fetch(url, { signal: directSignal, credentials: 'omit', referrerPolicy: 'no-referrer' })
-      .finally(() => window.clearTimeout(timer));
-    if (r.ok && !r.headers.get('content-type')?.startsWith('text/')) return await r.blob();
-  } catch {
+    return await downloadVideo(url, { credentials: 'omit', referrerPolicy: 'no-referrer' }, signal, canRelay ? 8000 : 45000, status);
+  } catch (error) {
     signal.throwIfAborted();
+    if (!canRelay) {
+      if (error instanceof TypeError) throw Error('浏览器无法读取这个视频链接，请检查跨域访问设置或上传原片。');
+      throw error;
+    }
   }
-  const token = getToken(),
-    tenant = getViewTenant();
-  const response = await fetch('/api/references/video-file', {
+  const token = getToken(), tenant = getViewTenant();
+  return downloadVideo('/api/references/video-file', {
     method: 'POST',
-    signal:AbortSignal.any([signal,AbortSignal.timeout(180000)]),
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
       ...(tenant ? { 'x-view-tenant': tenant } : {}),
     },
     body: JSON.stringify({ url }),
-  });
-  if (!response.ok)
-    throw Error((await response.json().catch(() => null))?.msg || '无法读取原片，请更换直链或上传文件。');
-  return response.blob();
+  }, signal, 45000, status);
 }
 
 export async function inspectVideo(file: Blob, signal: AbortSignal): Promise<VideoInfo> {
