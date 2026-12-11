@@ -75,8 +75,8 @@ export function TikTokPlayer({ url,title,reference }:{url:string;title:string;re
 type PreviewProps={item:StudioReference;onClose:()=>void;onRemix?:()=>void;locked?:boolean};
 export function ReferencePreview({item,onClose,onRemix,locked}:PreviewProps) {
   const action=useRef(onRemix);action.current=onRemix;
-  const mounted=useDockedPreview(item.url,<ReferencePlayer key={item.url} item={item} locked={locked}
-    onRemix={onRemix?()=>{if(mounted.current)action.current?.();}:undefined}/>,onClose,onRemix?"参考视频预览":"视频手机预览",locked);
+  useDockedPreview(item.url,<ReferencePlayer key={item.url} item={item} locked={locked}
+    onRemix={onRemix?()=>action.current?.():undefined}/>,onClose,onRemix?"参考视频预览":"视频手机预览",locked);
   return null;
 }
 

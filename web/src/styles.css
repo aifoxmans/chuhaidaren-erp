@@ -950,3 +950,5 @@ body:has(.video-preview-dock) .pc-drawer {right:min(340px,37vw,max(228px,calc((1
 .discovery-term {display:flex;gap:8px;align-items:baseline;margin:6px 0;} .discovery-term div {flex:1;}
 .product-discovery footer {position:sticky;bottom:-20px;background:white;border-top:1px solid #dce5e4;padding:12px 0;justify-content:flex-end;flex-wrap:wrap;}
 .product-discovery footer select {width:auto;margin-right:auto;}
+
+.video-preview-dock[data-detached] .studio-reference-view footer button {display:none;}

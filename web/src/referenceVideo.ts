@@ -15,7 +15,7 @@ export interface ArchivedVideo extends VideoInfo {
 
 export async function readOriginal(url: string, signal: AbortSignal): Promise<Blob> {
   try {
-    const r = await fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const r = await fetch(url, { signal:AbortSignal.any([signal,AbortSignal.timeout(90000)]), credentials: 'omit', referrerPolicy: 'no-referrer' });
     if (r.ok && !r.headers.get('content-type')?.startsWith('text/')) return await r.blob();
   } catch {
     signal.throwIfAborted();
@@ -24,7 +24,7 @@ export async function readOriginal(url: string, signal: AbortSignal): Promise<Bl
     tenant = getViewTenant();
   const response = await fetch('/api/references/video-file', {
     method: 'POST',
-    signal,
+    signal:AbortSignal.any([signal,AbortSignal.timeout(180000)]),
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: 'Bearer ' + token } : {}),

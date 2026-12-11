@@ -2,7 +2,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -10,8 +9,8 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
-type Entry = { owner: symbol; body: ReactNode; label: string; close: () => void };
-const Dock = createContext<((entry: Entry) => void) | null>(null);
+type Entry = { owner: symbol; body: ReactNode; label: string; detached?: boolean; close: () => void };
+const Dock = createContext<((entry: Entry) => () => void) | null>(null);
 
 export function PreviewDock({ children }: { children: ReactNode }) {
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -24,6 +23,12 @@ export function PreviewDock({ children }: { children: ReactNode }) {
     }
     active.current = next;
     setEntry(next);
+    return () => {
+      if (active.current !== next) return;
+      const detached = {...next, detached:true, close:()=>{}};
+      active.current = detached;
+      setEntry(detached);
+    };
   }, []);
   function close() {
     active.current?.close();
@@ -36,7 +41,7 @@ export function PreviewDock({ children }: { children: ReactNode }) {
       {children}
       {entry &&
         createPortal(
-          <aside className="video-preview-dock" role="dialog" aria-label={entry.label}>
+          <aside className="video-preview-dock" role="dialog" aria-label={entry.label} data-detached={entry.detached || undefined}>
             <button
               className="dock-close studio-dialog-close"
               type="button"
@@ -66,14 +71,6 @@ export function useDockedPreview(
     latest = useRef({ body, onClose });
   latest.current = { body, onClose };
   useLayoutEffect(() => {
-    show?.({ owner: owner.current, body: latest.current.body, label, close: () => latest.current.onClose() });
+    return show?.({ owner: owner.current, body: latest.current.body, label, close: () => latest.current.onClose() });
   }, [show, id, label, version]);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  return mounted;
 }

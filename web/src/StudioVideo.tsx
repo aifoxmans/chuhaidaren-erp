@@ -48,6 +48,23 @@ function fits(assets: DraftAsset[], limits: Limits) {
     assets.filter(a => a.kind === kind).length <= limits[kind]);
 }
 
+type OriginalVideo = {file:Blob; extracted:boolean};
+async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortSignal):Promise<OriginalVideo> {
+  if(item.originalFile)return {file:item.originalFile,extracted:false};
+  const ref=item.reference;
+  const direct=url || (ref && !ref.embedded && ref.url);
+  if(direct)return {file:await readOriginal(direct,signal),extracted:false};
+  if(!ref)throw Error('缺少参考视频原片。');
+  let cause:unknown;
+  try {
+    const parsed=await extractedOriginal(ref,signal);
+    if(parsed)return {file:await readOriginal(parsed,signal),extracted:true};
+  } catch(e) {signal.throwIfAborted();cause=e;}
+  const shop=ref.videoId && await findShopOriginal(ref.videoId,signal,ref.shopId);
+  if(shop)return {file:typeof shop==='string'?await readOriginal(shop,signal):shop,extracted:false};
+  throw cause instanceof Error?cause:Error('未取得可读原片，请上传文件或填写视频直链。');
+}
+
 export function useVideoDraft(product: ProductDetail|null, defaultId: string, models: VideoProfile[]) {
   const [override,setOverride] = useState<string|null>(null);
   const [requestedMode,setMode] = useState<VideoMode>();
@@ -107,11 +124,12 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const needsPreparation=(a:DraftAsset)=>!!(a.reference || a.storedId) && a.preparedCap!==referenceCap;
   const pending=assets.find(needsPreparation);
   const next=assets.find(a=>needsPreparation(a) && a.failedCap!==referenceCap);
-  const originals=useRef(new Map<string,Blob>());
+  const originals=useRef(new Map<string,{controller:AbortController;result:Promise<OriginalVideo>}>());
+  useEffect(()=>{const sources=originals.current;return ()=>{for(const entry of sources.values())entry.controller.abort();sources.clear();};},[]);
   const prepared=useRef(new Map<string,ArchivedVideo>());
   useEffect(()=>{
     const active=new Set(draft?.map(a=>a.revision||a.key));
-    for(const key of originals.current.keys())if(!active.has(key))originals.current.delete(key);
+    for(const [key,entry] of originals.current)if(!active.has(key)){entry.controller.abort();originals.current.delete(key);}
     for(const key of prepared.current.keys())if(!active.has(key.split('/')[0]))prepared.current.delete(key);
   },[draft]);
   useEffect(()=>{
@@ -129,24 +147,19 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
         if(archived.duration>referenceCap){source=archived.url;archived=undefined;}
       }
       if(!archived){
-        let file=item.originalFile || originals.current.get(sourceKey);
-        if(!file){
-          update({status:'正在读取视频原片…',lookupError:undefined});
-          if(!source && item.reference){
-            const ref=item.reference;
-            if(!ref.embedded)source=ref.url;
-            else {
-              let reason='';
-              try {source=await extractedOriginal(ref,signal);if(source)lookup='extracted';}catch(e){reason=e instanceof Error?e.message:'';}
-              signal.throwIfAborted();
-              if(!source && ref.videoId)source=await findShopOriginal(ref.videoId,signal,ref.shopId);
-              if(!source)throw Error(reason || '未取得可读原片，请上传文件或填写视频直链。');
-            }
-          }
-          if(!source)throw Error('缺少参考视频原片。');
-          file=typeof source==='string'?await readOriginal(source,signal):source;
-          signal.throwIfAborted();originals.current.set(sourceKey,file);
+        update({status:'正在读取视频原片…',lookupError:undefined});
+        let original=originals.current.get(sourceKey);
+        if(!original){
+          const sourceController=new AbortController();
+          original={controller:sourceController,result:loadOriginal(item,source,sourceController.signal)};
+          originals.current.set(sourceKey,original);
         }
+        let result:OriginalVideo;
+        try { result=await original.result; }
+        catch(e){if(originals.current.get(sourceKey)===original)originals.current.delete(sourceKey);throw e;}
+        signal.throwIfAborted();
+        lookup=result.extracted?'extracted':'fallback';
+        const file=result.file;
         archived=await prepareReference(file,referenceCap,signal,status=>update({status,lookupError:undefined}));
       }
       signal.throwIfAborted();prepared.current.set(cacheKey,archived);
