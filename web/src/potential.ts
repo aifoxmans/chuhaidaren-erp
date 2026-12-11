@@ -41,6 +41,7 @@ export interface Work {
   region?: string;
   cover?: string;
   poster_url?:string;
+  s3_cover_url?: string;
   provider: string;
   posted_at?: string;
   observed_at: string;

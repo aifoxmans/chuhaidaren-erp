@@ -159,6 +159,9 @@ pub(super) async fn upstream_file(request: reqwest::RequestBuilder, stored_mime:
         .map_err(|_| ApiError::bad("视频来源响应超时"))?
         .map_err(|_| ApiError::bad("无法连接视频来源"))?;
     let status = upstream.status();
+    if poster && matches!(status,StatusCode::NOT_FOUND|StatusCode::GONE){
+        return Err(ApiError::not_found("封面来源已失效"));
+    }
     if !matches!(
         status,
         StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE

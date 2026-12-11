@@ -39,6 +39,18 @@ def run(first, other, request, sql):
     assert status == 200, decision
     adoption = "/adoptions/" + decision["data"]["id"]
     assert get(adoption)["item"]["views"] == 2200
+    # A decision made before archiving must see the subsequently committed cover.
+    cover = "https://p16.tiktokcdn.com/fixture.jpg"
+    sql(f"UPDATE trend_works SET cover='{cover}',cover_retry_at=now()+interval '1 hour' WHERE tenant_id='{tenant}' AND video_id='{video}'")
+    waiting = get("/works/" + video)["item"]
+    assert waiting.get("s3_cover_url") is None and waiting["poster_url"].startswith(root + "/covers/")
+    obj = str(uuid4())
+    sql(f"""INSERT INTO media_objects(id,tenant_id,bucket,object_key,mime,byte_size,sha256,committed)
+        VALUES ('{obj}','{tenant}','fixture','{obj}','image/jpeg',100,'{obj}',true);
+        UPDATE trend_works SET cover_object_id='{obj}' WHERE tenant_id='{tenant}' AND video_id='{video}'""")
+    for item in (get(adoption)["item"],get("/potential")["items"][0],get("/archive?keyword=prep")["items"][0]):
+        assert item["s3_cover_url"].startswith(root + "/stored-covers/") and item["cover"] == cover
+    assert request(root + "/stored-covers/invalid", token=token)[0] == 401
     assert request(root + adoption, token=other["token"])[0] == 404
     status, result = request(root + "/potential", "POST", {"market":"US","keyword":"coffee"}, token)
     assert status == 200 and result["data"]["cached"], result

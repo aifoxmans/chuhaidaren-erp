@@ -1,4 +1,5 @@
 mod collection;
+mod covers;
 mod followup;
 mod provider;
 use crate::{
@@ -115,7 +116,7 @@ pub async fn archive(State(s): State<AppState>, u: AuthUser, Query(q): Query<Arc
     {
         return Err(ApiError::bad("请检查档案筛选条件"));
     }
-    let value: Value = sqlx::query_scalar(include_str!("archive.sql"))
+    let mut value: Value = sqlx::query_scalar(include_str!("archive.sql"))
         .bind(u.tenant_id)
         .bind(market)
         .bind(q.provider)
@@ -126,9 +127,13 @@ pub async fn archive(State(s): State<AppState>, u: AuthUser, Query(q): Query<Arc
         .bind(i64::from(q.page.saturating_sub(1)) * 40)
         .fetch_one(&s.pool)
         .await?;
+    for item in value["items"].as_array_mut().into_iter().flatten() {add_poster(&s,u.tenant_id,item);}
     Ok(ok(value))
 }
 fn add_poster(s: &AppState, tenant: Uuid, w: &mut Value) {
+    if let Some(object) = w["cover_object_id"].as_str().and_then(|v| v.parse().ok()) {
+        w["s3_cover_url"] = json!(super::shop_video_file::stored_cover_link(&s.config.jwt_secret,tenant,object));
+    }
     let Some(id) = w["video_id"].as_str().and_then(|v| v.parse().ok()) else {
         return;
     };
@@ -221,10 +226,12 @@ pub async fn decide(
         .ok_or_else(|| ApiError::not_found("未找到参考作品"))?;
     let key:Uuid=sqlx::query_scalar("INSERT INTO trend_decisions(tenant_id,user_id,video_id,action,reason,evidence) VALUES($1,$2,$3,$4,$5,$6) RETURNING id")
         .bind(u.tenant_id).bind(u.user_id).bind(id).bind(d.action).bind(d.reason).bind(&snap).fetch_one(&s.pool).await?;
+    let mut snap=snap;
+    add_poster(&s,u.tenant_id,&mut snap);
     Ok(ok(json!({"id":key,"item":snap})))
 }
 pub async fn adoption(State(s): State<AppState>, u: AuthUser, Path(id): Path<Uuid>) -> Output {
-    let item:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'reason',reason,'item',evidence) FROM trend_decisions WHERE id=$1 AND tenant_id=$2 AND action='adopt'")
+    let item:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'reason',reason,'item',d.evidence || jsonb_build_object('cover_object_id',w.cover_object_id,'cover',w.cover)) FROM trend_decisions d JOIN trend_works w USING (tenant_id,video_id) WHERE d.id=$1 AND d.tenant_id=$2 AND d.action='adopt'")
         .bind(id).bind(u.tenant_id).fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("找不到选题"))?;
     let mut item = item;
     add_poster(&s, u.tenant_id, &mut item["item"]);
