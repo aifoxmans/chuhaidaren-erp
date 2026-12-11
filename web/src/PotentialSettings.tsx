@@ -14,13 +14,18 @@ export function PotentialSettings() {
     [tenant, setTenant] = useState(getStoredUser()?.tenant_id || ''),
     [provider, setProvider] = useState('shortvid'),
     [key, setKey] = useState('');
-  const settings = useRemote<{ configured: string[]; budgets: Rule[] }>(root + '/admin', rev),
+  const settings = useRemote<{ configured: string[]; budgets: Rule[]; auto_probe_enabled: boolean }>(root + '/admin', rev),
     tenants = useRemote<AdminTenant[]>('/api/admin/tenants');
   const [allowed, setAllowed] = useState<string[]>([]),
     [daily, setDaily] = useState(0),
     [monthly, setMonthly] = useState(0),
     [note, setNote] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [autoProbe, setAutoProbe] = useState<boolean>(),
+    [probeError, setProbeError] = useState('');
+  useEffect(() => {
+    if (settings.data) setAutoProbe(settings.data.auto_probe_enabled);
+  }, [settings.data]);
   useEffect(() => {
     const rule = settings.data?.budgets.find((b) => b.tenant_id === tenant);
     setAllowed(rule?.providers || []);
@@ -40,10 +45,35 @@ export function PotentialSettings() {
       setBusy(false);
     }
   }
+  async function toggleAutoProbe(enabled: boolean) {
+    setBusy(true);
+    setProbeError('');
+    try {
+      setAutoProbe(await send<boolean>('/admin/auto-probe', 'PUT', { enabled }));
+    } catch (e) {
+      setProbeError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section className="card pc-settings">
       <h3>潜力热榜数据源</h3>
       <ErrorBox message={settings.error || tenants.error || ''} />
+      <div className="pc-probe-setting">
+        <div>
+          <strong id="pc-probe-label">潜力内容自动复测</strong>
+          <p id="pc-probe-help">对所有租户生效。开启后，系统会在搜索或订阅采集后的 6 小时、24 小时复查入选视频，使用租户采集额度。关闭会取消排队中的复测，重新开启仅对新批次生效。</p>
+        </div>
+        <button type="button" role="switch" className="pc-probe-switch"
+          aria-labelledby="pc-probe-label" aria-describedby="pc-probe-help"
+          aria-checked={autoProbe === true} disabled={busy || !settings.data || autoProbe === undefined}
+          onClick={() => void toggleAutoProbe(!autoProbe)}>
+          <span aria-hidden="true" />
+          {autoProbe === undefined ? '读取中' : autoProbe ? '已开启' : '已关闭'}
+        </button>
+      </div>
+      <ErrorBox message={probeError} />
       <form
         className="pc-line"
         onSubmit={(e) => {

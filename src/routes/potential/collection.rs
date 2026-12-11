@@ -186,8 +186,21 @@ async fn run(s: &AppState, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    let mut tx = s.pool.begin().await?;
+    if auto_probe_enabled(&mut tx).await? {
+        enqueue_probes(&mut tx, t, b, f).await?;
+    }
+    sqlx::query("UPDATE trend_batches SET status='ok',finished_at=now() WHERE id=$1")
+        .bind(b)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn enqueue_probes(tx: &mut sqlx::PgConnection, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
     let group = cards(
-        s,
+        &mut *tx,
         t,
         &Filter {
             market: f.market.clone(),
@@ -208,7 +221,6 @@ async fn run(s: &AppState, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
         (b, v["video_id"].as_str()).hash(&mut h);
         h.finish()
     });
-    let mut tx = s.pool.begin().await?;
     for v in &group {
         let mut arms = Vec::new();
         for (label, list, limit) in [
@@ -232,11 +244,6 @@ async fn run(s: &AppState, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
                 .bind(b).bind(v["video_id"].as_str()).bind(v).bind(&arms).bind(hours).execute(&mut *tx).await?;
         }
     }
-    sqlx::query("UPDATE trend_batches SET status='ok',finished_at=now() WHERE id=$1")
-        .bind(b)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
     Ok(())
 }
 pub fn spawn(s: AppState) {

@@ -72,6 +72,20 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     mode === 'reference' ? referenceLimits(profile!,!!draft?.some(a=>a.kind==='video')) :
     {image:0,video:0,audio:0,total:0};
   const initial:DraftAsset[] = gallery.slice(0,mode === 'frames' ? 1 : limits.image).map((url,i) => ({key:'product-'+i,url,kind:'image'}));
+  const lastProduct = useRef(product);
+  useEffect(()=>{
+    const previous = lastProduct.current;
+    if(previous?.id===product?.id)return;
+    lastProduct.current=product;
+    const previousImages=new Set([previous?.main_image_url,...(previous?.images || [])]);
+    setDraft(current=>{
+      if(current===null)return null;
+      const kept=current.filter(a=>!(a.key.startsWith('product-') && previousImages.has(a.url)));
+      // Keep the chosen reference and any manual uploads ahead of suggested product images.
+      const additions=initial.filter(a=>!kept.some(other=>other.url===a.url));
+      return [...kept,...additions.map(a=>({...a,key:'product-'+crypto.randomUUID()}))];
+    });
+  },[product?.id]);
   const assets:DraftAsset[] = [];
   for (const a of draft ?? initial) { if (fits([...assets,a],limits)) assets.push(a); }
   let selectionNote = '';
