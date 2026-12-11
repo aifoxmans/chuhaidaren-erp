@@ -64,6 +64,9 @@ pub(super) async fn store_work(
         VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8,$9) ON CONFLICT(tenant_id,video_id) DO UPDATE SET title=COALESCE(NULLIF(excluded.title,''),trend_works.title),
         author=COALESCE(NULLIF(excluded.author,''),trend_works.author),region=COALESCE(excluded.region,trend_works.region),duration=COALESCE(excluded.duration,trend_works.duration),
         posted_at=COALESCE(excluded.posted_at,trend_works.posted_at),cover=COALESCE(excluded.cover,trend_works.cover),
+        cover_retry_at=CASE WHEN trend_works.cover_object_id IS NULL AND trend_works.cover_failures>0
+            AND excluded.cover IS NOT NULL AND excluded.cover IS DISTINCT FROM trend_works.cover
+            THEN now() ELSE trend_works.cover_retry_at END,
         commerce=CASE WHEN excluded.commerce='unknown' THEN trend_works.commerce ELSE excluded.commerce END RETURNING xmax=0")
         .bind(t).bind(&w.id).bind(&w.title).bind(&w.author).bind(&w.region).bind(w.duration).bind(w.posted.map(|d|d as f64))
         .bind(&w.cover).bind(w.commerce).fetch_one(&mut *tx).await?;
@@ -237,6 +240,7 @@ async fn run(s: &AppState, t: Uuid, b: Uuid, f: &Filter) -> ApiResult<()> {
     Ok(())
 }
 pub fn spawn(s: AppState) {
+    super::covers::spawn(s.clone());
     tokio::spawn(async move {
         loop {
             if let Err(e) = tick(&s).await {

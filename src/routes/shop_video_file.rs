@@ -76,7 +76,7 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
         Ok(file) => file,
         Err(_) if allow_direct_retry => read(s.media_http.clone()).await?,
         Err(error) => match t.owner {
-            MediaOwner::PotentialWork(id)=>refreshed_poster(&s,t.tenant,id,&client).await?,
+            MediaOwner::PotentialWork(id)=>refreshed_poster(&s,t.tenant,&id.to_string(),&t.url,&client).await?,
             _=>return Err(error),
         },
     };
@@ -90,11 +90,21 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
     Ok(response)
 }
 
+pub(super) async fn fetch_potential_cover(s:&AppState,tenant:Uuid,id:&str,source:&str)->ApiResult<(Response,String)> {
+    let client=super::business_proxy::active_client(s).await?;
+    if cdn_url(source) {
+        if let Ok(file)=super::playback::upstream_file(poster_headers(client.get(source)),None,true).await {
+            return Ok(file);
+        }
+    }
+    refreshed_poster(s,tenant,id,source,&client).await
+}
+
 fn poster_headers(req:reqwest::RequestBuilder)->reqwest::RequestBuilder {
     req.header("referer","https://www.tiktok.com/").header("user-agent","Mozilla/5.0")
         .timeout(std::time::Duration::from_secs(10))
 }
-async fn refreshed_poster(s:&AppState,tenant:Uuid,id:u64,client:&reqwest::Client)->ApiResult<(Response,String)> {
+async fn refreshed_poster(s:&AppState,tenant:Uuid,id:&str,previous:&str,client:&reqwest::Client)->ApiResult<(Response,String)> {
     let missing=||ApiError::not_found("作品封面暂不可用");
     let author: String=sqlx::query_scalar("SELECT author FROM trend_works WHERE tenant_id=$1 AND video_id=$2")
         .bind(tenant).bind(id.to_string()).fetch_optional(&s.pool).await?.ok_or_else(missing)?;
@@ -104,7 +114,7 @@ async fn refreshed_poster(s:&AppState,tenant:Uuid,id:u64,client:&reqwest::Client
         .error_for_status().map_err(|_|missing())?.json::<serde_json::Value>().await.map_err(|_|missing())?;
     let cover=body["thumbnail_url"].as_str().filter(|u|u.len()<=3000 && cdn_url(u)).ok_or_else(missing)?;
     let file=super::playback::upstream_file(poster_headers(client.get(cover)),None,true).await?;
-    sqlx::query("UPDATE trend_works SET cover=$3 WHERE tenant_id=$1 AND video_id=$2").bind(tenant).bind(id.to_string()).bind(cover).execute(&s.pool).await?;
+    sqlx::query("UPDATE trend_works SET cover=$3 WHERE tenant_id=$1 AND video_id=$2 AND cover=$4").bind(tenant).bind(id).bind(cover).bind(previous).execute(&s.pool).await?;
     Ok(file)
 }
 async fn shop_client(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<(reqwest::Client, bool)> {

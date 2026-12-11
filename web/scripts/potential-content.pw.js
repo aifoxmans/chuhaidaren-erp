@@ -4,6 +4,12 @@ async page => {
   const item={video_id:video,title:'Three ways to brew better coffee at home',author:'coffeelab',market:'US',provider:'shortvid',views:12800,shares:305,velocity:850,coverage:60,score:91.2,version:1,age_n:24,share_rate:.0238,commerce:'unknown',posted_at:'2026-12-10T02:30:00Z',observed_at:'2026-12-10T08:30:00Z',duration:27};
   await page.addInitScript(()=>localStorage.setItem('kxx_token','fixture'));
   let analyses=0,collections=0,decision;
+  const source=origin+'/fixture/source-cover',stored=origin+'/fixture/stored-cover';
+  let archived=false,storageOffline=false;
+  await page.route(origin+'/fixture/*-cover',route=>{
+    if(route.request().url()===stored&&storageOffline)return route.fulfill({status:503,body:''});
+    return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="6" height="6"><rect width="6" height="6" fill="#296"/></svg>'});
+  });
   await page.route(origin+'/api/**',async route=>{
     const p=new URL(route.request().url()).pathname,method=route.request().method(); let data=[];
     if(p.endsWith('/shops'))data=[];
@@ -11,7 +17,7 @@ async page => {
     else if(p.endsWith('/business/accounts'))data={configured:false,accounts:[]};
     else if(p.endsWith('/trends/brief'))data='';
     else if(p.endsWith('/potential')&&method==='POST'){collections++;data={id:'batch',status:'ok',cached:true};}
-    else if(p.endsWith('/potential'))data={items:[{...item,decision}]};
+    else if(p.endsWith('/potential'))data={items:[{...item,decision,cover:source,s3_cover_url:archived?stored:undefined}]};
     else if(p.includes('/works/')&&method==='POST'){decision=route.request().postDataJSON().action;data={id:adopt,item};}
     else if(p.includes('/works/'))data={item,observations:[{provider:'shortvid',market:'US',keyword:'coffee',observed_at:item.observed_at,views:12800,shares:305,batch_id:'batch'}]};
     else if(p.endsWith('/analyze')){analyses++;data='对照三个开场，记录 24 小时转发率。';}
@@ -27,6 +33,11 @@ async page => {
   await page.goto(origin+'/trending');
   const title=page.getByRole('button',{name:/Three ways/});await title.waitFor();
   if(collections)throw Error('Opening the ranking triggered a paid search');
+  async function displayed(url){await page.waitForFunction(url=>{const img=document.querySelector('.pc-cover img');return img?.currentSrc===url&&img.naturalWidth===6;},url);}
+  await displayed(source);
+  archived=true;await page.reload();await displayed(stored);
+  storageOffline=true;await page.reload();await displayed(source);
+  storageOffline=false;await page.reload();await displayed(stored);
   await page.screenshot({path:'output/playwright/potential-board.png'});
   await page.getByRole('button',{name:'查询并更新'}).click();await page.getByText('使用半小时内的采集缓存').waitFor();
   await title.click();const panel=page.getByRole('dialog',{name:'作品选题依据'});await panel.waitFor();

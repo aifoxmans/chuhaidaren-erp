@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { imgSrc, request } from './api';
-import { ErrorBox } from './components';
+import { ErrorBox, SafeImg } from './components';
 import { accountName, message, useRemote, type Registry } from './BusinessAccounts';
 import { ReferencePreview } from './StudioMedia';
 import { CopyWorkLink } from './WorkActions';
@@ -44,7 +44,8 @@ export const clipFor = (w: Work) => ({
   shareUrl: workUrl(w),
   author: w.author,
   title: w.title || w.video_id,
-  image: w.poster_url || w.cover || '',
+  image: w.s3_cover_url || w.poster_url || w.cover || '',
+  alternatives: [w.poster_url, w.cover].filter((v): v is string => !!v),
   embedded: true,
 });
 
@@ -621,16 +622,12 @@ export function PotentialContent({
             <button className="pc-tile" key={w.video_id} onClick={() => setSel(w)}>
               <div className="pc-cover">
                 <span>封面暂缺</span>
-                {w.cover && (
-                  <img
-                    src={w.poster_url || imgSrc(w.cover)}
+                {(w.s3_cover_url || w.poster_url || w.cover) && (
+                  <SafeImg
+                    src={imgSrc(w.s3_cover_url || w.poster_url || w.cover)}
+                    fallbackSrcs={[w.poster_url, w.cover].filter((v): v is string => !!v).map(imgSrc)}
                     alt=""
                     loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      const el=e.currentTarget;
-                      if(w.poster_url && !el.dataset.retried && w.cover){el.dataset.retried='1';el.src=imgSrc(w.cover);}else el.style.display='none';
-                    }}
                   />
                 )}
                 {w.duration != null && <small>{w.duration}s</small>}

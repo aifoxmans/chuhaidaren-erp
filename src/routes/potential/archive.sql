@@ -1,6 +1,6 @@
 WITH matching AS (
     SELECT DISTINCT ON (w.video_id)
-        w.video_id,w.title,w.author,w.posted_at,w.cover,o.market,o.provider,o.observed_at,
+        w.video_id,w.title,w.author,w.posted_at,w.cover,w.cover_object_id,o.market,o.provider,o.observed_at,
         b.keyword,o.views,o.shares
     FROM trend_works w
     JOIN trend_observations o USING (tenant_id,video_id)
