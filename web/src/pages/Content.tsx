@@ -8,7 +8,7 @@ import type { AiTask, ContentPost, Creator, ProductDetail, ProductListItem, Shop
 import { ErrorBox, SafeImg, StatusBadge } from '../components';
 import { AiCopyLabel } from '../AiCopyLabel';
 import type { CaptionSource } from '../captionMedia';
-import { MaterialHistory, References, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
+import { MaterialHistory, References, ReferencePreview, VideoPlayer, errorMessage, finishedVideo, generatedFile } from '../StudioMedia';
 import '../studio.css';
 import { useRemote, type BusinessAccount, type Registry } from '../BusinessAccounts';
 import { useStudioHistory } from '../useStudioHistory';
@@ -19,7 +19,7 @@ type Mode = 'ai' | 'upload';
 const modes: [Mode,string][] = [['ai','AI 视频'],['upload','上传视频']];
 const clip = (s: string, length: number) => Array.from(s).slice(0,length).join('');
 
-function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;shops:Shop[];onSelect:(id:string)=>void}) {
+function ProductPicker({ current,shops,onSelect,locked,associated }: {current:ProductDetail|null;shops:Shop[];onSelect:(id:string)=>void;locked:boolean;associated:boolean}) {
   const [open,setOpen] = useState(!current);
   const [shop,setShop] = useState(current?.shop_id || '');
   const [query,setQuery] = useState('');
@@ -29,6 +29,7 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
   const [loading,setLoading] = useState(false);
   const [page,setPage] = useState(1);
   const [total,setTotal] = useState(0);
+  useEffect(()=>{if(current?.id)setOpen(false);},[current?.id]);
   useEffect(()=>{
     if (!open) return;
     let active = true;
@@ -39,16 +40,18 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
     }).catch(e=>{if(active)setError(errorMessage(e));}).finally(()=>{if(active)setLoading(false);}),200);
     return ()=>{active=false;clearTimeout(timer);};
   },[open,shop,query,page,liveOnly]);
-  return <div className="studio-product">
+  return <fieldset className="studio-product" disabled={locked}>
     {current && <SafeImg className="studio-product-photo" src={imgSrc(current.main_image_url)} fallbackSrcs={current.images?.map(imgSrc)} alt=""/>}
     <div className="studio-product-name">
+      {current && <small>创作商品</small>}
       <strong title={current?.title}>{current?.title || '选择创作商品'}</strong>
       {current && <div className="studio-product-meta">
         <span>{shops.find(s=>s.id===current.shop_id)?.shop_name || current.shop_name || '未关联店铺'}</span>
         <span>商品 ID <bdi>{current.tiktok_product_id || '待关联平台'}</bdi></span>
       </div>}
     </div>
-    <button className="btn small" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'收起':current?'更换商品':'选择商品'}</button>
+    {associated && <button type="button" className="studio-clear-product" aria-label="移除创作商品" title="移除创作商品" onClick={()=>{onSelect('');setOpen(true);}}>×</button>}
+    <button type="button" className="btn small" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'收起列表':current?'更换商品':'选择商品'}</button>
     {open && <div className="studio-picker"><div className="studio-inputs"><label>店铺<select className="input" value={shop} onChange={e=>{setShop(e.target.value);setPage(1);}}>
       <option value="">全部店铺</option>{shops.map(s=><option key={s.id} value={s.id}>{s.shop_name}</option>)}</select></label>
       <label>商品范围<select className="input" value={liveOnly?'live':'all'} onChange={e=>{setLiveOnly(e.target.value==='live');setPage(1);}}><option value="live">仅在售商品</option><option value="all">全部商品</option></select></label>
@@ -60,13 +63,13 @@ function ProductPicker({ current,shops,onSelect }: {current:ProductDetail|null;s
         </button>)}</div>}
       {total>12 && <div className="studio-page-controls"><button disabled={page<=1} onClick={()=>setPage(n=>n-1)}>上一页</button>{page} / {Math.ceil(total/12)}<button disabled={page*12>=total} onClick={()=>setPage(n=>n+1)}>下一页</button></div>}
     </div>}
-  </div>;
+  </fieldset>;
 }
 
 export default function Content() {
   const [params,setParams] = useSearchParams();
-  const traffic=params.get('flow')==='traffic';
   const id = params.get('product') || '';
+  const traffic = !id;
   const registry=useRemote<Registry>(traffic?'/api/business/accounts':'');
   const [product,setProduct] = useState<ProductDetail|null>(null);
   const [shops,setShops] = useState<Shop[]>([]);
@@ -79,6 +82,7 @@ export default function Content() {
   const [syncing,setSyncing] = useState(true);
   const [catalogStatus,setCatalogStatus]=useState('');
   const [configured,setConfigured] = useState(false);
+  const [settingsReady,setSettingsReady] = useState(false);
   const commerceHistory=useStudioHistory(id,'shoppable',!traffic);
   const trafficHistory=useStudioHistory('','traffic',traffic);
   const {tasks,refresh}=traffic?trafficHistory:commerceHistory;
@@ -88,7 +92,8 @@ export default function Content() {
     setError('');let active=true;
     const onError = (e:unknown)=>{if(active)setError(errorMessage(e));};
     api.shops().then(s=>{if(active)setShops(s);}).catch(onError);
-    api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError);
+    api.aiSettings().then(s=>{if(active){setModel(s.video_model);setConfigured(!!(s.has_api_key && s.base_url));}}).catch(onError)
+      .finally(()=>{if(active)setSettingsReady(true);});
 
     return ()=>{active=false;};
   },[reload]);
@@ -121,45 +126,60 @@ export default function Content() {
     return ()=>clearInterval(timer);
   },[pending,refresh]);
   const activeProduct=product?.id===id ? product : null;
-  const shared={shops,creators,model,models,catalogSource,configured,catalogStatus,syncing,
-    sync:()=>setCatalogRevision(i=>i+1),onSelect:(product:string)=>setParams(prev=>{prev.set('product',product);return prev;})};
+  const shared={shops,creators,model,models,catalogSource,configured,catalogStatus,syncing,settingsReady,
+    sync:()=>setCatalogRevision(i=>i+1),onSelect:(product:string)=>setParams(prev=>{
+      prev.delete('flow');
+      if(product)prev.set('product',product);else prev.delete('product');
+      return prev;
+    })};
   return <div className="creation-studio">
     <header className="edit-head studio-heading">
       <h1 className="page-title">创作发布</h1>
       <Link className="btn" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link>
     </header>
-    <div className="studio-flow-switch" role="group" aria-label="创作模式">
-      <button aria-pressed={!traffic} onClick={()=>{if(traffic)setParams(prev=>{prev.delete('flow');return prev;});}}>带货模式</button>
-      <button aria-pressed={traffic} onClick={()=>{if(!traffic)setParams(prev=>{prev.set('flow','traffic');return prev;});}}>流量模式</button>
-    </div>
     {(registry.error || creatorList.error) && <ErrorBox message={registry.error || creatorList.error || ''}/>}
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {!traffic && id && !activeProduct && !productError && <p role="status">正在加载关联商品…</p>}
-    {(!id || activeProduct || productError) && <Studio key={activeProduct?.id || 'new'} active={!traffic} product={activeProduct}
-      traffic={false} accounts={[]} {...shared} {...commerceHistory} historyError={commerceHistory.error}/>}
-    <Studio key="traffic" active={traffic} product={null} traffic accounts={registry.data?.accounts || []}
-      {...shared} {...trafficHistory} historyError={trafficHistory.error}/>
+    <Studio product={activeProduct} traffic={traffic} accounts={registry.data?.accounts || []}
+      {...shared} {...(traffic ? trafficHistory : commerceHistory)} historyError={(traffic ? trafficHistory : commerceHistory).error}/>
   </div>;
 }
 
 interface StudioProps {
-  active:boolean; traffic:boolean; accounts:BusinessAccount[];
+  traffic:boolean; accounts:BusinessAccount[]; settingsReady:boolean;
   sync:()=>void; syncing:boolean;catalogStatus:string;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
   onSelect:(id:string)=>void; refresh:()=>Promise<void>; historyError:string;
   scope:ReturnType<typeof useStudioHistory>['scope'];
 }
-function SelectedTrend({id,onRemove,onScript,onMaterial,locked}:{id:string;onRemove:()=>void;onScript:(a:Adoption)=>void;onMaterial:(a:Adoption)=>void;locked:boolean}){
+function SelectedTrend({id,onRemove,onScript,onMaterial,onReady,locked}:{id:string;onRemove:()=>void;onScript:(a:Adoption)=>void;onMaterial:(a:Adoption)=>void;onReady?:(a:Adoption)=>void;locked:boolean}){
   const result=useRemote<Adoption>(trendsRoot+'/adoptions/'+encodeURIComponent(id)),a=result.data;
-  return <div className="pc-brief"><strong>{a?.item.title||result.error||'读取选题…'}</strong><div className="pc-line">{a&&<><span>{a.item.market} · 采用时评分 {a.item.score??'—'}</span><button className="btn small" disabled={locked} onClick={()=>onScript(a)}>将参考写入脚本</button><button className="btn small" disabled={locked} onClick={()=>onMaterial(a)}>使用已获授权的原片</button></>}<button className="btn small" disabled={locked} onClick={onRemove}>移除选题</button></div></div>;
+  const [preview,setPreview]=useState(false);
+  useEffect(()=>{if(a && onReady)onReady(a);},[a,onReady]);
+  const cover=a && clipFor(a.item);
+  return <article className="studio-selected-trend">
+    {cover && <button type="button" className="studio-selected-poster" aria-label={'预览已选参考 '+cover.title} onClick={()=>setPreview(true)}>
+      {cover.image && <SafeImg src={imgSrc(cover.image)} fallbackSrcs={cover.alternatives.map(imgSrc)} alt=""/>}<span aria-hidden="true">▶</span></button>}
+    <div><small>已选参考{a && ' · '+a.item.market}</small><strong>{a?.item.title||result.error||'读取选题…'}</strong>
+      {a && <div className="studio-trend-actions"><button type="button" disabled={locked} onClick={()=>onScript(a)}>将参考写入脚本</button>
+        <button type="button" disabled={locked} onClick={()=>onMaterial(a)}>使用已获授权的原片</button></div>}</div>
+    <button type="button" className="studio-clear-product" disabled={locked} aria-label="移除选题" onClick={onRemove}>×</button>
+    {preview && cover && <ReferencePreview item={cover} onClose={()=>setPreview(false)}/>}</article>;
 }
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({active,product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,settingsReady,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [params,setParams]=useSearchParams();
   const trendIds=params.getAll('trend');
-  function selectTrends(ids:string[]){setParams(prev=>{prev.delete('trend');for(const id of new Set(ids))prev.append('trend',id);return prev;},{replace:true});}
+  const [sourcesOpen,setSourcesOpen]=useState(true);
+  const appliedRemix=useRef('');
+  const selectedWorks=useRef(new Map<string,string>());
+  function selectTrends(ids:string[]){setParams(prev=>{
+    prev.delete('trend');for(const id of new Set(ids))prev.append('trend',id);
+    if(!ids.includes(prev.get('remix') || ''))prev.delete('remix');
+    return prev;
+  },{replace:true});}
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
@@ -175,7 +195,9 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   const [file,setFile] = useState<File>();
   const [caption,setCaption] = useState(product ? clip(product.title,2200) : '');
   const [anchor,setAnchor] = useState(product ? clip(product.title,30) : '');
-  const [creator,setCreator] = useState('');
+  const [businessAccount,setBusinessAccount] = useState('');
+  const [shopCreator,setShopCreator] = useState('');
+  const [creator,setCreator] = traffic ? [businessAccount,setBusinessAccount] as const : [shopCreator,setShopCreator] as const;
   const [allow,setAllow]=useState(true);
   const [precheck,setPrecheck] = useState(true);
   const [materialError,setMaterialError] = useState('');
@@ -184,6 +206,16 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   const [success,setSuccess] = useState('');
   const [submitted,setSubmitted] = useState('');
   const requestId = useRef(crypto.randomUUID());
+  const lastProduct=useRef(product);
+  useEffect(()=>{
+    if(!product && !traffic)return;
+    const previous=lastProduct.current;
+    if(product?.id===previous?.id)return;
+    lastProduct.current=product;
+    setCaption(value=>!value || value===clip(previous?.title || '',2200) ? clip(product?.title || '',2200) : value);
+    setAnchor(value=>!value || value===clip(previous?.title || '',30) ? clip(product?.title || '',30) : value);
+    setTaskId('');setSubmitError('');requestId.current=crypto.randomUUID();
+  },[product,traffic]);
   const genKey = useRef({payload:'',id:crypto.randomUUID()});
   const task = tasks.find(t=>t.id===taskId);
   const archive = taskId ? posts.find(p=>p.payload?.mode==='ai' && p.payload.ai_task_id===taskId) : undefined;
@@ -243,13 +275,14 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   const [adopting,setAdopting]=useState(false);
   async function remixTrend(w:Work){
     if(locked||adopting||trendIds.length>=12)return;
+    if(trendIds.some(id=>selectedWorks.current.get(id)===w.video_id)){remix(clipFor(w));return;}
     setAdopting(true);
     try{
       const adoption=await trendSend<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:'创作发布复刻参考'});
       selectTrends([...trendIds,adoption.id]);remix(clipFor(w));
     }catch(e){setMaterialError(errorMessage(e));}finally{setAdopting(false);}
   }
-  function remix(ref:StudioReference) {
+  function remix(ref:StudioReference,focus=true) {
     if (locked) return;
     const plan=video.planReference(ref);
     const instructions=ref.prompt?.trim();
@@ -259,7 +292,7 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
     let tail=scriptBody;
     if (!remixSource && scriptBody) tail=scriptBody.startsWith(nextPrefix) ? scriptBody.slice(nextPrefix.length) : '\n\n'+scriptBody;
     setMode('ai');
-    requestAnimationFrame(()=>writing.current?.focus());
+    if(focus)requestAnimationFrame(()=>writing.current?.focus());
     if(nextPrefix.length+tail.length>4000){setRemixNotice('加入复刻提示后超出 4000 字，请缩短脚本后再复刻。');return;}
     if(plan.mode)video.setMode(plan.mode);
     video.setDraft(plan.assets);
@@ -287,19 +320,37 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
     setMaterialError('');setSubmitError('');
   }
 
-  if(!active)return null;
+  const candidates=<PotentialContent key={product?.id || 'traffic'} compact productTitle={product?.title}
+    market={shops.find(s=>s.id===product?.shop_id)?.region} account={traffic?creator:''}
+    onRemix={remixTrend} adoptionLocked={locked||adopting||trendIds.length>=12}
+    onAdopt={a=>selectTrends([...new Set([...trendIds,a.id])])}/>;
+  const potential=<>
+    {trendIds.map(id=><SelectedTrend key={id} id={id} locked={locked} onReady={a=>{
+      selectedWorks.current.set(id,a.item.video_id);
+      if(id!==params.get('remix') || !settingsReady || (syncing && !models.length) || appliedRemix.current===id || locked)return;
+      appliedRemix.current=id;remix(clipFor(a.item),false);
+    }} onRemove={()=>selectTrends(trendIds.filter(v=>v!==id))} onMaterial={a=>remix(clipFor(a.item))} onScript={a=>{
+      const text=[a.item.title,a.reason,workUrl(a.item)].filter(Boolean).join(' · ');
+      if(prompt.length+text.length+2>4000){setMaterialError('加入参考将超出 4000 字，请先缩短脚本。');return;}
+      setScriptBody(old=>[old,text].filter(Boolean).join('\n\n'));setMode('ai');
+    }}/>)}
+    {trendIds.length ? <details className="studio-reference-filters"><summary>浏览其他潜力作品</summary>{candidates}</details> : candidates}
+  </>;
   return <div className="studio-layout">
+    <section className="studio-card studio-sources">
+      <button type="button" className="studio-sources-head" aria-expanded={sourcesOpen} aria-controls="studio-sources-body" onClick={()=>setSourcesOpen(!sourcesOpen)}>
+        <strong>商品与参考视频</strong><span>{traffic?'流量作品':'带货作品'}</span><b aria-hidden="true">{sourcesOpen?'⌃':'⌄'}</b>
+      </button>
+      <div className="studio-sources-body" id="studio-sources-body" hidden={!sourcesOpen}>
+        <div className="studio-source-product"><ProductPicker current={product} shops={shops} associated={!traffic} locked={locked} onSelect={onSelect}/>
+          <small className="studio-product-hint">{traffic?'可选。关联商品后按带货作品创作。':'移除商品可切换为流量作品。'}</small></div>
+        <div className="studio-source-references"><h2>推荐参考视频</h2>
+          <References potential={potential} traffic={traffic} accounts={accounts}
+            marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
+        </div>
+      </div>
+    </section>
     <div className="studio-main">
-      {!traffic && <ProductPicker current={product} shops={shops} onSelect={onSelect}/>}
-      {trendIds.map(id=><SelectedTrend key={id} id={id} locked={locked} onRemove={()=>selectTrends(trendIds.filter(v=>v!==id))} onMaterial={a=>remix(clipFor(a.item))} onScript={a=>{
-        const text=[a.item.title,a.reason,workUrl(a.item)].filter(Boolean).join(' · ');
-        if(prompt.length+text.length+2>4000){setMaterialError('加入参考将超出 4000 字，请先缩短脚本。');return;}
-        setScriptBody(old=>[old,text].filter(Boolean).join('\n\n'));setMode('ai');
-      }}/>)}
-      <References potential={<PotentialContent compact productTitle={product?.title} market={shops.find(s=>s.id===product?.shop_id)?.region} account={traffic?creator:''}
-        onRemix={locked||adopting||trendIds.length>=12?undefined:remixTrend} adoptionLocked={locked||adopting||trendIds.length>=12}
-        onAdopt={a=>selectTrends([...new Set([...trendIds,a.id])])}/>} traffic={traffic} accounts={accounts} marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
-
       <section className="studio-card studio-editor" aria-labelledby="studio-editor-title">
         <header className="studio-section-head">
           <h2 id="studio-editor-title">创作编辑器</h2>

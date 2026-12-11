@@ -38,6 +38,7 @@ type Observation = {
 };
 export type Detail = { item: Work; observations: Observation[] };
 const label = (f: Filter) => [f.market, f.keyword || '地区热门', f.days + ' 天'].join(' · ');
+const studioRemixUrl = (id: string) => '/content?' + new URLSearchParams({trend:id, remix:id});
 export const clipFor = (w: Work) => ({
   url: 'https://www.tiktok.com/player/v1/' + w.video_id,
   videoId: w.video_id,
@@ -157,7 +158,7 @@ export function WorkDetail({
         if (onAdopt) {
           onAdopt({ ...a, reason });
           onClose();
-        } else navigate('/content?flow=traffic&trend=' + a.id);
+        } else navigate(studioRemixUrl(a.id));
       } else {
         onChange();
         setNotice(actions[action]);
@@ -184,7 +185,7 @@ export function WorkDetail({
           </div>
           <h3>{w.title || '未提供标题'}</h3>
           <div className="pc-line">
-            {onRemix && <button className="btn teal" onClick={()=>{onRemix(w);onClose();}}>复刻</button>}
+            {onRemix && <button className="btn teal" disabled={adoptionLocked} onClick={()=>{onRemix(w);onClose();}}>复刻</button>}
             <button className="btn" onClick={() => setPreview(true)}>
               预览视频
             </button>
@@ -261,7 +262,7 @@ export function WorkDetail({
               AI 拆解
             </button>
             <button className="btn teal" disabled={!!busy || adoptionLocked} onClick={() => decide('adopt')}>
-              用于创作
+              {onAdopt ? '用于创作' : '复刻创作'}
             </button>
           </div>
           {analysis && (
@@ -305,7 +306,7 @@ export function WorkDetail({
           <p role="status">{notice}</p>
         </div>
       </div>
-      {preview && <ReferencePreview item={clipFor(w)} onRemix={onRemix?()=>{onRemix(w);setPreview(false);onClose();}:undefined} onClose={() => setPreview(false)} />}
+      {preview && <ReferencePreview item={clipFor(w)} locked={adoptionLocked} onRemix={onRemix?()=>{onRemix(w);setPreview(false);onClose();}:undefined} onClose={() => setPreview(false)} />}
     </>
   );
 }
@@ -325,6 +326,17 @@ export function PotentialContent({
   account?: string;
 }) {
   const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const [openingWork,setOpeningWork]=useState('');
+  async function startRemix(w: Work) {
+    if(openingWork)return;
+    setOpeningWork(w.video_id);setStatus('');
+    try {
+      const a=await send<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:'潜力热榜复刻创作'});
+      navigate(studioRemixUrl(a.id));
+    } catch(e) {setStatus(message(e));}
+    finally {setOpeningWork('');}
+  }
   const extracted = compact ? [] : params.getAll('term').slice(0,8);
   const [terms, setTerms] = useState(extracted);
   const [draft, setDraft] = useState<Filter>(() => ({
@@ -448,9 +460,7 @@ export function PotentialContent({
       (!decision || w.decision === decision) && (!related || topicMatches(w.title, productTerms).length > 0),
   );
   const refresh = () => setVersion((v) => v + 1);
-  return (
-    <section className="pc-board">
-      <form
+  const filters = <form
         className="pc-controls"
         onSubmit={(e) => {
           e.preventDefault();
@@ -611,12 +621,15 @@ export function PotentialContent({
             </button>
           </div>
         </details>
-      </form>
+      </form>;
+  return (
+    <section className={compact ? 'pc-board pc-studio-board' : 'pc-board'}>
+      {compact ? <details className="studio-reference-filters"><summary>筛选参考作品 · {f.market}</summary>{filters}</details> : filters}
       {!compact && <Brief onChange={setBrief} />}
       {productTitle && (
         <label className="pc-brief pc-context">
           <input type="checkbox" checked={related} onChange={(e) => setRelated(e.target.checked)} />{' '}
-          只看与当前商品名称有共同关键词的作品
+                  仅看商品相关作品
         </label>
       )}
       <ErrorBox message={items.error || saved.error || ''} />
@@ -633,6 +646,7 @@ export function PotentialContent({
           </h3>
         </div>
         {!compact && <Link to={'/data?section=trends&market=' + f.market}>数据台账 ↗</Link>}
+        {compact && <Link to={'/trending?market='+f.market} target="_blank" rel="noreferrer">查看热榜 ↗</Link>}
       </header>
       {!items.data && !items.error ? (
         <p>正在读取已存作品…</p>
@@ -683,7 +697,11 @@ export function PotentialContent({
                   <em>简报命中 · {topicMatches(w.title, briefTerms).slice(0, 3).join(' / ')}</em>
                 )}
               </div>
-            </button>{onRemix&&<button type="button" className="pc-remix" disabled={adoptionLocked} aria-label={'复刻 '+(w.title||w.video_id)} onClick={()=>onRemix(w)}>复刻</button>}</div>
+            </button><button type="button" className="pc-remix" disabled={adoptionLocked || !!openingWork}
+              aria-label={(compact?'复刻 ':'复刻创作 ')+(w.title||w.video_id)}
+              onClick={()=>compact ? onRemix?.(w) : void startRemix(w)}>
+              {compact?'复刻':openingWork===w.video_id?'正在打开…':'复刻创作'}
+            </button></div>
           ))}
         </div>
       )}

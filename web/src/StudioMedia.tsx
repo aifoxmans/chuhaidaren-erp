@@ -120,13 +120,7 @@ type ReferenceProps = {potential:React.ReactNode; traffic:boolean; marketShop?:s
 type ReferenceGroup = 'product' | 'market' | 'account';
 
 export function References(props: ReferenceProps) {
-  const [open,setOpen]=useState(false);
-  return <section className="studio-card studio-reference-disclosure">
-    <button type="button" className="studio-disclosure" aria-expanded={open} onClick={()=>setOpen(!open)}>
-      <strong>推荐参考视频</strong><span>{open?'收起':'展开'} <b aria-hidden="true">{open?'⌃':'⌄'}</b></span>
-    </button>
-    {open && <ReferenceGroups key={props.product?.id} {...props}/>}
-  </section>;
+  return <ReferenceGroups key={props.product?.id || (props.traffic?'traffic':'loading')} {...props}/>;
 }
 
 function ReferenceGroups(props: ReferenceProps) {

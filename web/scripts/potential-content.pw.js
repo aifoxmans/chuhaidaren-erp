@@ -3,7 +3,7 @@ async page => {
   const origin='http://127.0.0.1:5173',video='7351234567890123456',adopt='19bbde95-3398-447e-8ecd-9b96a75a68dd';
   const item={video_id:video,title:'Three ways to brew better coffee at home',author:'coffeelab',market:'US',provider:'shortvid',views:12800,shares:305,velocity:850,coverage:60,score:91.2,version:1,age_n:24,share_rate:.0238,commerce:'unknown',posted_at:'2026-12-10T02:30:00Z',observed_at:'2026-12-10T08:30:00Z',duration:27};
   await page.addInitScript(()=>localStorage.setItem('kxx_token','fixture'));
-  let analyses=0,collections=0,decision;
+  let analyses=0,collections=0,decision,resolutions=0;
   const source=origin+'/fixture/source-cover',stored=origin+'/fixture/stored-cover';
   let archived=false,storageOffline=false;
   await page.route(origin+'/fixture/*-cover',route=>{
@@ -21,17 +21,20 @@ async page => {
     else if(p.includes('/works/')&&method==='POST'){decision=route.request().postDataJSON().action;data={id:adopt,item};}
     else if(p.includes('/works/'))data={item,observations:[{provider:'shortvid',market:'US',keyword:'coffee',observed_at:item.observed_at,views:12800,shares:305,batch_id:'batch'}]};
     else if(p.endsWith('/analyze')){analyses++;data='对照三个开场，记录 24 小时转发率。';}
-    else if(p.includes('/adoptions/'))data={id:adopt,item,reason:'近六小时持续增长'};
+    else if(p.includes('/adoptions/'))data={id:adopt,item:{...item,s3_cover_url:stored},reason:'近六小时持续增长'};
     else if(p.endsWith('/archive'))data={total:1,items:[item]};
     else if(p.endsWith('/report'))data={batches:[],experiments:[],notes:[],decisions:[],outcomes:[]};
-    else if(p.endsWith('/video-models'))data={models:[]};
+    else if(p.endsWith('/video-models'))data={models:[{id:'muse-video',modes:['reference'],ratios:['9:16'],resolutions:['720p'],durations:[15],images:3,videos:1,audio:0,frames:1,total:4}]};
+    else if(p.endsWith('/resolve-video')){resolutions++;data={url:origin+'/original.mp4'};}
+    else if(p.endsWith('/products'))data={items:[{id:'kettle',title:'Coffee kettle',main_image_url:stored}],total:1};
+    else if(p.endsWith('/products/kettle'))data={id:'kettle',title:'Coffee kettle',main_image_url:stored,images:[],skus:[]};
     else if(p.endsWith('/settings'))data={};
     else if(p.includes('/assets')||p.includes('/tasks')||p.includes('/products'))data={items:[],total:0};
     await route.fulfill({json:{code:0,data}}).catch(()=>{});
   });
   await page.setViewportSize({width:1440,height:960});
   await page.goto(origin+'/trending');
-  const title=page.getByRole('button',{name:/Three ways/});await title.waitFor();
+  const title=page.locator('.pc-tile').filter({hasText:item.title});await title.waitFor();
   if(collections)throw Error('Opening the ranking triggered a paid search');
   async function displayed(url){await page.waitForFunction(url=>{const img=document.querySelector('.pc-cover img');return img?.currentSrc===url&&img.naturalWidth===6;},url);}
   await displayed(source);
@@ -45,14 +48,29 @@ async page => {
   await panel.getByText('查看系统提示词').click();await panel.getByText('查看其他输入').click();
   await panel.getByRole('button',{name:'确认并请求 AI'}).click();await panel.getByText('对照三个开场，记录 24 小时转发率。').waitFor();
   await page.screenshot({path:'output/playwright/potential-evidence.png'});
-  await panel.getByRole('button',{name:'用于创作'}).click();await page.waitForURL('**/content?flow=traffic&trend=*');
+  await panel.getByRole('button',{name:'复刻创作',exact:true}).waitFor();
+  await panel.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.getByRole('button',{name:'复刻创作 '+item.title}).click();await page.waitForURL('**/content?trend=*&remix=*');
   await page.getByRole('button',{name:'将参考写入脚本'}).waitFor();
-  const shelf=page.getByRole('button',{name:/推荐参考视频/});await shelf.click();
   const groups=page.locator('.studio-reference-groups button');
   if(await groups.first().textContent()!=='潜力内容参考'||await groups.first().getAttribute('aria-pressed')!=='true')throw Error('Wrong default reference source');
-  await page.getByRole('button',{name:'复刻 '+item.title,exact:true}).click();
-  await page.getByText(/复刻提示已置于脚本开头/).waitFor();
-  if(!(await page.locator('#studio-prompt').inputValue()).includes(video))throw Error('Source video is missing from the remix prompt');
+  await page.waitForFunction(()=>document.querySelector('#studio-prompt')?.value.startsWith('参考 @视频1 ') && !document.querySelector('#studio-prompt').value.includes('/player/'));
+  await page.getByRole('heading',{name:'预发流量作品信息'}).waitFor();
+  await page.locator('#studio-prompt').press('End');await page.locator('#studio-prompt').pressSequentially(' custom script');
+  await page.getByRole('button',{name:'Coffee kettle'}).click();
+  await page.getByRole('heading',{name:'预发带货作品信息'}).waitFor();
+  await page.getByRole('img',{name:'图片 1/3'}).waitFor();
+  await page.getByRole('img',{name:'视频 1/1'}).waitFor();
+  await page.getByRole('button',{name:'预览已选参考 '+item.title}).waitFor();
+  if(!(await page.locator('#studio-prompt').inputValue()).endsWith(' custom script') || resolutions!==1)throw Error('Selecting the product lost the remix or extracted it twice');
+  await page.locator('.studio-sources').screenshot({path:'output/playwright/studio-sources-desktop.png'});
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.studio-sources').screenshot({path:'output/playwright/studio-sources-mobile.png'});
+  if(await page.locator('.studio-sources').evaluate(el=>el.scrollWidth>el.clientWidth+1))throw Error('Mobile sources overflow');
+  await page.getByRole('button',{name:'移除创作商品'}).click();
+  await page.getByRole('heading',{name:'预发流量作品信息'}).waitFor();
+  await page.getByRole('img',{name:'图片 0/3'}).waitFor();
+  await page.getByRole('img',{name:'视频 1/1'}).waitFor();
   await page.goto(origin+'/data?section=trends');await page.getByRole('button',{name:'采集与成本'}).click();await page.getByText('暂无采集记录').waitFor();
   await page.getByRole('button',{name:'选题与效果'}).click();await page.getByRole('heading',{name:'运营周复盘'}).waitFor();
   await page.setViewportSize({width:390,height:844});await page.goto(origin+'/trending');await title.waitFor();await page.screenshot({path:'output/playwright/potential-mobile.png'});
