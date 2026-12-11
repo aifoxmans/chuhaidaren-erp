@@ -83,7 +83,7 @@ impl Filter {
         Ok(self)
     }
 }
-async fn cards(s: &AppState, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Value>> {
+async fn cards(db: &mut sqlx::PgConnection, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Value>> {
     Ok(sqlx::query_scalar(include_str!("ranked.sql"))
         .bind(t)
         .bind(&f.market)
@@ -99,7 +99,7 @@ async fn cards(s: &AppState, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Val
         .bind(&f.provider)
         .bind(f.author.trim().trim_start_matches('@').to_lowercase())
         .bind(f.product_terms.split('|').map(str::trim).filter(|s|!s.is_empty()).map(str::to_lowercase).collect::<Vec<_>>())
-        .fetch_all(&s.pool)
+        .fetch_all(db)
         .await?)
 }
 #[derive(Default, Deserialize)]
@@ -154,7 +154,7 @@ fn add_poster(s: &AppState, tenant: Uuid, w: &mut Value) {
     }
 }
 pub async fn list(State(s): State<AppState>, u: AuthUser, Query(f): Query<Filter>) -> Output {
-    let mut items = cards(&s, u.tenant_id, &f.checked()?, "").await?;
+    let mut items = cards(&mut *s.pool.acquire().await?, u.tenant_id, &f.checked()?, "").await?;
     for item in &mut items {
         add_poster(&s, u.tenant_id, item);
     }
@@ -194,7 +194,7 @@ pub async fn detail(
     Path(id): Path<String>,
     Query(f): Query<Filter>,
 ) -> Output {
-    let mut item = cards(&s, u.tenant_id, &f.checked()?, &id)
+    let mut item = cards(&mut *s.pool.acquire().await?, u.tenant_id, &f.checked()?, &id)
         .await?
         .pop()
         .ok_or_else(|| ApiError::not_found("未找到该市场作品"))?;
@@ -226,7 +226,7 @@ pub async fn decide(
         ..Default::default()
     }
     .checked()?;
-    let snap = cards(&s, u.tenant_id, &f, &id)
+    let snap = cards(&mut *s.pool.acquire().await?, u.tenant_id, &f, &id)
         .await?
         .pop()
         .ok_or_else(|| ApiError::not_found("未找到参考作品"))?;
@@ -338,7 +338,37 @@ pub async fn admin(State(s): State<AppState>, u: AuthUser) -> Output {
     let budgets: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(b) FROM trend_budgets b")
         .fetch_all(&s.pool)
         .await?;
-    Ok(ok(json!({"configured":keys,"budgets":budgets})))
+    let enabled: bool = sqlx::query_scalar("SELECT auto_probe_enabled FROM trend_collection_settings")
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(ok(json!({"configured":keys,"budgets":budgets,"auto_probe_enabled":enabled})))
+}
+
+// Serialize enrollment and claims with an administrator changing the platform policy.
+async fn auto_probe_enabled(tx: &mut sqlx::PgConnection) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar("SELECT auto_probe_enabled FROM trend_collection_settings FOR SHARE")
+        .fetch_one(tx)
+        .await?)
+}
+
+#[derive(Deserialize)]
+pub struct AutoProbeSetting {
+    enabled: bool,
+}
+pub async fn set_auto_probe(State(s): State<AppState>, u: AuthUser, Json(p): Json<AutoProbeSetting>) -> Output {
+    u.require_platform_admin()?;
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("UPDATE trend_collection_settings SET auto_probe_enabled=$1")
+        .bind(p.enabled)
+        .execute(&mut *tx)
+        .await?;
+    if !p.enabled {
+        sqlx::query("UPDATE trend_probes SET state='cancelled' WHERE state='waiting'")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(ok(p.enabled))
 }
 #[derive(Deserialize)]
 pub struct Key {

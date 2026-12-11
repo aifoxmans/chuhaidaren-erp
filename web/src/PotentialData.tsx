@@ -35,6 +35,7 @@ interface Trial {
   arm: string;
   total: number;
   complete: number;
+  cancelled: number;
   overlap: number;
   median_growth?: number;
 }
@@ -271,6 +272,7 @@ export function PotentialData() {
                             </td>
                             <td>
                               {x.complete} / {x.total}
+                              {x.cancelled > 0 && <small className="muted">（已取消 {x.cancelled}）</small>}
                             </td>
                             <td>{x.overlap}</td>
                             <td>{count(x.median_growth)}</td>

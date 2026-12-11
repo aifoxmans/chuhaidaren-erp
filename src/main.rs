@@ -92,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/trends/analyze", post(routes::potential::analyze))
         .route("/trends/report", get(routes::potential::report).post(routes::potential::review))
         .route("/trends/admin", get(routes::potential::admin))
+        .route("/trends/admin/auto-probe", put(routes::potential::set_auto_probe))
         .route("/trends/admin/key", put(routes::potential::key))
         .route("/trends/admin/budget", put(routes::potential::budget))
         .route("/platform-storage",get(media_store::get).put(media_store::save))

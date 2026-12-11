@@ -18,6 +18,43 @@
 .pc-settings form + form {
   margin-top: 14px;
 }
+.pc-probe-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  margin: 12px 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--pc-line);
+  border-radius: 8px;
+}
+.pc-probe-setting > div { flex: 1 1 320px; }
+.pc-probe-setting p { margin: 4px 0 0; color: #506463; font-size: 13px; line-height: 1.6; }
+.pc-probe-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--pc-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.pc-probe-switch > span {
+  display: flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: #657674;
+}
+.pc-probe-switch > span::after { content: ''; width: 14px; height: 14px; border-radius: 50%; background: white; }
+.pc-probe-switch[aria-checked='true'] > span { justify-content: flex-end; background: var(--pc-teal); }
+.pc-probe-switch:disabled { opacity: .6; cursor: default; }
 .pc-line,
 .pc-head {
   display: flex;

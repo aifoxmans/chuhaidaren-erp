@@ -2,10 +2,16 @@ use super::*;
 use chrono::{DateTime, Utc};
 
 pub(super) async fn probe(s: &AppState) -> ApiResult<()> {
+    let mut tx = s.pool.begin().await?;
+    if !auto_probe_enabled(&mut tx).await? {
+        tx.commit().await?;
+        return Ok(());
+    }
     let next:Option<(Uuid,Uuid,String,String,i32,String,Value)>=sqlx::query_as("WITH due AS (SELECT batch_id,video_id,hours FROM trend_probes WHERE state='waiting' AND due_at<=now() ORDER BY due_at FOR UPDATE SKIP LOCKED LIMIT 1)
         UPDATE trend_probes p SET due_at=now()+interval '20 minutes',attempts=attempts+1 FROM due,trend_batches b
         WHERE (p.batch_id,p.video_id,p.hours)=(due.batch_id,due.video_id,due.hours) AND b.id=p.batch_id RETURNING p.batch_id,b.tenant_id,b.market,p.video_id,p.hours,b.keyword,p.evidence")
-        .fetch_optional(&s.pool).await?;
+        .fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
     let Some((parent, t, market, id, hours, keyword, ev)) = next else {
         return Ok(());
     };
@@ -80,7 +86,8 @@ pub(super) async fn probe(s: &AppState) -> ApiResult<()> {
         .await?;
         checked
     };
-    sqlx::query("UPDATE trend_probes SET state=CASE WHEN $4::bigint IS NOT NULL THEN 'done' WHEN attempts>=3 THEN 'missing' ELSE 'waiting' END,final_views=$4,observed_at=now() WHERE batch_id=$1 AND video_id=$2 AND hours=$3")
+    // A result already in flight can count, but a failed attempt must not revive a cancelled retry.
+    sqlx::query("UPDATE trend_probes SET state=CASE WHEN $4::bigint IS NOT NULL THEN 'done' WHEN attempts>=3 THEN 'missing' ELSE 'waiting' END,final_views=$4,observed_at=now() WHERE batch_id=$1 AND video_id=$2 AND hours=$3 AND (state='waiting' OR (state='cancelled' AND $4 IS NOT NULL))")
         .bind(parent).bind(id).bind(hours).bind(result.ok()).execute(&s.pool).await?;
     Ok(())
 }
@@ -174,6 +181,7 @@ pub(super) async fn report(s: &AppState, t: Uuid) -> ApiResult<Value> {
         'tasks',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'status',p.status,'product',p.product_id_external,'public_at',p.trend_public_at,'account',COALESCE(b.account_id,p.creator_id),'inbox',b.status='SEND_TO_USER_INBOX',
         'metrics',(SELECT COALESCE(jsonb_agg(to_jsonb(o)-'post_id' ORDER BY hours),'[]') FROM trend_outcomes o WHERE o.post_id=p.id))), '[]') FROM content_posts p LEFT JOIN business_posts b ON b.studio_post_id=p.id WHERE p.tenant_id=d.tenant_id AND p.payload->'trend_refs' ? d.id::text)) FROM trend_decisions d WHERE d.tenant_id=$1 ORDER BY d.created_at DESC LIMIT 100").await?;
     let experiments=read("SELECT jsonb_build_object('batch',b.id,'keyword',b.keyword,'market',b.market,'at',b.started_at,'arm',arm,'total',count(*),'complete',count(p.final_views),
+        'cancelled',count(*) FILTER (WHERE p.state='cancelled'),
         'overlap',count(*) FILTER (WHERE p.arms @> ARRAY['score','views']::text[]),
         'median_growth',percentile_cont(0.5) WITHIN GROUP(ORDER BY p.final_views-(p.evidence->>'views')::bigint) FILTER(WHERE p.final_views>=(p.evidence->>'views')::bigint))
         FROM trend_probes p JOIN trend_batches b ON b.id=p.batch_id CROSS JOIN unnest(p.arms) arm WHERE b.tenant_id=$1 AND p.hours=24 GROUP BY b.id,arm ORDER BY b.started_at DESC LIMIT 120").await?;

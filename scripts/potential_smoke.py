@@ -71,3 +71,26 @@ def run(first, other, request, sql):
     assert get("/report")["decisions"][0]["item"]["video_id"] == video
     assert get("/report", other["token"])["decisions"] == []
     assert request(root + "/analyze", "POST", {"system":"s","input":"i","confirmed":False}, token)[0] == 400
+
+    policy = root + "/admin/auto-probe"
+    assert request(policy, "PUT", {"enabled": False}, token)[0] == 403
+    sql(f"UPDATE users SET is_platform_admin=true WHERE id='{other['user']['id']}'")
+    admin = request("/api/auth/login", "POST", {
+        "email": other["user"]["email"], "password": "ci-only-password"
+    })[1]["data"]["token"]
+    sql(f"UPDATE users SET is_platform_admin=false WHERE id='{other['user']['id']}'")
+    assert get("/admin", admin)["auto_probe_enabled"] is True
+    sql(f"""INSERT INTO trend_probes(batch_id,video_id,evidence,arms,hours,due_at,state,attempts,final_views)
+        VALUES ('{first_batch}','{video}','{{}}',ARRAY['score'],6,now(),'done',1,1200),
+               ('{first_batch}','{video}','{{}}',ARRAY['score'],24,now()+interval '1 hour','waiting',1,NULL),
+               ('{next_batch}','{video}','{{}}',ARRAY['sample'],6,now()+interval '6 hours','waiting',0,NULL)""")
+    for enabled in (False, True):
+        status, result = request(policy, "PUT", {"enabled": enabled}, admin)
+        assert status == 200 and result["data"] is enabled, result
+        assert get("/admin", admin)["auto_probe_enabled"] is enabled
+        assert sql(f"SELECT count(*) FROM trend_probes WHERE batch_id IN ('{first_batch}','{next_batch}') AND state='cancelled'") == '2'
+        assert sql(f"SELECT final_views FROM trend_probes WHERE batch_id='{first_batch}' AND hours=6") == '1200'
+        status, search = request(root + "/potential", "POST", {"market":"US","keyword":"coffee"}, token)
+        assert status == 200 and search["data"]["cached"], search
+        trial = next(row for row in get("/report")["experiments"] if row["batch"] == first_batch)
+        assert trial["cancelled"] == 1 and trial["complete"] == 0
