@@ -47,6 +47,12 @@ async page => {
   await page.screenshot({path:'output/playwright/potential-evidence.png'});
   await panel.getByRole('button',{name:'用于创作'}).click();await page.waitForURL('**/content?flow=traffic&trend=*');
   await page.getByRole('button',{name:'将参考写入脚本'}).waitFor();
+  const shelf=page.getByRole('button',{name:/推荐参考视频/});await shelf.click();
+  const groups=page.locator('.studio-reference-groups button');
+  if(await groups.first().textContent()!=='潜力内容参考'||await groups.first().getAttribute('aria-pressed')!=='true')throw Error('Wrong default reference source');
+  await page.getByRole('button',{name:'复刻 '+item.title,exact:true}).click();
+  await page.getByText(/复刻提示已置于脚本开头/).waitFor();
+  if(!(await page.locator('#studio-prompt').inputValue()).includes(video))throw Error('Source video is missing from the remix prompt');
   await page.goto(origin+'/data?section=trends');await page.getByRole('button',{name:'采集与成本'}).click();await page.getByText('暂无采集记录').waitFor();
   await page.getByRole('button',{name:'选题与效果'}).click();await page.getByRole('heading',{name:'运营周复盘'}).waitFor();
   await page.setViewportSize({width:390,height:844});await page.goto(origin+'/trending');await title.waitFor();await page.screenshot({path:'output/playwright/potential-mobile.png'});

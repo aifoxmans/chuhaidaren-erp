@@ -86,8 +86,20 @@ pub async fn enqueue(
     Path(id): Path<Uuid>,
     Json(b): Json<Submit>,
 ) -> Output {
-    let snapshot:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('skus',COALESCE((SELECT jsonb_agg(to_jsonb(k) ORDER BY k.created_at,k.id) FROM product_skus k WHERE k.product_id=p.id),'[]'::jsonb)) FROM products p WHERE p.tenant_id=$1 AND p.id=$2")
+    let mut snapshot:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('skus',COALESCE((SELECT jsonb_agg(to_jsonb(k) ORDER BY k.created_at,k.id) FROM product_skus k WHERE k.product_id=p.id),'[]'::jsonb)) FROM products p WHERE p.tenant_id=$1 AND p.id=$2")
         .bind(u.tenant_id).bind(id).fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("商品不存在"))?;
+    if !snapshot["images"]
+        .as_array()
+        .is_some_and(|gallery| gallery.iter().any(|v| image_url(v).is_some()))
+    {
+        if let Some(gallery) = ["main_images", "images"]
+            .iter()
+            .filter_map(|k| snapshot["raw_payload"][*k].as_array())
+            .find(|a| !a.is_empty())
+        {
+            snapshot["images"] = json!(gallery.iter().filter_map(image_url).collect::<Vec<_>>());
+        }
+    }
     let images = pictures(&snapshot);
     let request = b.request_id.unwrap_or_else(Uuid::new_v4);
     let job:Option<Uuid>=sqlx::query_scalar("INSERT INTO product_copy_jobs(tenant_id,source_id,request_id,snapshot,images) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id")
@@ -208,7 +220,7 @@ async fn finish(s: &AppState, j: &Job, images: &[Picture]) -> ApiResult<()> {
             .and_then(|u| links.get(u).copied())
             .map(str::to_owned)
     };
-    let gallery: Vec<_> = p["images"]
+    let mut gallery: Vec<_> = p["images"]
         .as_array()
         .into_iter()
         .flatten()
@@ -217,6 +229,10 @@ async fn finish(s: &AppState, j: &Job, images: &[Picture]) -> ApiResult<()> {
     p["main_image_url"] = json!(mapped(&p["main_image_url"])
         .or_else(|| gallery.first().cloned())
         .unwrap_or_default());
+    if let Some(main) = p["main_image_url"].as_str().filter(|u| !u.is_empty()) {
+        gallery.retain(|url| url != main);
+        gallery.insert(0, main.to_owned());
+    }
     p["images"] = json!(gallery);
     if let Some(skus) = p["skus"].as_array_mut() {
         for sku in skus {

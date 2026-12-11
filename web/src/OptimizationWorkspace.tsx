@@ -35,8 +35,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
       const [c, r] = await Promise.all([api.optimizeContext(id,true), api.optimizeRecords(id)]);
       if (current()) {
         setCtx(c);setRecords(r.items);
-        const saved=r.items.find(row=>['draft','confirmed'].includes(row.status)&&row.after && row.before.title===c.product.title && row.before.description===c.product.description);
-        setDraft(saved?.after?{id:saved.id,...saved.after,usedWords:saved.after.used_words??[],notes:saved.after.notes??''}:{id:'',title:c.product.title,description:c.product.description,usedWords:[],notes:''});
+        setDraft({id:'',title:c.product.title,description:c.product.description,usedWords:[],notes:''});
         if(c.product.scope==='site')void api.optimizeContext(id).then(full=>{if(current())setCtx(old=>old?{...old,official:full.official}:old);}).catch(()=>{});
       }
     } catch (e) { if (current()) setError(e instanceof Error ? e.message : '加载失败'); }
@@ -117,6 +116,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
   const words = [...new Set((seo?.products ?? []).flatMap(p => (p.seo_words ?? []).map(w => w.text)).filter(Boolean))];
   const officialErrors = Object.entries((ctx.official.errors ?? {}) as Record<string, string>);
   const draftCount = records.filter(r => ['draft', 'confirmed'].includes(r.status)).length;
+  const recentDraft=records.find(r=>r.after && ['draft','confirmed'].includes(r.status) && r.before.title===ctx.product.title && r.before.description===ctx.product.description);
   const busy = !!pending;
   return <div className="optimization-workspace">
     <div className="workspace-eyebrow">商品管理 / {site ? 'TikTok 站点商品' : '本地商品'}</div>
@@ -124,7 +124,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     <ErrorBox message={error} />{message && <div className="alert success" role="status">{message}</div>}
     <ProductPreviewLayout key={id} version={draft?.id || dirty ? '优化稿' : '当前商品'} preview={phone}>
     <section className="card optimization-brief">
-      <div className="workspace-section-heading"><h2>商品文案</h2><div className="workspace-actions"><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link><button className="btn primary" disabled={busy} onClick={()=>{if(canReplace())setReview(true);}}>{pending === 'generate' ? 'AI 生成中…' : draft?.id ? '重新生成优化稿' : '生成 AI 优化稿'}</button></div></div>
+      <div className="workspace-section-heading"><h2>商品文案</h2><div className="workspace-actions">{recentDraft && draft?.id!==recentDraft.id && <button className="btn small" disabled={busy} onClick={()=>resume(recentDraft)}>继续上次草稿</button>}<Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link><button className="btn primary" disabled={busy} onClick={()=>{if(canReplace())setReview(true);}}>{pending === 'generate' ? 'AI 生成中…' : draft?.id ? '重新生成优化稿' : '生成 AI 优化稿'}</button></div></div>
       <details className="optimization-settings"><summary>优化要求与平台建议</summary>
       <AiCopyLabel id={'extra-' + id} label="补充要求" scope={id} value={extra} onApply={setExtra} context={copyContext} disabled={busy}/>
       <textarea id={'extra-' + id} className="input" rows={2} value={extra} disabled={busy} onChange={e => setExtra(e.target.value)} placeholder="例如：突出送礼场景，保留尺寸和材质，使用商品销售地区的语言。" />

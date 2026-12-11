@@ -492,7 +492,7 @@ export function PotentialContent({
           </label>
           <button className="btn teal">筛选已存作品</button>
           <button type="button" className="btn" disabled={!!batch || submitting} onClick={collect}>
-            查询并更新
+            {terms.length&&!draft.keyword.trim()?`按 ${terms.length} 个词查询并更新`:'查询并更新'}
           </button>
         </div>
         <details>
