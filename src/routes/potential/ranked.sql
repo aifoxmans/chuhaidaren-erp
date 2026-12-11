@@ -36,6 +36,9 @@ WITH latest AS (
  FROM cohorts c LEFT JOIN scores s USING(video_id)
  WHERE ($9<>'' AND c.video_id=$9 OR $9='' AND
   (c.posted_at>=now()-make_interval(days=>$4) OR c.posted_at IS NULL) AND
+  (cardinality($14::text[])=0 OR EXISTS (SELECT 1 FROM unnest($14::text[]) AS term(word)
+     WHERE strpos(lower(c.title),term.word)>0 OR EXISTS (SELECT 1 FROM trend_observations o JOIN trend_batches b ON b.id=o.batch_id
+       WHERE o.tenant_id=$1 AND o.market=$2 AND o.video_id=c.video_id AND b.keyword=term.word))) AND
   ($3='' OR strpos(lower(c.title),$3)>0 OR EXISTS(SELECT 1 FROM trend_observations o JOIN trend_batches b ON b.id=o.batch_id
      WHERE o.tenant_id=$1 AND o.market=$2 AND o.video_id=c.video_id AND b.keyword=$3)) AND
   ($5::bigint=0 OR c.views >= $5) AND ($6=0 OR c.duration >= $6) AND ($7=0 OR c.duration <= $7) AND

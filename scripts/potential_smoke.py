@@ -22,6 +22,8 @@ def run(first, other, request, sql):
       ('{tenant}','{video}','{first_batch}','US','shortvid',now()-interval '6 hours',1000,20),
       ('{tenant}','{video}','{next_batch}','US','shortvid',now(),2200,60)""")
     entry, = get("/potential?market=US&keyword=coffee&min_views=2000")["items"]
+    assert [w["video_id"] for w in get("/potential?market=US&product_terms=unmatched%7Ccoffee")["items"]]==[video]
+    assert not get("/potential?market=US&product_terms=unmatched%7Cmissing")["items"]
     assert entry["score"] == 100 and entry["coverage"] == 60 and 199 < entry["velocity"] < 201, entry
     assert not get("/potential", other["token"])["items"]
     old = '7351234567890123457'

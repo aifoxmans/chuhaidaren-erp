@@ -318,3 +318,6 @@ pub async fn img_proxy(
     )
         .into_response())
 }
+
+pub mod listing_copy;
+pub mod product_copy;

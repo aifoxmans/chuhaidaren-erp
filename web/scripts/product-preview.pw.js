@@ -72,13 +72,16 @@ async page => {
   await rail.getByText(copy.title, { exact: true }).waitFor();
   await page.getByLabel('优化标题', { exact: true }).fill('Unsaved copy');
   await rail.getByText('Unsaved copy', { exact: true }).waitFor();
-  const description = page.getByLabel('优化描述（HTML）', { exact: true });
+  await page.getByRole('textbox',{name:'编辑商品描述'}).fill('可视化编辑测试');
+  await rail.getByText('可视化编辑测试',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'编辑 HTML 源码'}).click();
+  const description = page.locator('textarea.optimization-description-input');
   const html = '<p><strong>Changed description</strong><img src="' + backup + '"></p>';
   await description.fill(html);
   await rail.getByRole('button', { name: '详情描述' }).click();
   await rail.getByText('Changed description', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'AI 优化 · 优化描述（HTML）' }).click();
-  const suggestion = page.getByRole('dialog', { name: 'AI 优化 · 优化描述（HTML）' });
+  await page.getByRole('button', { name: 'AI 优化 · 商品描述' }).click();
+  const suggestion = page.getByRole('dialog', { name: 'AI 优化 · 商品描述' });
   await suggestion.locator('.copy-original').getByText('Changed description',{exact:true}).waitFor();
   await suggestion.getByLabel('系统提示词',{exact:true}).waitFor();
   await suggestion.getByRole('textbox',{name:'参考项内容 1',exact:true}).waitFor();
@@ -91,7 +94,7 @@ async page => {
   await suggestion.getByText(/已保存，下次/).waitFor();
   await suggestion.getByRole('button',{name:'关闭建议'}).click();
   await page.getByLabel('优化标题',{exact:true}).fill('Fresh title');
-  await page.getByRole('button',{name:'AI 优化 · 优化描述（HTML）'}).click();
+  await page.getByRole('button',{name:'AI 优化 · 商品描述'}).click();
   await suggestion.getByLabel('系统提示词',{exact:true}).waitFor();
   if(rewrites!==0)throw Error('Saving preferences, cancelling or reopening sent a rewrite');
   await suggestion.getByRole('button',{name:'确认并优化'}).click();

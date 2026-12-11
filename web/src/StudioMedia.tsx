@@ -116,7 +116,7 @@ export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioRefer
   </dialog>;
 }
 
-type ReferenceProps = {traffic:boolean; marketShop?:string; accounts:BusinessAccount[]; product: ProductDetail | null; onRemix:(r:StudioReference)=>void; locked:boolean};
+type ReferenceProps = {potential:React.ReactNode; traffic:boolean; marketShop?:string; accounts:BusinessAccount[]; product: ProductDetail | null; onRemix:(r:StudioReference)=>void; locked:boolean};
 type ReferenceGroup = 'product' | 'market' | 'account';
 
 export function References(props: ReferenceProps) {
@@ -130,12 +130,19 @@ export function References(props: ReferenceProps) {
 }
 
 function ReferenceGroups(props: ReferenceProps) {
-  const [group,setGroup] = useState<ReferenceGroup>(props.traffic?(props.accounts.some(a=>a.ready&&a.scopes.includes('video.list'))?'account':'market'):'product');
-  return <ReferenceShelf key={group} {...props} group={group} setGroup={setGroup}/>;
+  const [group,setGroup] = useState<ReferenceGroup | 'potential'>('potential');
+  return <div className="studio-shelf">
+    <div className="seg-ctrl studio-reference-groups" aria-label="参考视频来源">
+      <button type="button" aria-pressed={group==='potential'} className={group==='potential'?'active':''} onClick={()=>setGroup('potential')}>潜力内容参考</button>
+      {props.traffic ? <button type="button" aria-pressed={group==='account'} className={group==='account'?'active':''} onClick={()=>setGroup('account')}>账号热门作品</button> : <button type="button" aria-pressed={group==='product'} className={group==='product'?'active':''} onClick={()=>setGroup('product')}>当前商品</button>}
+      <button type="button" aria-pressed={group==='market'} className={group==='market'?'active':''} disabled={!props.product?.shop_id && !props.marketShop} onClick={()=>setGroup('market')}>市场热榜</button>
+    </div>
+    {group==='potential'?props.potential:<ReferenceShelf key={group} {...props} group={group}/>}
+  </div>;
 }
 
-function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketShop,accounts}: ReferenceProps & {
-  group: ReferenceGroup; setGroup:(g:ReferenceGroup)=>void;
+function ReferenceShelf({product,onRemix,locked,group,marketShop,accounts}: ReferenceProps & {
+  group: ReferenceGroup;
 }) {
   const [accountId,setAccountId]=useState('');
   const eligible=accounts.filter(a=>a.ready && a.scopes.includes('video.list'));
@@ -265,10 +272,6 @@ function ReferenceShelf({product,onRemix,locked,group,setGroup,traffic,marketSho
           {dir === 1 ? '→' : '←'}
         </button>)}</div>}
     </header>
-    <div className="seg-ctrl studio-reference-groups" aria-label="参考视频来源">
-      {traffic ? <button type="button" aria-pressed={group==='account'} className={group==='account'?'active':''} onClick={()=>setGroup('account')}>账号热门作品</button> : <button type="button" aria-pressed={group==='product'} className={group==='product'?'active':''} onClick={()=>setGroup('product')}>当前商品</button>}
-      <button type="button" aria-pressed={group==='market'} className={group==='market'?'active':''} disabled={!product?.shop_id && !marketShop} onClick={()=>setGroup('market')}>市场热榜</button>
-    </div>
     {group==='account' && eligible.length>0 && <div><label htmlFor="studio-reference-account">参考账号 </label><AccountPicker id="studio-reference-account" label="参考账号" value={account?.id || ''} onChange={setAccountId} options={eligible.map(businessOption)}/></div>}
     {refs.length > 0 && <div ref={rail} className="studio-references">{refs.map(r =>
       <article className="studio-reference-card" key={r.url}>

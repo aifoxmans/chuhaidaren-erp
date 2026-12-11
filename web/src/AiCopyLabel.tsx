@@ -20,7 +20,7 @@ export function visibleCopy(html: string) {
   return (template.content.textContent || '').trim();
 }
 
-function prepare(value: string, html: boolean) {
+export function prepare(value: string, html: boolean) {
   if (!html) return { parts: [value], apply: (parts: string[]) => parts[0] };
   const template = document.createElement('template');
   template.innerHTML = DOMPurify.sanitize(value);

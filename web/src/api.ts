@@ -913,12 +913,12 @@ export const api = {
   financeWithdrawals: (shopId: string) =>
     request<unknown>(`/api/finance/withdrawals?shop_id=${shopId}`),
 
-  optimizeContext: (id: string) =>
+  optimizeContext: (id: string, local=false) =>
     request<{
       product: { id: string; title: string; description: string; model_description?:string; status: string; scope: string; tiktok_product_id: string | null };
       official: Record<string, unknown>;
-    }>(`/api/products/${id}/optimize/context`),
-  optimizeGenerate: (id:string,body:{confirmed:true;system_prompt:string;reference_inputs:Record<string,string>},signal:AbortSignal) =>
+    }>(`/api/products/${id}/optimize/context${local?"?local=true":""}`),
+  optimizeGenerate: (id:string,body:{confirmed:true;system_prompt:string;reference_inputs:Record<string,string>;template_html?:string},signal:AbortSignal) =>
     request<{
       record_id: string;
       after: { title: string; description: string };
@@ -1009,8 +1009,8 @@ export const api = {
     quality?: string;
   }) => request<SiteProductsResult>(`/api/products${qs(params)}`),
   product: (id: string) => request<ProductDetail>(`/api/products/${id}`),
-  cloneProduct: (id: string) =>
-    api.post<{ id: string; status: string }>(`/api/products/${id}/clone`, {}),
+  cloneProduct: (id: string, request_id: string) =>
+    api.post<{ id: string }>(`/api/products/${id}/clone`, {request_id}),
   editProduct: (
     id: string,
     body: {
