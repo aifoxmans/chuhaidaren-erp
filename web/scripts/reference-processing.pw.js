@@ -3,6 +3,20 @@ async page=>{
   const origin='http://127.0.0.1:5173';
   await page.goto(origin);
   await page.route(origin+'/__test-video',r=>r.fulfill({path:'web/scripts/fixtures/portrait-audio.mp4',contentType:'video/mp4'}));
+  let relays = 0;
+  const stalled = 'https://fixture.tokcdn.com/original.mp4';
+  await page.route(stalled, () => {});
+  await page.route(origin+'/api/references/video-file', r => {
+    if (r.request().postDataJSON().url !== stalled) throw Error('Unexpected relay request');
+    relays++;
+    return r.fulfill({path:'web/scripts/fixtures/portrait-audio.mp4',contentType:'video/mp4'});
+  });
+  const recovered = await page.evaluate(async url => {
+    const {readOriginal, inspectVideo} = await import('/src/referenceVideo.ts');
+    const signal = AbortSignal.timeout(15000);
+    return inspectVideo(await readOriginal(url, signal), signal);
+  }, stalled);
+  if (relays !== 1 || !recovered.has_audio) throw Error('Stalled CDN must fall back to a readable original');
   const calls=[];
   await page.route('**/api/references/video-objects?*',async r=>{
     const q=new URL(r.request().url()).searchParams, size=r.request().postDataBuffer().length;

@@ -14,8 +14,14 @@ export interface ArchivedVideo extends VideoInfo {
 }
 
 export async function readOriginal(url: string, signal: AbortSignal): Promise<Blob> {
+  const firstByte = new AbortController();
+  const host = new URL(url, location.href).hostname;
+  const canRelay = /(^|[.])(tokcdn|tiktokcdn(?:-us|-eu)?|tiktokv|byteoversea|muscdn)[.]com$/i.test(host);
+  const timer = canRelay ? window.setTimeout(() => firstByte.abort(), 8000) : undefined;
   try {
-    const r = await fetch(url, { signal:AbortSignal.any([signal,AbortSignal.timeout(90000)]), credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const directSignal = AbortSignal.any([signal, firstByte.signal, AbortSignal.timeout(90000)]);
+    const r = await fetch(url, { signal: directSignal, credentials: 'omit', referrerPolicy: 'no-referrer' })
+      .finally(() => window.clearTimeout(timer));
     if (r.ok && !r.headers.get('content-type')?.startsWith('text/')) return await r.blob();
   } catch {
     signal.throwIfAborted();
