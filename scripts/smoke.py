@@ -72,6 +72,16 @@ def sql(statement):
 sql(f"INSERT INTO products (id, tenant_id, title) VALUES ('{product}', '{tenant}', 'CI product');"
     f"INSERT INTO product_skus (id, product_id, price_sale, stock) VALUES ('{sku}', '{product}', 10, 5);")
 token = first["token"]
+manual_id=str(uuid4())
+sql(f"INSERT INTO products(id,tenant_id,title,desc_html) VALUES('{manual_id}','{tenant}','Manual','<h2>Old</h2>')")
+manual_path=f'/api/products/{manual_id}/optimize/records'
+manual_body={'title':'Manual review','description':'<h2>New</h2><ul><li>Detail</li></ul>','original_title':'Manual','original_description':'<h2>Old</h2>'}
+assert request(manual_path,'POST',manual_body,other['token'])[0]==404
+assert request(manual_path,'POST',{**manual_body,'original_title':'Outdated'},token)[0]==400
+manual_record=request(manual_path,'POST',manual_body,token)[1]['data']['id']
+assert request(f'/api/products/{manual_id}',token=token)[1]['data']['desc_html']=='<h2>Old</h2>'
+saved=next(r for r in request(manual_path,token=token)[1]['data']['items'] if r['id']==manual_record)
+assert saved['after']['description']==manual_body['description']
 from potential_smoke import run as run_potential_checks
 run_potential_checks(first, other, request, sql)
 from business_smoke import run as run_business_checks
