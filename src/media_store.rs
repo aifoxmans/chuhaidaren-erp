@@ -512,6 +512,15 @@ pub async fn store(s: &AppState, tenant: Uuid, mime: &str, bytes: Bytes) -> ApiR
     Err(unavailable("存储对象已过期，请再次提交素材"))
 }
 
+/// Link suitable for gateways that can only issue plain GET requests.
+pub async fn delivery_url(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<Option<String>> {
+    let obj:Object=sqlx::query_as("SELECT * FROM media_objects WHERE tenant_id=$1 AND id=$2 AND committed")
+        .bind(tenant).bind(id).fetch_optional(&s.pool).await?.ok_or_else(||ApiError::not_found("找不到参考素材"))?;
+    let auth=grant(&s.media_http,&settings(s).await?,&obj,"GET").await?;
+    auth.request(&s.media_http,Method::GET)?;
+    Ok(auth.headers.is_empty().then_some(auth.url))
+}
+
 async fn download(http: &Client, c: &Settings, o: &Object) -> ApiResult<Vec<u8>> {
     let auth = grant(http, c, o, "GET").await?;
     let mut resp = auth

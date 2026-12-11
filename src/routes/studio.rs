@@ -254,6 +254,7 @@ async fn generate_task(
         }
         return Ok(ok(json!({"id":id})));
     }
+    let mut delivery_assets=input.assets.clone();
     if let Some(mode) = &input.mode {
         let models = super::video_catalog_store::saved(&state,user.tenant_id,&settings).await?;
         let (base, _) = super::video_catalog::split_id(&model);
@@ -264,17 +265,29 @@ async fn generate_task(
         if !variant.durations.contains(&input.duration) {
             return Err(ApiError::bad("该分辨率的上游模型不支持所选时长"));
         }
+        for asset in &mut delivery_assets {
+            if let Some(id) = asset.url.strip_prefix("studio-object:") {
+                let object = Uuid::parse_str(id).map_err(|_|ApiError::bad("参考素材编号无效"))?;
+                let duration:Option<f64> = sqlx::query_scalar("SELECT duration_seconds FROM studio_reference_videos r JOIN media_objects m ON m.id=r.object_id WHERE m.tenant_id=$1 AND m.committed AND r.object_id=$2")
+                    .bind(user.tenant_id).bind(object).fetch_optional(&state.pool).await?;
+                let max=variant.capabilities.max_reference_video_seconds.or_else(||variant.durations.iter().max().map(|n|u16::from(*n))).unwrap_or(0);
+                if asset.kind!="video" || !duration.is_some_and(|d|d<=f64::from(max)) {return Err(ApiError::bad("参考视频不可用或超出当前模型时长上限，请重新处理"));}
+                asset.url=match crate::media_store::delivery_url(state,user.tenant_id,object).await? {
+                    Some(url)=>url,None=>super::materials::object_link(state,user.tenant_id,object).await?.0
+                };
+            }
+        }
         model = variant.model.clone();
         profile.check(
             mode,
             &input.ratio,
             &input.resolution,
             input.duration,
-            &input.assets,
+            &delivery_assets,
         )?;
         if input.first_frame.is_some()
             || input.last_frame.is_some()
-            || input.assets.iter().any(|a| !web_url(&a.url))
+            || delivery_assets.iter().any(|a| !web_url(&a.url))
         {
             return Err(ApiError::bad("素材地址无效"));
         }
@@ -363,7 +376,7 @@ async fn generate_task(
         }
     }
     if let Some(mode) = &input.mode {
-        video_models::apply_assets(&mut payload, super::video_catalog::split_id(&model).0, mode, &input.assets);
+        video_models::apply_assets(&mut payload, super::video_catalog::split_id(&model).0, mode, &delivery_assets);
     }
     match ai::submit_task(state, &settings, "video", payload).await {
         Ok(remote) => {
@@ -464,7 +477,7 @@ pub(super) async fn download_generation(
     ))
 }
 
-async fn read_video_file(request: reqwest::RequestBuilder) -> ApiResult<Vec<u8>> {
+pub(super) async fn read_video_file(request: reqwest::RequestBuilder) -> ApiResult<Vec<u8>> {
     let mut r = request
         .timeout(std::time::Duration::from_secs(120))
         .send()

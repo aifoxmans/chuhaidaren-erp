@@ -760,6 +760,7 @@ export type MediaKind = 'image' | 'video' | 'audio';
 export interface VideoAsset { kind: MediaKind; url: string }
 export interface VideoVariant { model:string; resolution:string; durations:number[]; capabilities?:VideoCapabilities }
 export interface VideoCapabilities {
+  max_reference_video_seconds?:number;
   modes:VideoMode[]; frames:number; images:number; videos:number; audio:number; total:number;
   requires_visual?:boolean; limit_sources?:string[]; reference_doc?:string;
   minimum?:[number,number,number]; video_edit?:{min_images:number;max_images:number};

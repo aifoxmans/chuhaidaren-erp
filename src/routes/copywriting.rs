@@ -130,16 +130,19 @@ pub async fn preferences(
     validate_key(&q.key)?;
     let stored:Option<(String,Value)>=sqlx::query_as("SELECT system_prompt,context_changes FROM copy_preferences WHERE tenant_id=$1 AND user_id=$2 AND field_key=$3")
         .bind(user.tenant_id).bind(user.user_id).bind(&q.key).fetch_optional(&s.pool).await?;
-    let default_prompt = if q.key == "product|listing" {
+    let default_prompt = if q.key.starts_with("trend-terms|") {
+        super::potential::product_terms::PROMPT
+    } else if q.key == "product|listing" {
         super::optimize::LISTING_PROMPT
     } else if q.key.starts_with("caption|") {
         super::captions::CAPTION_PROMPT
     } else {
         DEFAULT_PROMPT
     };
+    let saved=stored.is_some();
     let (system, changes) = stored.unwrap_or_else(|| (default_prompt.to_owned(), json!({})));
     Ok(crate::error::ok(
-        json!({"default_prompt":default_prompt,"system_prompt":system,"changes":changes}),
+        json!({"saved":saved,"default_prompt":default_prompt,"system_prompt":system,"changes":changes}),
     ))
 }
 
@@ -150,7 +153,7 @@ pub async fn save_preferences(
 ) -> ApiResult<Json<Value>> {
     validate_key(&p.key)?;
     validate_prompt(&p.system_prompt)?;
-    let max_value = if p.key == "product|listing" {
+    let max_value = if p.key == "product|listing" || p.key.starts_with("trend-terms|") {
         24000
     } else {
         2000

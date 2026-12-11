@@ -5,7 +5,7 @@ import { ErrorBox, SafeImg } from './components';
 import { accountName, message, useRemote, type Registry } from './BusinessAccounts';
 import { ReferencePreview } from './StudioMedia';
 import { CopyWorkLink } from './WorkActions';
-import { useDialog } from './hooks';
+import { createPortal } from 'react-dom';
 import {
   actions,
   commercial,
@@ -45,6 +45,7 @@ export const clipFor = (w: Work) => ({
   shareUrl: workUrl(w),
   author: w.author,
   title: w.title || w.video_id,
+  prompt: w.sound ? "参考作品已登记音轨："+w.sound : undefined,
   image: w.s3_cover_url || w.poster_url || w.cover || '',
   alternatives: [w.poster_url, w.cover].filter((v): v is string => !!v),
   embedded: true,
@@ -122,8 +123,7 @@ export function WorkDetail({
   onAdopt?: (a: Adoption) => void;
   onRemix?: (work:Work) => void; adoptionLocked?:boolean;
 }) {
-  const navigate = useNavigate(),
-    panel = useDialog(true, onClose);
+  const navigate = useNavigate();
   const data = useRemote<Detail>(snapshot ? '' : root + '/works/' + w.video_id + '?market=' + w.market);
   const [preview, setPreview] = useState(false),
     [reason, setReason] = useState(''),
@@ -139,6 +139,7 @@ export function WorkDetail({
       {
         title: w.title,
         account_brief: brief,
+        matched_terms:w.matched_terms, recorded_sound:w.sound,
         views: w.views,
         shares: w.shares,
         velocity: w.velocity,
@@ -169,10 +170,9 @@ export function WorkDetail({
       setBusy('');
     }
   }
-  return (
+  return createPortal(
     <>
-      <div className="sc-drawer-mask" onClick={onClose} />
-      <div className="sc-drawer pc-drawer" ref={panel} aria-label="作品选题依据">
+      <div className="sc-drawer pc-drawer" role="dialog" aria-label="作品选题依据">
         <div className="sc-drawer-head">
           <strong>作品选题依据</strong>
           <button className="btn" onClick={onClose} aria-label="关闭">
@@ -306,8 +306,8 @@ export function WorkDetail({
           <p role="status">{notice}</p>
         </div>
       </div>
-      {preview && <ReferencePreview item={clipFor(w)} locked={adoptionLocked} onRemix={onRemix?()=>{onRemix(w);setPreview(false);onClose();}:undefined} onClose={() => setPreview(false)} />}
-    </>
+      {preview && <ReferencePreview item={clipFor(w)} locked={adoptionLocked} onRemix={onRemix?()=>onRemix(w):undefined} onClose={() => setPreview(false)} />}
+    </>,document.body
   );
 }
 
@@ -332,7 +332,7 @@ export function PotentialContent({
     if(openingWork)return;
     setOpeningWork(w.video_id);setStatus('');
     try {
-      const a=await send<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:'潜力热榜复刻创作'});
+      const a=await send<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:['潜力热榜复刻创作',w.matched_terms?.length?'命中 '+w.matched_terms.join(' / '):''].filter(Boolean).join(' · ').slice(0,380)});
       navigate(studioRemixUrl(a.id));
     } catch(e) {setStatus(message(e));}
     finally {setOpeningWork('');}
@@ -690,6 +690,8 @@ export function PotentialContent({
                   {commercial[w.commerce]}
                   {w.decision ? ' · ' + actions[w.decision] : ''}
                 </span>
+                {!!w.matched_terms?.length && <em>命中 · {w.matched_terms.join(' / ')}</em>}
+                {w.sound && <span>♫ {w.sound}</span>}
                 {productTitle && topicMatches(w.title, productTerms).length > 0 && (
                   <em>商品名称命中 · {topicMatches(w.title, productTerms).slice(0, 3).join(' / ')}</em>
                 )}

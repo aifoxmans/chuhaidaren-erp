@@ -2,7 +2,7 @@ import { CopyWorkLink, sourceWorkLink } from './WorkActions';
 import { useEffect, useRef, useState } from 'react';
 import { api, imgSrc, type PublishMaterial, type WorkAsset } from './api';
 import { SafeImg } from './components';
-import { useDialog } from './hooks';
+import { useDockedPreview } from './PreviewDock';
 import { PhoneFrame } from './PhonePreview';
 import { rankingSourceUrl } from './ranking';
 import { MaterialIcon } from './StudioMaterialTile';
@@ -100,15 +100,10 @@ export function WorkPhone({work}:{work:WorkAsset}) {
 }
 
 export function WorkPreview({ work, onClose }: { work: WorkAsset; onClose: () => void }) {
-  const panel = useDialog(true, onClose);
-
-  return <div className="modal-mask work-preview-mask" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <div ref={panel} className="work-preview-panel" aria-labelledby="work-preview-title">
-      <header><h2 id="work-preview-title">素材手机预览</h2>
-        <CopyWorkLink url={sourceWorkLink(work.url)}/><button type="button" className="studio-dialog-close" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button>
-      </header>
-      <WorkPhone work={work}/>
-      <footer title={work.title}>{work.title || '无标题素材'}</footer>
-    </div>
-  </div>;
+  useDockedPreview(work.source+work.id,<div className="work-preview-panel">
+    <header><h2>素材手机预览</h2><CopyWorkLink url={sourceWorkLink(work.url)}/></header>
+    <WorkPhone key={work.source+work.id} work={work}/>
+    <footer title={work.title}>{work.title || '无标题素材'}</footer>
+  </div>,onClose,"素材手机预览");
+  return null;
 }

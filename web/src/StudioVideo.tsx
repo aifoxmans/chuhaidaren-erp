@@ -1,8 +1,9 @@
+import { prepareReference, readOriginal, type ArchivedVideo } from './referenceVideo';
 import { CopyWorkLink, sourceWorkLink } from './WorkActions';
 import { useEffect, useRef, useState } from 'react';
 import { closestCenter, DndContext, KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import { imgSrc } from './api';
+import { imgSrc, request } from './api';
 import { VideoModelPicker } from './VideoModelPicker';
 import type { AiTask, MediaKind, ProductDetail, VideoAsset, VideoMode, VideoProfile } from './api';
 import { SafeImg } from './components';
@@ -18,7 +19,7 @@ const fileTypes = {
   video:'video/mp4,video/quicktime,video/webm',
   audio:'audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/aac',
 };
-type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'; lookupError?:string};
+type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'; lookupError?:string; revision?:string; originalUrl?:string; originalFile?:Blob; archived?:ArchivedVideo; preparedCap?:number; failedCap?:number; status?:string; storedId?:string};
 interface ReferencePlan {
   assets:DraftAsset[]|null;
   videoKey?:string;
@@ -102,31 +103,57 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     const needed=profile?.minimum?.[i] || 0;
     return assets.filter(a=>a.kind===kind).length<needed ? [`${kindNames[kind]}至少 ${needed} ${kind==='image'?'张':'段'}`] : [];
   }).join('、') : '';
-  const pending = assets.find(a=>a.reference && !a.url);
-
-  const unresolved=assets.find(a=>a.reference && !a.url && !a.lookup);
+  const referenceCap=profile?.max_reference_video_seconds || Math.max(0,...durations);
+  const needsPreparation=(a:DraftAsset)=>!!(a.reference || a.storedId) && a.preparedCap!==referenceCap;
+  const pending=assets.find(needsPreparation);
+  const next=assets.find(a=>needsPreparation(a) && a.failedCap!==referenceCap);
+  const originals=useRef(new Map<string,Blob>());
+  const prepared=useRef(new Map<string,ArchivedVideo>());
   useEffect(()=>{
-    const ref=unresolved?.reference;
-    if(!unresolved || !ref)return;
-    const key=unresolved.key, controller=new AbortController();
-    const {signal}=controller;
-    async function resolve(ref:StudioReference) {
-      let lookupError='';
-      const extracted=await extractedOriginal(ref,signal).catch((error:unknown)=>{
-        lookupError=error instanceof Error?error.message:'原片提取失败';
-        return undefined;
-      });
-      if(signal.aborted)return;
-      const source=extracted || (ref.videoId && await findShopOriginal(ref.videoId,signal,ref.shopId).catch(()=>undefined));
-      if(signal.aborted)return;
-      let url='', file:File|undefined;
-      if(typeof source==='string')url=source;
-      else if(source && source.size<=40*1024*1024){file=source;url=URL.createObjectURL(file);urls.current.add(url);}
-      setDraft(items=>items?.map(a=>a.key===key && !a.url ? {...a,url,file,lookupError,lookup:extracted?'extracted':'fallback'} : a) ?? null);
+    const active=new Set(draft?.map(a=>a.revision||a.key));
+    for(const key of originals.current.keys())if(!active.has(key))originals.current.delete(key);
+    for(const key of prepared.current.keys())if(!active.has(key.split('/')[0]))prepared.current.delete(key);
+  },[draft]);
+  useEffect(()=>{
+    if(!next)return;
+    const item=next, key=item.key, sourceKey=item.revision||key, cacheKey=sourceKey+'/'+referenceCap;
+    const controller=new AbortController(),signal=controller.signal;
+    const update=(patch:Partial<DraftAsset>)=>{
+      if(!signal.aborted)setDraft(list=>list?.map(a=>a.key===key?{...a,...patch}:a) ?? null);
+    };
+    async function prepare(){
+      let archived=prepared.current.get(cacheKey), source:string|Blob|undefined=item.originalUrl;
+      if(!archived && item.storedId){
+        archived=await request<ArchivedVideo>('/api/references/video-objects/'+item.storedId,{signal});
+        if(archived.duration>referenceCap){source=archived.url;archived=undefined;}
+      }
+      if(!archived){
+        let file=item.originalFile || originals.current.get(sourceKey);
+        if(!file){
+          update({status:'正在读取视频原片…',lookupError:undefined});
+          if(!source && item.reference){
+            const ref=item.reference;
+            if(!ref.embedded)source=ref.url;
+            else {
+              let reason='';
+              try {source=await extractedOriginal(ref,signal);}catch(e){reason=e instanceof Error?e.message:'';}
+              signal.throwIfAborted();
+              if(!source && ref.videoId)source=await findShopOriginal(ref.videoId,signal,ref.shopId);
+              if(!source)throw Error(reason || '未取得可读原片，请上传文件或填写视频直链。');
+            }
+          }
+          if(!source)throw Error('缺少参考视频原片。');
+          file=typeof source==='string'?await readOriginal(source,signal):source;
+          signal.throwIfAborted();originals.current.set(sourceKey,file);
+        }
+        archived=await prepareReference(file,referenceCap,signal,status=>update({status,lookupError:undefined}));
+      }
+      signal.throwIfAborted();prepared.current.set(cacheKey,archived);
+      update({archived,url:archived.url,preparedCap:referenceCap,failedCap:undefined,status:'',lookup:'extracted',lookupError:undefined});
     }
-    void resolve(ref);
+    void prepare().catch(e=>update({failedCap:referenceCap,status:'',lookup:'fallback',lookupError:e instanceof Error?e.message:'处理失败，请重试。'}));
     return ()=>controller.abort();
-  },[unresolved?.key,unresolved?.reference]);
+  },[next?.key,next?.revision,next?.originalUrl,next?.originalFile,next?.storedId,referenceCap]);
 
   useEffect(() => {
     const active = new Set(draft?.map(a => a.url));
@@ -140,7 +167,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     setOverride(t.model); setMode(g.mode || (g.first_frame ? 'frames' : 'text'));
     setRatio(g.ratio); setResolution(g.resolution); setDuration(g.duration);
     const saved:VideoAsset[] = g.assets || [g.first_frame,g.last_frame].filter((url):url is string=>!!url).map(url=>({kind:'image',url}));
-    const restored=saved.map(a=>({...a,key:crypto.randomUUID()}));
+    const restored=saved.map(a=>({...a,key:crypto.randomUUID(),...(a.url.startsWith('studio-object:')?{storedId:a.url.slice(14),url:''}:{})}));
     setDraft(restored);
     return restored;
   }
@@ -148,16 +175,17 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     const next = [...assets];
     const added:DraftAsset[] = files.map(file => ({key:crypto.randomUUID(),kind:file.type.split('/')[0] as MediaKind,url:'',file}));
     if (index!==undefined && added.length===1) {
-      added[0].key=assets[index].key;
-      if (added[0].kind==='video') added[0].reference=assets[index].reference;
+      
+      added[0].key=assets[index].key;added[0].revision=crypto.randomUUID();
+      if (added[0].kind==='video' && (assets[index].reference || assets[index].storedId)) {added[0].reference=assets[index].reference || {url:'',image:'',title:'手动原片',embedded:false};added[0].originalFile=added[0].file;}
     }
     next.splice(index ?? next.length,index === undefined ? 0 : 1,...added);
-    if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || a.file!.size > 40*1024*1024)) {
+    if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || (!a.originalFile && a.file!.size > 40*1024*1024))) {
       throw Error('请选择支持的素材格式，每个文件须介于 1 字节和 40 MB 之间。');
     }
     if (!fits(next,limits)) throw Error(limitMessage(id,limits));
-    if (next.reduce((n,a)=>n+(a.file?.size || 0),0)>100*1024*1024) throw Error('上传素材合计不能超过 100 MB。');
-    for (const a of added) { a.url = URL.createObjectURL(a.file!); urls.current.add(a.url); }
+    if (next.reduce((n,a)=>n+(a.originalFile?0:a.file?.size || 0),0)>100*1024*1024) throw Error('上传素材合计不能超过 100 MB。');
+    for (const a of added) { if(a.originalFile){delete a.file;continue;} a.url = URL.createObjectURL(a.file!); urls.current.add(a.url); }
     setDraft(next);
   }
   function planReference(ref:StudioReference):ReferencePlan {
@@ -179,7 +207,7 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,missingMinimum,selectionNote,setDraft,restore,upload,planReference,
+  return {id,referenceCap,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,missingMinimum,selectionNote,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 
@@ -233,7 +261,7 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
   function open(which:MaterialDialog) {setError('');setSelected([]);setDialog(which);}
   function previewAsset(asset:DraftAsset) {
     setPreview(asset);setRemote('');
-    open(asset.reference && !asset.url ? 'original' : 'preview');
+    open(asset.reference && asset.preparedCap!==v.referenceCap ? 'original' : 'preview');
   }
   function removeAsset(key:string) {
     v.setDraft(items=>(items ?? v.assets).filter(a=>a.key!==key));
@@ -256,7 +284,7 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
       if (url===ref?.image || ref?.alternatives?.includes(url) || /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(new URL(url).pathname)) {
         setError('这是图片链接，请填写视频文件直链或上传视频文件。');return;
       }
-      v.setDraft(v.assets.map(a=>a.key===preview?.key ? {...a,url} : a));
+      v.setDraft(v.assets.map(a=>a.key===preview?.key ? {key:a.key,revision:crypto.randomUUID(),kind:a.kind,reference:a.reference,originalUrl:url,url:''} : a));
       setRemote('');closeDialog();return;
     }
     add([{kind:currentKind,url:remote.trim()}]);
@@ -279,7 +307,7 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
         {kinds.reduce((sum,k)=>sum+v.limits[k],0)>v.limits.total && <span className="studio-usage-total">合计 {v.assets.length}/{v.limits.total}</span>}
       </div>
     </div>
-    {v.edit && <p className="muted">视频编辑使用 1 段原片，搭配 {v.edit.min_images} 至 {v.edit.max_images} 张参考图。源视频最长约 10 秒。</p>}
+    {v.edit && <p className="muted">视频编辑使用 1 段原片，搭配 {v.edit.min_images} 至 {v.edit.max_images} 张参考图。源视频最长 {v.referenceCap} 秒。</p>}
     {v.selectionNote && <p className="muted">{v.selectionNote}</p>}
     <DndContext sensors={sensors} collisionDetection={closestCenter}
       accessibility={{screenReaderInstructions:{draggable:'按空格键开始排序，用方向键移动，再按空格键放下，或按 Escape 取消。'},
@@ -296,8 +324,8 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
       <SortableContext items={keys} strategy={rectSortingStrategy}>
         <ol className="studio-asset-grid" aria-label="创作素材">
           {v.assets.map((a,i)=><StudioMaterialTile key={a.key} id={a.key} asset={a} index={i} sortable={v.assets.length>1} frame={v.mode==='frames'}
-            pending={!!a.reference && !a.url} poster={a.reference?.image}
-            replace={()=>a.reference && !a.url ? previewAsset(a) : choose(i)} remove={()=>removeAsset(a.key)}
+            pending={!!a.reference && a.preparedCap!==v.referenceCap} poster={a.reference?.image}
+            replace={()=>a.reference && a.preparedCap!==v.referenceCap ? previewAsset(a) : choose(i)} remove={()=>removeAsset(a.key)}
             preview={()=>previewAsset(a)}/>)}
           <li className="studio-asset-sources">
             <button type="button" disabled={!room} onClick={()=>choose()}><MaterialIcon name="upload"/>上传素材</button>
@@ -307,13 +335,15 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
         </ol>
       </SortableContext>
     </DndContext>
+    {v.assets.filter(a=>a.archived && a.preparedCap===v.referenceCap).map(a=><small key={a.key} className="muted">参考视频已转存 · {Number(a.archived!.duration.toFixed(2))} 秒 · {a.archived!.width} × {a.archived!.height} · {(a.archived!.size/1048576).toFixed(1)} MiB</small>)}
     {pending && <div className="studio-original-required">
       <div id="studio-missing-original" role="status">
-        <strong>{pending.lookup==='fallback'?'缺少参考视频原片，暂时无法生成':'正在提取参考视频原片…'}</strong>
+        <strong>{pending.failedCap===v.referenceCap?'参考素材处理失败':pending.status || '正在准备参考素材…'}</strong>
         {pending.lookupError && <p>{pending.lookupError}</p>}
         <p>{pending.lookup==='fallback'?'请上传原片或填写视频文件直链，也可移除这条参考，保留脚本中的播放地址。':'取得原片后会自动填入素材，也可以手动添加。'}</p>
       </div>
       <div className="studio-original-actions">
+        {pending.failedCap===v.referenceCap && <button type="button" className="btn small" onClick={()=>v.setDraft(items=>items?.map(a=>a.key===pending.key?{...a,failedCap:undefined,lookupError:undefined}:a)??null)}>重试处理</button>}
         <button className="btn small" type="button" aria-haspopup="dialog" onClick={()=>previewAsset(pending)}>添加原片</button>
         <button className="btn small" type="button" onClick={()=>removeAsset(pending.key)}>移除这条参考</button>
       </div>

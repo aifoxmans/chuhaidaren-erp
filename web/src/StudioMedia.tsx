@@ -1,3 +1,4 @@
+import { useDockedPreview } from './PreviewDock';
 import { CopyWorkLink, DeleteAction, sourceWorkLink } from './WorkActions';
 import { AccountPicker, businessOption } from './AccountPicker';
 import { accountName, accountPath, type BusinessAccount } from './BusinessAccounts';
@@ -36,30 +37,32 @@ export async function generatedFile(task: AiTask, signal?: AbortSignal, archived
 
 export function TikTokPlayer({ url,title,reference }:{url:string;title:string;reference?:StudioReference}) {
   const frame=useRef<HTMLIFrameElement>(null);
-  const loaded=useRef(false);
+  const ready=useRef(false);
   const connecting='正在连接 TikTok 播放器…';
   const [attempt,setAttempt]=useState(0);
   const [notice,setNotice]=useState(connecting);
   const [unavailable,setUnavailable]=useState(false);
   useEffect(()=>{
     const timer=setTimeout(()=>{
-      if(!loaded.current)setNotice('播放器载入较慢，可重试或打开原视频。');
+      if(!ready.current)setNotice('TikTok 尚未确认可以播放。可重新加载或在 TikTok 查看。');
     },12000);
     function receive(e:MessageEvent) {
       if(e.source!==frame.current?.contentWindow || e.origin!=='https://www.tiktok.com' || !e.data?.['x-tiktok-player'])return;
-      if(['onPlayerReady','onStateChange','onCurrentTime'].includes(e.data.type)){clearTimeout(timer);setNotice('');setUnavailable(false);}
+      if(e.data.type==='onPlayerReady' || e.data.type==='onStateChange' && e.data.value===1 || e.data.type==='onCurrentTime' && e.data.value?.currentTime>0){
+        ready.current=true;clearTimeout(timer);setNotice(e.data.type==='onPlayerReady'?'播放器已就绪，点击播放。':'');setUnavailable(false);
+      }
       if(e.data.type==='onPlayerError'){
         clearTimeout(timer);setUnavailable(e.data.value?.errorCode!==3002);
         const code=e.data.value?.errorCode;
-        setNotice(code===1001?'TikTok 已无法提供此视频。':code===3002?'请点击播放器开始播放。':'TikTok 播放器返回错误，可重试或打开原视频。');
+        setNotice(code===1001?'TikTok 已无法提供此视频。':code===2001?'TikTok 未允许播放这个作品，可打开详情页。':code===3001?'播放器读取视频失败，请重试。':code===3002?'请点击播放器开始播放。':'TikTok 播放器返回错误，可重试或打开原视频。');
       }
     }
     window.addEventListener('message',receive);
     return ()=>{clearTimeout(timer);window.removeEventListener('message',receive);};
   },[url,attempt]);
-  function retry() {loaded.current=false;setUnavailable(false);setNotice(connecting);setAttempt(n=>n+1);}
+  function retry() {ready.current=false;setUnavailable(false);setNotice(connecting);setAttempt(n=>n+1);}
   return <div><div className="studio-embed-stage"><iframe key={attempt} ref={frame} className="studio-embed" title={title} src={url}
-    onLoad={()=>{loaded.current=true;setNotice(n=>n===connecting || n.startsWith('播放器载入较慢')?'':n);}} allow="fullscreen; autoplay" allowFullScreen/>
+     allow="fullscreen; autoplay" allowFullScreen/>
     {reference && unavailable && <div className="studio-player-fallback">
       {reference.image && <SafeImg src={imgSrc(reference.image)} fallbackSrcs={reference.alternatives?.map(imgSrc)} alt={reference.productImage?'关联商品图':'视频封面'}/>}
       {reference.productImage && <small className="studio-art-source">关联商品图</small>}
@@ -69,17 +72,15 @@ export function TikTokPlayer({ url,title,reference }:{url:string;title:string;re
       <a href={reference?.shareUrl || url} target="_blank" rel="noreferrer">在 TikTok 查看 ↗</a></div></div>;
 }
 
-export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioReference;onClose:()=>void;onRemix?:()=>void;locked?:boolean}) {
-  const panel = useRef<HTMLDialogElement>(null);
-  useEffect(()=>{
-    const dialog=panel.current;
-    if(!dialog)return;
-    const previous=document.activeElement as HTMLElement|null;
-    const overflow=document.body.style.overflow;
-    document.body.style.overflow='hidden';
-    dialog.showModal();
-    return ()=>{dialog.close();document.body.style.overflow=overflow;if(previous?.isConnected)previous.focus();};
-  },[]);
+type PreviewProps={item:StudioReference;onClose:()=>void;onRemix?:()=>void;locked?:boolean};
+export function ReferencePreview({item,onClose,onRemix,locked}:PreviewProps) {
+  const action=useRef(onRemix);action.current=onRemix;
+  const mounted=useDockedPreview(item.url,<ReferencePlayer key={item.url} item={item} locked={locked}
+    onRemix={onRemix?()=>{if(mounted.current)action.current?.();}:undefined}/>,onClose,onRemix?"参考视频预览":"视频手机预览",locked);
+  return null;
+}
+
+function ReferencePlayer({item,onRemix,locked}:Omit<PreviewProps,'onClose'>) {
   const [failed,setFailed] = useState(false);
   const [original,setOriginal] = useState('');
   const [loading,setLoading] = useState(!!item.shopId && item.embedded && !!item.videoId);
@@ -102,18 +103,13 @@ export function ReferencePreview({item,onClose,onRemix,locked}:{item:StudioRefer
     embed ? <TikTokPlayer url={embed.replace('autoplay=0','autoplay=1')} title={item.title} reference={item}/> :
       <div className="studio-unavailable-clip"><span>{failed?'视频暂时无法播放':'此视频需在 TikTok 查看'}</span>
         <a href={item.shareUrl || item.url} target="_blank" rel="noreferrer">打开原视频 ↗</a></div>;
-  return <dialog ref={panel} className="modal studio-reference-view" aria-labelledby="studio-preview-title"
-    onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{
-      if(e.target!==e.currentTarget)return;
-      const r=e.currentTarget.getBoundingClientRect();
-      if(e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)onClose();
-    }}>
+  return <div className="studio-reference-view">
       <header><h3 id="studio-preview-title">{onRemix ? '参考视频预览' : '视频手机预览'}</h3>
-        <CopyWorkLink url={sourceWorkLink(item.url,item.videoId,item.shareUrl) || item.sourceLink || ''}/><button className="studio-dialog-close" type="button" aria-label="关闭预览" onClick={onClose}><MaterialIcon name="close"/></button></header>
+        <CopyWorkLink url={sourceWorkLink(item.url,item.videoId,item.shareUrl) || item.sourceLink || ''}/></header>
       {onRemix ? player : <PhoneFrame dark>{player}</PhoneFrame>}
       <footer><div><strong title={item.title}>{item.title}</strong>{item.author && <small>{item.author}</small>}</div>
         {onRemix && <button type="button" className="btn teal" disabled={locked} onClick={onRemix}><MaterialIcon name="remix"/>复刻</button>}</footer>
-  </dialog>;
+  </div>;
 }
 
 type ReferenceProps = {potential:React.ReactNode; traffic:boolean; marketShop?:string; accounts:BusinessAccount[]; product: ProductDetail | null; onRemix:(r:StudioReference)=>void; locked:boolean};
@@ -256,7 +252,7 @@ function ReferenceShelf({product,onRemix,locked,group,marketShop,accounts}: Refe
     return () => { active=false; };
   }, [product,retry,group,cursor,marketShop,account]);
   const current = refs.find(r=>r.url===selected);
-  function remix(item:StudioReference) {setSelected('');onRemix(item);}
+  function remix(item:StudioReference) {onRemix(item);}
   return <div className="studio-shelf">
     <header className="studio-section-head">
       <div><small>{group==='account'?'近期账号作品，按观看次数排序':group === 'product' ? '商品自带视频及近 30 天挂载该商品的店铺视频' : '授权市场近 7 天 GMV 热榜，展示前 16 条'}</small></div>

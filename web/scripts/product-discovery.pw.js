@@ -26,6 +26,8 @@ async (page) => {
     if (path === '/api/products')
       data = { items: [product], total: 1, tab_counts: { live: 1, review: 0, attention: 0 } };
     if (path === '/api/products/source') data = product;
+    if(path==='/api/ai/copy/preferences')data={system_prompt:'用商品输入分析',changes:{},saved:false};
+    if(path==='/api/trends/product-terms/source')data={terms:[{group:'own',phrase:'linen beret',reason:'商品同款'},{group:'purpose',phrase:'cotton cap',reason:'遮阳场景可互换'},{group:'scene',phrase:'artist hat',reason:'画室穿搭可替换'}]};
     if (path === '/api/products/source/clone') {
       queued = true;
       data = { id: 'job' };
@@ -49,12 +51,15 @@ async (page) => {
   await page.goto(origin + '/products');
   const more = page.getByRole('button', { name: /更多操作/ });
   await more.click();
-  await page.getByRole('button', { name: '按商品关键词查潜力热榜' }).click();
+  await page.getByRole('button', { name: 'AI分析后查潜力内容',exact:true }).click();
+  await page.getByRole('button',{name:'确认并让 AI 出词'}).click();
+  await page.getByRole('textbox',{name:'同用途可替换搜索词'}).fill('skater cap');
+  await page.getByRole('button',{name:/查询已存作品/}).click();
   await page.getByText('商品关键词', { exact: true }).waitFor();
   if (
     !page.url().includes('market=GB') ||
-    !terms.includes('beret') ||
-    !terms.includes('linen') ||
+    !terms.includes('linen beret') ||
+    !terms.includes('skater cap') ||
     collected.length
   )
     throw Error('Wrong market, keywords or implicit paid search');

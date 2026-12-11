@@ -37,6 +37,20 @@ pub fn split_id(id: &str) -> (&str, String) {
     )
 }
 
+fn reference_seconds(text: &str) -> Option<u16> {
+    let lower = text.to_lowercase();
+    lower.split(['；',';', '。','，','\n']).filter_map(|clause| {
+        let markers = ["参考视频","输入视频","视频参考","参考音视频","reference video","video reference","input video","source video"];
+        let pos = markers.iter().filter_map(|tag|clause.rfind(tag)).max()?;
+        let tail = &clause[pos..];
+        let end = ["生成","输出","generate","output","参考音频","reference audio"].iter()
+            .filter_map(|tag|tail.find(tag)).min().unwrap_or(tail.len());
+        let cap = SECONDS.captures(&tail[..end])?;
+        if tail[..cap.get(0)?.start()].contains("至少") && cap.get(2).is_none() {return None;}
+        cap.get(0)?.as_str().split(|c:char| !c.is_ascii_digit()).filter_map(|n|n.parse::<u16>().ok()).max().filter(|n|*n>0)
+    }).min()
+}
+
 fn seconds(text: &str, fallback: &[u8]) -> Vec<u8> {
     let mut best = (0, Vec::new());
     let lower = text.to_lowercase();
@@ -250,6 +264,7 @@ pub fn interpret(rows: &[Value], pricing: &Value) -> Vec<Profile> {
         }
         video_capabilities::apply(&mut caps, description);
         video_capabilities::restrict_mode_alias(&mut caps, base);
+        caps.max_reference_video_seconds = reference_seconds(description).or_else(|| reference_seconds(parent)).or(caps.max_reference_video_seconds);
         let durations = seconds(description, &seconds(parent, &group.durations));
         group.variants.push(Variant {
             capabilities: caps,
@@ -326,6 +341,8 @@ mod tests {
     use super::*;
     #[test]
     fn reads_output_seconds_without_reference_media_lengths() {
+        assert_eq!(reference_seconds("参考视频时长均为 2～30 秒；支持生成 3~16秒"), Some(30));
+        assert_eq!(reference_seconds("输出视频最多 16 秒；参考音频 2～30 秒"), None);
         let fallback = [2, 5, 10];
         for description in [
             "每段音频 3～12 秒；支持生成 3～16 秒视频",

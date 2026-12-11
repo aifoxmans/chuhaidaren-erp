@@ -25,7 +25,7 @@ const PRESETS: &[&str] = &[
     "kling-o3-video",
 ];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Asset {
     pub kind: String,
     pub url: String,
@@ -53,6 +53,8 @@ pub struct Profile {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Capabilities {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub max_reference_video_seconds: Option<u16>,
     pub modes: Vec<String>,
     pub frames: usize,
     pub images: usize,
@@ -153,6 +155,7 @@ pub fn profile(id: &str) -> Profile {
         id: id.to_owned(),
         durations,
         caps: Capabilities {
+            max_reference_video_seconds: (name == "gemini-omni").then_some(10),
             frames,
             images,
             videos,

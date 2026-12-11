@@ -1,4 +1,4 @@
-import {topicTerms} from '../trendTopics';
+import { DiscoveryActions, ProductDiscovery } from '../ProductDiscovery';
 import {CloneJobs,CopyProductDialog} from '../CloneJobs';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -222,14 +222,8 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
     });
   }
 
-  async function productTrends(p:ProductActionItem) {
-    const detail=await api.product(p.id).catch(()=>null);
-    const market=shops.find(s=>s.id===detail?.shop_id)?.region || 'US';
-    const search=new URLSearchParams({market});
-    const terms=topicTerms([detail?.category_name,p.title,detail?.brand].filter(Boolean).join(' ')).filter(t=>t.length<=40).slice(0,8);
-    for(const term of terms)search.append('term',term);
-    navigate('/trending?'+search);
-  }
+  const [discovery,setDiscovery]=useState<{id:string;configure:boolean}|null>(null);
+  function productTrends(p:ProductActionItem,configure:boolean){setMenu(null);setDiscovery({id:p.id,configure});}
   const [copySource,setCopySource]=useState<ProductActionItem|null>(null);
   const [jobsVersion,setJobsVersion]=useState(0);
   const copyRequests=useRef(new Map<string,string>());
@@ -419,8 +413,9 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
           {help&&<span role="tooltip">ERP 本地保存的商品，包括采集和 AI 复制生成的草稿。可在此检查、编辑，再提交发布。</span>}
         </span>
       </div>
+      {discovery && <ProductDiscovery key={discovery.id} {...discovery} shops={shops} onClose={()=>setDiscovery(null)}/>}
       {copySource && <CopyProductDialog product={copySource} busy={busy===copySource.id} error={error} onClose={()=>setCopySource(null)} onConfirm={()=>void cloneItem(copySource)}/>}
-      {temporary ? <DraftProducts shops={shops} jobsVersion={jobsVersion} onTrends={p=>void productTrends(p)} onCopy={p=>{setError('');setCopySource(p);}}/> : <>
+      {temporary ? <DraftProducts shops={shops} jobsVersion={jobsVersion} onTrends={productTrends} onCopy={p=>{setError('');setCopySource(p);}}/> : <>
       <ErrorBox message={error} />
       {notice && <div className="alert success">{notice}</div>}
 
@@ -595,7 +590,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                             <div className="sc-menu" style={{ position: 'fixed', right: 'auto', ...menuPosition }}>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
-                              <button onClick={()=>{setMenu(null);void productTrends(p);}}>按商品关键词查潜力热榜</button>
+                              <DiscoveryActions open={config=>productTrends(p,config)}/>
                               <button disabled={busy !== ''} onClick={() => { setMenu(null); setCopySource(p);setError(''); }}>AI复制</button>
                               <div className="sc-menu-sep" />
                               <button
@@ -889,7 +884,7 @@ function isStatus(v: string | null): v is ProductStatus {
   return v === 'draft' || v === 'pending_publish' || v === 'site_product';
 }
 
-function DraftProducts({shops,jobsVersion,onTrends,onCopy}:{shops:Shop[];jobsVersion:number;onTrends:(p:ProductActionItem)=>void;onCopy:(p:ProductActionItem)=>void}) {
+function DraftProducts({shops,jobsVersion,onTrends,onCopy}:{shops:Shop[];jobsVersion:number;onTrends:(p:ProductActionItem,config:boolean)=>void;onCopy:(p:ProductActionItem)=>void}) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const statusParam = searchParams.get('status');
@@ -1034,7 +1029,7 @@ function DraftProducts({shops,jobsVersion,onTrends,onCopy}:{shops:Shop[];jobsVer
                     <StatusBadge status={p.status} />
                   </td>
                   <td>{formatTime(p.updated_at)}</td>
-                  <td><div className="workspace-actions"><button className="btn small" onClick={e=>{e.stopPropagation();onTrends(p);}}>查潜力热榜</button><button className="btn small" onClick={e=>{e.stopPropagation();onCopy(p);}}>AI复制</button></div></td>
+                  <td><div className="workspace-actions"><DiscoveryActions open={config=>onTrends(p,config)}/><button className="btn small" onClick={e=>{e.stopPropagation();onCopy(p);}}>AI复制</button></div></td>
                 </tr>
               ))}
             </tbody>

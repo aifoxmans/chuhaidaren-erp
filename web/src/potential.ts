@@ -34,6 +34,7 @@ export function query(f: Filter) {
   return result.toString();
 }
 export interface Work {
+  sound?:string; matched_terms?:string[];
   video_id: string;
   title: string;
   author: string;

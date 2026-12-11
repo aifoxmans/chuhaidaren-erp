@@ -1,3 +1,4 @@
+import { PreviewDock } from './PreviewDock';
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, clearAuth, getStoredTenant, getStoredUser, getToken, getViewTenant, setViewTenant } from './api';
@@ -210,7 +211,7 @@ function Layout() {
   const viewTenantName = viewTenant ? tenants.find((t) => t.id === viewTenant)?.name : undefined;
 
   return (
-    <div className="layout">
+    <PreviewDock key={viewTenant || "own"}><div className="layout">
       <header className="topnav">
         <div className="topnav-inner">
           <div className="brand">跨西行 ERP</div>
@@ -311,7 +312,7 @@ function Layout() {
         </div>
       </main>
       <SelectionTranslator key={location.pathname+location.search+location.hash+targetKey} target={translationTarget} onTarget={chooseLanguage}/>
-    </div>
+    </div></PreviewDock>
   );
 }
 

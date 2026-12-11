@@ -1,3 +1,4 @@
+pub mod product_terms;
 mod collection;
 mod covers;
 pub use covers::stored_cover;
@@ -65,7 +66,7 @@ impl Filter {
             .to_lowercase();
         if self.market.len() != 2
             || !self.market.bytes().all(|b| b.is_ascii_uppercase())
-            || self.product_terms.len() > 600 || self.product_terms.split('|').count() > 8
+            || self.product_terms.chars().count() > 810 || self.product_terms.split('|').count() > 8
             || self.keyword.chars().count() > 100
             || !(1..=30).contains(&self.days)
             || self.author.chars().count() > 100

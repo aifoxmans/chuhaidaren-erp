@@ -241,7 +241,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
     const input = {...(trendIds.length?{trend_refs:trendIds}:{}),flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
-      assets:video.assets.map((a,i)=>({kind:a.kind,url:a.file?'upload:'+i:a.url}))};
+      assets:video.assets.map((a,i)=>({kind:a.kind,url:a.archived?'studio-object:'+a.archived.id:a.file?'upload:'+i:a.url}))};
     const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
     const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
     if(genKey.current.payload!==signature || lastAttemptFailed) genKey.current={payload:signature,id:crypto.randomUUID()};

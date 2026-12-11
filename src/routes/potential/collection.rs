@@ -60,16 +60,16 @@ pub(super) async fn store_work(
     w: &Work,
     multiple: Option<f64>,
 ) -> ApiResult<bool> {
-    let inserted:bool=sqlx::query_scalar("INSERT INTO trend_works(tenant_id,video_id,title,author,region,duration,posted_at,cover,commerce)
-        VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8,$9) ON CONFLICT(tenant_id,video_id) DO UPDATE SET title=COALESCE(NULLIF(excluded.title,''),trend_works.title),
+    let inserted:bool=sqlx::query_scalar("INSERT INTO trend_works(tenant_id,video_id,title,author,region,duration,posted_at,cover,commerce,sound)
+        VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8,$9,$10) ON CONFLICT(tenant_id,video_id) DO UPDATE SET title=COALESCE(NULLIF(excluded.title,''),trend_works.title),
         author=COALESCE(NULLIF(excluded.author,''),trend_works.author),region=COALESCE(excluded.region,trend_works.region),duration=COALESCE(excluded.duration,trend_works.duration),
         posted_at=COALESCE(excluded.posted_at,trend_works.posted_at),cover=COALESCE(excluded.cover,trend_works.cover),
         cover_retry_at=CASE WHEN trend_works.cover_object_id IS NULL AND trend_works.cover_failures>0
             AND excluded.cover IS NOT NULL AND excluded.cover IS DISTINCT FROM trend_works.cover
             THEN now() ELSE trend_works.cover_retry_at END,
-        commerce=CASE WHEN excluded.commerce='unknown' THEN trend_works.commerce ELSE excluded.commerce END RETURNING xmax=0")
+        sound=coalesce(excluded.sound,trend_works.sound),commerce=CASE WHEN excluded.commerce='unknown' THEN trend_works.commerce ELSE excluded.commerce END RETURNING xmax=0")
         .bind(t).bind(&w.id).bind(&w.title).bind(&w.author).bind(&w.region).bind(w.duration).bind(w.posted.map(|d|d as f64))
-        .bind(&w.cover).bind(w.commerce).fetch_one(&mut *tx).await?;
+        .bind(&w.cover).bind(w.commerce).bind(&w.sound).fetch_one(&mut *tx).await?;
     sqlx::query("INSERT INTO trend_observations(tenant_id,video_id,batch_id,market,provider,views,likes,shares,collects,comments,author_multiple) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING")
         .bind(t).bind(&w.id).bind(b).bind(&f.market).bind(p).bind(w.views).bind(w.likes).bind(w.shares).bind(w.collects).bind(w.comments).bind(multiple).execute(&mut *tx).await?;
     Ok(inserted)

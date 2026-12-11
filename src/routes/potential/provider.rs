@@ -12,6 +12,7 @@ pub(super) struct Work {
     pub duration: Option<i32>,
     pub posted: Option<i64>,
     pub cover: Option<String>,
+    pub sound: Option<String>,
     pub commerce: &'static str,
     pub views: Option<i64>,
     pub likes: Option<i64>,
@@ -79,6 +80,7 @@ pub(super) fn parse(raw: &Value, short: bool) -> Option<Work> {
             num(&v["video"]["duration"]).map(|x| x / 1000)
         }
         .and_then(|n| i32::try_from(n).ok()),
+        sound: [v.pointer("/music_info/title"),v.pointer("/music/title"),v.get("music_title"),v.pointer("/music_info/author")].into_iter().flatten().filter_map(Value::as_str).find(|s|!s.trim().is_empty()).map(|s|s.chars().take(300).collect()),
         cover,
         commerce,
         views: count("play_count"),
