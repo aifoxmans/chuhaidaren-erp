@@ -625,7 +625,7 @@ export function PotentialContent({
                 {(w.s3_cover_url || w.poster_url || w.cover) && (
                   <SafeImg
                     src={imgSrc(w.s3_cover_url || w.poster_url || w.cover)}
-                    fallbackSrcs={[w.poster_url,w.cover].filter((v): v is string => !!v).map(imgSrc)}
+                    fallbackSrcs={[w.poster_url, w.cover].filter((v): v is string => !!v).map(imgSrc)}
                     alt=""
                     loading="lazy"
                   />

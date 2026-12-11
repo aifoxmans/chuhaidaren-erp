@@ -1,4 +1,5 @@
 """Exercise tenant isolation, rank evidence and cache behavior without external traffic."""
+import time
 from uuid import uuid4
 
 
@@ -51,6 +52,16 @@ def run(first, other, request, sql):
     for item in (get(adoption)["item"],get("/potential")["items"][0],get("/archive?keyword=prep")["items"][0]):
         assert item["s3_cover_url"].startswith(root + "/stored-covers/") and item["cover"] == cover
     assert request(root + "/stored-covers/invalid", token=token)[0] == 401
+    # An expired lease with an unusable source is retried without any paid provider call.
+    sql(f"""UPDATE trend_works SET cover='https://example.test/cover',author='',
+        cover_retry_at=now()-interval '1 minute' WHERE tenant_id='{tenant}' AND video_id='{old}'""")
+    for _ in range(20):
+        retried = sql(f"""SELECT cover_failures>0 AND cover_retry_at>now() AND cover_object_id IS NULL
+            FROM trend_works WHERE tenant_id='{tenant}' AND video_id='{old}'""")
+        if retried == 't':
+            break
+        time.sleep(0.5)
+    assert retried == 't', 'The cover worker did not reschedule the failed historical work'
     assert request(root + adoption, token=other["token"])[0] == 404
     status, result = request(root + "/potential", "POST", {"market":"US","keyword":"coffee"}, token)
     assert status == 200 and result["data"]["cached"], result

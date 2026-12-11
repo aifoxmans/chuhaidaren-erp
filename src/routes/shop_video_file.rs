@@ -90,43 +90,6 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
     Ok(response)
 }
 
-#[derive(Serialize,Deserialize)]
-struct StoredCover { tenant:Uuid, object:Uuid, until:i64 }
-
-pub(super) fn stored_cover_link(secret:&str, tenant:Uuid, object:Uuid)->String {
-    let ticket=StoredCover{tenant,object,until:Utc::now().timestamp()+86400};
-    let sealed=ai::encrypt_key(&format!("potential-cover-storage-v1:{secret}"), &serde_json::to_string(&ticket).expect("serializable cover ticket"));
-    format!("/api/trends/stored-covers/{sealed}")
-}
-
-pub async fn stored_cover(State(s):State<AppState>, Path(sealed):Path<String>)->ApiResult<Response>{
-    let invalid=||ApiError::unauthorized("封面链接已过期，请刷新作品列表");
-    if sealed.len()>1024 {return Err(invalid());}
-    let plain=ai::decrypt_key(&format!("potential-cover-storage-v1:{}",s.config.jwt_secret),&sealed).ok_or_else(invalid)?;
-    let ticket:StoredCover=serde_json::from_str(&plain).map_err(|_|invalid())?;
-    if ticket.until<=Utc::now().timestamp(){return Err(invalid());}
-    let read=async {
-        let req=crate::media_store::preview_request(&s,ticket.tenant,ticket.object,None).await?;
-        super::playback::upstream_file(req,None,true).await
-    }.await;
-    match read {
-        Ok((mut res,mime))=>{
-            let h=res.headers_mut();
-            h.insert(header::CONTENT_TYPE,mime.parse().map_err(|_|ApiError::bad("封面格式无效"))?);
-            h.insert(header::CACHE_CONTROL,"private, max-age=3600".parse().unwrap());
-            h.insert(header::X_CONTENT_TYPE_OPTIONS,"nosniff".parse().unwrap());
-            Ok(res)
-        }
-        Err(e)=>{
-            if matches!(e.status,reqwest::StatusCode::NOT_FOUND|reqwest::StatusCode::GONE){
-                sqlx::query("UPDATE trend_works SET cover_object_id=NULL,cover_retry_at=now(),cover_failures=0 WHERE tenant_id=$1 AND cover_object_id=$2")
-                    .bind(ticket.tenant).bind(ticket.object).execute(&s.pool).await?;
-            }
-            Err(e)
-        }
-    }
-}
-
 pub(super) async fn fetch_potential_cover(s:&AppState,tenant:Uuid,id:&str,source:&str)->ApiResult<(Response,String)> {
     let client=super::business_proxy::active_client(s).await?;
     if cdn_url(source) {

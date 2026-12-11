@@ -1,5 +1,6 @@
 mod collection;
 mod covers;
+pub use covers::stored_cover;
 mod followup;
 mod provider;
 use crate::{
@@ -132,7 +133,7 @@ pub async fn archive(State(s): State<AppState>, u: AuthUser, Query(q): Query<Arc
 }
 fn add_poster(s: &AppState, tenant: Uuid, w: &mut Value) {
     if let Some(object) = w["cover_object_id"].as_str().and_then(|v| v.parse().ok()) {
-        w["s3_cover_url"] = json!(super::shop_video_file::stored_cover_link(&s.config.jwt_secret,tenant,object));
+        w["s3_cover_url"] = json!(covers::stored_cover_link(&s.config.jwt_secret,tenant,object));
     }
     let Some(id) = w["video_id"].as_str().and_then(|v| v.parse().ok()) else {
         return;
