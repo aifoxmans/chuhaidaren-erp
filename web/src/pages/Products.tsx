@@ -18,6 +18,7 @@ import { useDebouncedValue, useDialog, useLatestRequest } from '../hooks';
 import { priceRangeError, skuInputError } from '../validation';
 
 const PAGE_SIZE = 100;
+type ProductActionItem=Pick<SiteProductItem,'id'|'title'|'main_image_url'>;
 
 export default function Products() {
   const [shops, setShops] = useState<Shop[]>([]);
@@ -221,7 +222,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
     });
   }
 
-  async function productTrends(p:SiteProductItem) {
+  async function productTrends(p:ProductActionItem) {
     const detail=await api.product(p.id).catch(()=>null);
     const market=shops.find(s=>s.id===detail?.shop_id)?.region || 'US';
     const search=new URLSearchParams({market});
@@ -229,16 +230,17 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
     for(const term of terms)search.append('term',term);
     navigate('/trending?'+search);
   }
-  const [copySource,setCopySource]=useState<SiteProductItem|null>(null);
+  const [copySource,setCopySource]=useState<ProductActionItem|null>(null);
+  const [jobsVersion,setJobsVersion]=useState(0);
   const copyRequests=useRef(new Map<string,string>());
-  async function cloneItem(p: SiteProductItem) {
+  async function cloneItem(p: ProductActionItem) {
     setBusy(p.id);
     setError('');
     setNotice('');
     try {
       const key=copyRequests.current.get(p.id)||crypto.randomUUID();copyRequests.current.set(p.id,key);
       await api.cloneProduct(p.id,key);copyRequests.current.delete(p.id);
-      setCopySource(null);setParams({status:'draft'});
+      setCopySource(null);setJobsVersion(v=>v+1);setParams({status:'draft'});
     } catch (err) {
       setError(err instanceof Error ? err.message : '复制失败');
     } finally {
@@ -418,7 +420,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
         </span>
       </div>
       {copySource && <CopyProductDialog product={copySource} busy={busy===copySource.id} error={error} onClose={()=>setCopySource(null)} onConfirm={()=>void cloneItem(copySource)}/>}
-      {temporary ? <DraftProducts shops={shops}/> : <>
+      {temporary ? <DraftProducts shops={shops} jobsVersion={jobsVersion} onTrends={p=>void productTrends(p)} onCopy={p=>{setError('');setCopySource(p);}}/> : <>
       <ErrorBox message={error} />
       {notice && <div className="alert success">{notice}</div>}
 
@@ -887,7 +889,7 @@ function isStatus(v: string | null): v is ProductStatus {
   return v === 'draft' || v === 'pending_publish' || v === 'site_product';
 }
 
-function DraftProducts({ shops }: { shops: Shop[] }) {
+function DraftProducts({shops,jobsVersion,onTrends,onCopy}:{shops:Shop[];jobsVersion:number;onTrends:(p:ProductActionItem)=>void;onCopy:(p:ProductActionItem)=>void}) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const statusParam = searchParams.get('status');
@@ -937,7 +939,7 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
 
   return (
     <div>
-      <CloneJobs onCompleted={load}/>
+      <CloneJobs key={jobsVersion} onCompleted={load}/>
       <div className="tabs">
         {TABS.map((t) => (
           <button
@@ -994,13 +996,13 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
                 <th>SKU 数</th>
                 <th>来源</th>
                 <th>状态</th>
-                <th>更新时间</th>
+                <th>更新时间</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={9}>
                     <div className="empty">暂无商品</div>
                   </td>
                 </tr>
@@ -1025,13 +1027,14 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
                   <td>{p.stock_total}</td>
                   <td>{p.sku_count}</td>
                   <td>
-                    {p.source}
+                    {p.source==='erp_ai_clone'?'AI复制':p.source}
                     {p.from_plat ? <span className="muted"> · {p.from_plat}</span> : null}
                   </td>
                   <td>
                     <StatusBadge status={p.status} />
                   </td>
                   <td>{formatTime(p.updated_at)}</td>
+                  <td><div className="workspace-actions"><button className="btn small" onClick={e=>{e.stopPropagation();onTrends(p);}}>查潜力热榜</button><button className="btn small" onClick={e=>{e.stopPropagation();onCopy(p);}}>AI复制</button></div></td>
                 </tr>
               ))}
             </tbody>

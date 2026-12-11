@@ -110,7 +110,7 @@ export function CopyProductDialog({
   onClose,
   onConfirm,
 }: {
-  product: SiteProductItem;
+  product: Pick<SiteProductItem, 'id' | 'title' | 'main_image_url'>;
   busy: boolean;
   error: string;
   onClose: () => void;
