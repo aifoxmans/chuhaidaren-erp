@@ -2,7 +2,8 @@
 async page => {
   const origin='http://127.0.0.1:5173',video='7351234567890123456',adopt='19bbde95-3398-447e-8ecd-9b96a75a68dd';
   const item={video_id:video,title:'Three ways to brew better coffee at home',author:'coffeelab',market:'US',provider:'shortvid',views:12800,shares:305,velocity:850,coverage:60,score:91.2,version:1,age_n:24,share_rate:.0238,commerce:'unknown',posted_at:'2026-12-10T02:30:00Z',observed_at:'2026-12-10T08:30:00Z',duration:27};
-  await page.addInitScript(()=>localStorage.setItem('kxx_token','fixture'));
+  await page.addInitScript(origin=>{if(location.origin===origin)localStorage.setItem('kxx_token','fixture');},origin);
+  await page.route('https://www.tiktok.com/player/**',r=>r.fulfill({contentType:'text/html',body:'<button>Play</button>'}));
   let analyses=0,collections=0,decision,resolutions=0;
   const source=origin+'/fixture/source-cover',stored=origin+'/fixture/stored-cover';
   const clip=Buffer.from(

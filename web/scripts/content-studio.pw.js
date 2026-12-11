@@ -25,7 +25,7 @@ async page => {
   let stallPreview=false, stalledRoute;
   const playerBase='https://www.tiktok.com/player/v1/';
   const resolveCalls=[];
-  let captions=0,mediaReads=0;
+  let captions=0,mediaReads=0,archiveAttempts=0;
   const retryIds=[];
   const clipUrl=origin+'/reference.webm';
   // A one-second 18x32 VP8 clip. Headless canvas recording can yield a header without frames.
@@ -58,7 +58,12 @@ async page => {
     let data;
     if(path==='/api/shops')data=[{id:'shop',shop_name:'Fixture shop'}];
     else if(path==='/api/ai/copy/preferences')data={system_prompt:'视觉文案规则',default_prompt:'视觉文案规则',changes:{}};
-    else if(path==='/api/references/video-objects')data={id:'archived-ref',url:clipUrl+'?stored=1',size:clip.length,duration:1,width:18,height:32};
+    else if(path==='/api/references/video-objects'){
+      archiveAttempts++;
+      if(archiveAttempts===1)return route.fulfill({status:503,json:{msg:'测试存储暂不可用'}});
+      if(archiveAttempts===2)await new Promise(r=>setTimeout(r,900));
+      data={id:'archived-ref',url:clipUrl+'?stored=1',size:clip.length,duration:1,width:18,height:32,has_audio:false};
+    }
     else if(path==='/api/references/resolve-video'){
       const {url}=req.postDataJSON();resolveCalls.push(url);
       if(req.method()!=='POST')throw Error('Expected an explicit remix');
@@ -339,6 +344,12 @@ async page => {
   if(!await generate.isDisabled())throw Error('A cover must not unlock generation');
   await original.getByLabel('视频文件直链').fill(clipUrl);
   await original.getByRole('button',{name:'使用直链'}).click();
+  await page.getByText('测试存储暂不可用').waitFor();
+  if(!await generate.isDisabled() || remixInput)throw Error('Storage failure must block generation');
+  await page.getByRole('button',{name:'重试处理'}).click();
+  await chooseModel(sora.id);
+  if(await page.locator('.material-video').count())throw Error('Video should be hidden on this model');
+  await chooseModel(seedance.id);
   await page.getByText(/参考视频已转存/).waitFor();
   if(!await generate.isEnabled() || await missing.count())throw Error('A supplied video URL should clear the missing-original warning');
   const generation=page.waitForResponse(r=>r.url().endsWith('/api/ai/videos'));
