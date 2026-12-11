@@ -386,8 +386,12 @@ pub struct ApplyBody {
     pub description: String,
 }
 
-pub async fn manual_draft(State(s): State<AppState>,u: AuthUser,Path(id):Path<Uuid>,Json(body):Json<ApplyBody>)->ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct ManualDraft { title:String, description:String, original_title:String, original_description:String }
+
+pub async fn manual_draft(State(s): State<AppState>,u: AuthUser,Path(id):Path<Uuid>,Json(body):Json<ManualDraft>)->ApiResult<Json<Value>> {
     let p=load_product(&s,u.tenant_id,id).await?;
+    if body.original_title!=p.title || body.original_description!=p.description {return Err(ApiError::bad("商品已更新，请重新加载后再保存"));}
     if body.title.trim().is_empty() || body.title.chars().count()>255 || body.description.len()>1024*1024 {return Err(ApiError::bad("请检查标题和描述长度"));}
     let rid:Uuid=sqlx::query_scalar("INSERT INTO optimization_records (id,tenant_id,product_id,scope,before_json,after_json,status,created_by) VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,'draft',$6) RETURNING id")
         .bind(u.tenant_id).bind(id).bind(if is_site(&p) {"site"} else {"draft"})

@@ -343,6 +343,7 @@ export function PotentialContent({
   const [decision, setDecision] = useState(''),
     [limit, setLimit] = useState(compact ? 6 : 24);
   const run = useRef(0);
+  useEffect(()=>()=>{run.current++;},[]);
   const [related, setRelated] = useState(!!productTitle);
   const studioBrief = useRemote<string>(
     account !== undefined ? root + '/brief?account=' + encodeURIComponent(account) : '',
@@ -404,6 +405,24 @@ export function PotentialContent({
     const seq = run.current;
     setSubmitting(true);
     try {
+      if(terms.length && !next.keyword.trim()) {
+        let completed=0;
+        for(const term of terms) {
+          if(run.current!==seq)return;
+          setStatus(`正在更新商品关键词 ${completed+1}/${terms.length} · ${term}`);
+          let result=await send<Batch>('/potential','POST',{...next,keyword:term});
+          while(result.status==='running' && run.current===seq){
+            await new Promise(resolve=>window.setTimeout(resolve,1800));
+            if(run.current!==seq)return;
+            result=await request<Batch>(root+'/batches/'+result.id);
+          }
+          if(run.current!==seq)return;
+          setVersion(v=>v+1);
+          if(result.status!=='ok')throw Error(`已更新 ${completed}/${terms.length} 个关键词 · ${term}：${result.note||'采集失败'}`);
+          completed++;
+        }
+        setStatus(`已更新 ${completed} 个关键词，列表已合并同一作品。`);return;
+      }
       const b = await send<{ id: string; cached: boolean; status: string }>('/potential', 'POST', next);
       if (run.current !== seq) return;
       setVersion((v) => v + 1);
@@ -438,7 +457,7 @@ export function PotentialContent({
           apply({ ...draft, keyword: draft.keyword.trim() });
         }}
       >
-        {!!extracted.length && <div className="product-keywords"><strong>商品关键词</strong>{extracted.map(term=><button key={term} type="button" aria-pressed={terms.includes(term)&&!f.keyword} className="sc-chip" onClick={()=>{setTerms(old=>old.includes(term)?old.filter(t=>t!==term):[...old,term]);setF({...f,keyword:''});field('keyword','');}}>{term}</button>)}<small>匹配任一选中词</small></div>}
+        {!!extracted.length && <div className="product-keywords"><strong>商品关键词</strong>{extracted.map(term=><button key={term} type="button" aria-pressed={terms.includes(term)&&!f.keyword} className="sc-chip" disabled={submitting} onClick={()=>{setTerms(old=>old.includes(term)?old.filter(t=>t!==term):[...old,term]);setF({...f,keyword:''});field('keyword','');}}>{term}</button>)}<small>匹配任一选中词</small></div>}
         <div className="pc-line">
           <label>
             市场

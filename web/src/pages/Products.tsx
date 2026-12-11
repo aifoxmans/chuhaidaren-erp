@@ -1,5 +1,5 @@
 import {topicTerms} from '../trendTopics';
-import {CloneJobs} from '../CloneJobs';
+import {CloneJobs,CopyProductDialog} from '../CloneJobs';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, attrValsText, currencySymbol, formatDateTime, formatPrice, formatTime, imgSrc } from '../api';
@@ -229,16 +229,16 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
     for(const term of terms)search.append('term',term);
     navigate('/trending?'+search);
   }
+  const [copySource,setCopySource]=useState<SiteProductItem|null>(null);
   const copyRequests=useRef(new Map<string,string>());
   async function cloneItem(p: SiteProductItem) {
-    if(!window.confirm('用租户配置的文字和图片模型优化标题、描述、主图、轮播图及 SKU 图？相同图片只生成一次。完成后可在临时草稿中审阅。'))return;
     setBusy(p.id);
     setError('');
     setNotice('');
     try {
       const key=copyRequests.current.get(p.id)||crypto.randomUUID();copyRequests.current.set(p.id,key);
       await api.cloneProduct(p.id,key);copyRequests.current.delete(p.id);
-      setParams({status:'draft'});
+      setCopySource(null);setParams({status:'draft'});
     } catch (err) {
       setError(err instanceof Error ? err.message : '复制失败');
     } finally {
@@ -417,6 +417,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
           {help&&<span role="tooltip">ERP 本地保存的商品，包括采集和 AI 复制生成的草稿。可在此检查、编辑，再提交发布。</span>}
         </span>
       </div>
+      {copySource && <CopyProductDialog product={copySource} busy={busy===copySource.id} error={error} onClose={()=>setCopySource(null)} onConfirm={()=>void cloneItem(copySource)}/>}
       {temporary ? <DraftProducts shops={shops}/> : <>
       <ErrorBox message={error} />
       {notice && <div className="alert success">{notice}</div>}
@@ -593,7 +594,7 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
                               <button onClick={()=>{setMenu(null);void productTrends(p);}}>按商品关键词查潜力热榜</button>
-                              <button disabled={busy !== ''} onClick={() => { setMenu(null); void cloneItem(p); }}>AI复制</button>
+                              <button disabled={busy !== ''} onClick={() => { setMenu(null); setCopySource(p);setError(''); }}>AI复制</button>
                               <div className="sc-menu-sep" />
                               <button
                                 className={p.tiktok_status === 'DELETED' ? '' : 'danger'}

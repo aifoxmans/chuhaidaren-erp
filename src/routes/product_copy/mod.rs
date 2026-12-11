@@ -25,6 +25,8 @@ pub struct Submit {
 struct Picture {
     url: String,
     role: String,
+    #[serde(default)]
+    attempt: u32,
     remote: Option<String>,
     stored: Option<String>,
 }
@@ -57,6 +59,7 @@ fn pictures(p: &Value) -> Vec<Picture> {
                 list.push(Picture {
                     url: url.into(),
                     role: role.into(),
+                    attempt: 0,
                     remote: None,
                     stored: None,
                 });

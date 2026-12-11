@@ -58,8 +58,11 @@ pub(super) async fn advance(s: &AppState, j: &Job, p: &mut Picture, index: usize
     let settings = ai::load_settings(s, j.tenant_id).await?;
     let data = if let Some(remote) = p.remote.as_deref() {
         let (status, result) = ai::poll_task(s, &settings, "image", remote).await?;
-        if status == "failed" {
+        if status == "failed"
+            || matches!(result["status"].as_str(), Some("incomplete" | "cancelled"))
+        {
             p.remote = None;
+            p.attempt = p.attempt.saturating_add(1);
             return Err(ApiError::bad("图片模型未完成生成，请检查配置后重试"));
         }
         if status != "completed" && image_result(&result).is_none() {
@@ -77,7 +80,10 @@ pub(super) async fn advance(s: &AppState, j: &Job, p: &mut Picture, index: usize
             .http
             .post(format!("{base}/v1/responses"))
             .bearer_auth(&settings.api_key)
-            .header("Idempotency-Key", format!("product-copy-{}-{index}", j.id))
+            .header(
+                "Idempotency-Key",
+                format!("product-copy-{}-{index}-{}", j.id, p.attempt),
+            )
             .json(&body)
             .send()
             .await
@@ -87,6 +93,7 @@ pub(super) async fn advance(s: &AppState, j: &Job, p: &mut Picture, index: usize
             data["status"].as_str(),
             Some("failed" | "cancelled" | "incomplete")
         ) {
+            p.attempt = p.attempt.saturating_add(1);
             return Err(ApiError::bad("图片模型拒绝了生成请求"));
         }
         p.remote = ai::extract_task_id(&data);

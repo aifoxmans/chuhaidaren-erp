@@ -83,7 +83,7 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
     setPending(apply ? 'apply' : 'save'); setError(''); setMessage('');
     try {
       let recordId=draft.id;
-      if(!recordId){const saved=await request<{id:string}>('/api/products/'+id+'/optimize/records',{method:'POST',body:JSON.stringify({title,description:draft.description})});recordId=saved.id;setDraft({...draft,id:recordId});setDirty(false);}
+      if(!recordId){const saved=await request<{id:string}>('/api/products/'+id+'/optimize/records',{method:'POST',body:JSON.stringify({title,description:draft.description,original_title:ctx?.product.title,original_description:ctx?.product.description})});recordId=saved.id;setDraft({...draft,id:recordId});setDirty(false);}
       if (apply) {
         const r = await api.optimizeApply(recordId, title, draft.description);
         setWarnings(r.warnings ?? []); setDraft({...draft,id:'',title}); setDirty(false);
@@ -119,19 +119,21 @@ export default function OptimizationWorkspace({ id, onApplied, onDirtyChange }: 
   const draftCount = records.filter(r => ['draft', 'confirmed'].includes(r.status)).length;
   const busy = !!pending;
   return <div className="optimization-workspace">
-    <div className="workspace-eyebrow">AI 商品优化 · {site ? 'TikTok 站点商品' : '本地商品'}</div>
+    <div className="workspace-eyebrow">商品管理 / {site ? 'TikTok 站点商品' : '本地商品'}</div>
     <h1 className="page-title">商品 AI 优化</h1><p className="optimization-product-title" title={ctx.product.title}>{ctx.product.title}</p>
     <ErrorBox message={error} />{message && <div className="alert success" role="status">{message}</div>}
     <ProductPreviewLayout key={id} version={draft?.id || dirty ? '优化稿' : '当前商品'} preview={phone}>
     <section className="card optimization-brief">
-      <div className="workspace-section-heading"><h2>优化要求</h2><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link></div>
+      <div className="workspace-section-heading"><h2>商品文案</h2><div className="workspace-actions"><Link className="btn small" to={'/products/' + id + '/edit'}>编辑图片与属性</Link><button className="btn primary" disabled={busy} onClick={()=>{if(canReplace())setReview(true);}}>{pending === 'generate' ? 'AI 生成中…' : draft?.id ? '重新生成优化稿' : '生成 AI 优化稿'}</button></div></div>
+      <details className="optimization-settings"><summary>优化要求与平台建议</summary>
       <AiCopyLabel id={'extra-' + id} label="补充要求" scope={id} value={extra} onApply={setExtra} context={copyContext} disabled={busy}/>
       <textarea id={'extra-' + id} className="input" rows={2} value={extra} disabled={busy} onChange={e => setExtra(e.target.value)} placeholder="例如：突出送礼场景，保留尺寸和材质，使用商品销售地区的语言。" />
-      <div className="workspace-section-heading"><span className="muted">{words.length ? '官方 SEO 推荐词：' : site ? '结合可用的平台建议生成文案' : '根据现有商品资料生成文案'}{words.map(w => <span key={w} className="sc-chip">{w}</span>)}</span><button className="btn primary" disabled={busy} onClick={()=>{if(canReplace())setReview(true);}}>{pending === 'generate' ? 'AI 生成中…' : draft?.id ? '重新生成优化稿' : '生成 AI 优化稿'}</button></div>
+      <div className="workspace-section-heading"><span className="muted">{words.length ? '官方 SEO 推荐词：' : site ? '结合可用的平台建议生成文案' : '根据现有商品资料生成文案'}{words.map(w => <span key={w} className="sc-chip">{w}</span>)}</span></div>
       {site && <details className="official-inputs"><summary>官方诊断与建议{officialErrors.length ? ' · 部分数据暂不可用' : ''}</summary>
         {officialErrors.map(([key, value]) => <p key={key} className="muted">{({ diagnose: '商品诊断', seo_words: 'SEO 关键词', suggestions: '优化建议' } as Record<string, string>)[key] || '平台数据'}：{value}</p>)}
         {['suggestions', 'diagnose'].filter(key => !!ctx.official[key]).map(key => <details key={key}><summary>{key === 'diagnose' ? '诊断结果' : '优化建议'}</summary><pre className="payload">{JSON.stringify(ctx.official[key], null, 2)}</pre></details>)}
       </details>}
+      </details>
     </section>
     <div className="optimization-editor">
       <section className="card optimization-draft">

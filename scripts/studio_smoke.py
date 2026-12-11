@@ -350,30 +350,32 @@ def run(base, request, sql, tenant, token, other_token, product):
             return json.loads(subprocess.check_output(args,input=body))
         photo=upload_material(jpg)['data']
         assert photo['kind']=='photo' and photo['id']==upload_material(jpg)['data']['id']
-        source,key,public_key=uuid4(),uuid4(),uuid4()
-        object_id=urlsplit(photo['urls'][0]).path.split('/')[-2].split('.')[0]
-        source_image=photo['urls'][0].split('/api/assets/')[0]+'/api/products/copy-images/'+str(public_key)
-        sql(f"""INSERT INTO product_copy_images(public_id,tenant_id,object_id) VALUES('{public_key}','{tenant}','{object_id}');
-            INSERT INTO products(id,tenant_id,title,desc_html,main_image_url,images) VALUES('{source}','{tenant}','Original','<h2>One</h2><p>Two</p>','{source_image}',jsonb_build_array('{source_image}'::text));
-            INSERT INTO product_skus(product_id,sku_code,image_url,price_sale,stock) VALUES('{source}','sku','{source_image}',16,3);""")
-        clone=f'/api/products/{source}/clone'
-        assert request(clone,'POST',{},other_token)[0]==404
-        job=request(clone,'POST',{'request_id':str(key)},token)[1]['data']['id']
-        assert request(clone,'POST',{'request_id':str(key)},token)[1]['data']['id']==job
-        deadline=time.monotonic()+55
-        while time.monotonic()<deadline:
-            task=next(j for j in request('/api/products/copy-jobs',token=token)[1]['data'] if j['id']==job)
-            if task['status'] in ('completed','failed'):break
-            time.sleep(.5)
-        assert task['status']=='completed' and task['done']==task['total']==1,task
-        draft=request('/api/products/'+task['draft_id'],token=token)[1]['data']
-        assert draft['title']=='Retouched product' and draft['desc_html']=='<h2>Improved One</h2><p>Improved Two</p>'
-        assert draft['status']=='draft' and draft['main_image_url']==draft['images'][0]==draft['skus'][0]['image_url']!=source_image
-        assert draft['skus'][0]['stock']==3 and draft['skus'][0]['price_sale']==16
-        assert request('/api/products/'+str(source),token=token)[1]['data']['title']=='Original'
-        assert all(row['id']!=job for row in request('/api/products/copy-jobs',token=other_token)[1]['data'])
-        with urlopen(base+urlsplit(draft['main_image_url']).path,timeout=5) as res:
-            assert res.headers['Content-Type']=='image/jpeg' and res.read()==bytes.fromhex('ffd8ffdb00044944ffd9')
+        def check_product_copy():
+            source,key,public_key=uuid4(),uuid4(),uuid4()
+            object_id=urlsplit(photo['urls'][0]).path.split('/')[-2].split('.')[0]
+            source_image=photo['urls'][0].split('/api/assets/')[0]+'/api/products/copy-images/'+str(public_key)
+            sql(f"""INSERT INTO product_copy_images(public_id,tenant_id,object_id) VALUES('{public_key}','{tenant}','{object_id}');
+                INSERT INTO products(id,tenant_id,title,desc_html,main_image_url,images) VALUES('{source}','{tenant}','Original','<h2>One</h2><p>Two</p>','{source_image}',jsonb_build_array('{source_image}'::text));
+                INSERT INTO product_skus(product_id,sku_code,image_url,price_sale,stock) VALUES('{source}','sku','{source_image}',16,3);""")
+            clone=f'/api/products/{source}/clone'
+            assert request(clone,'POST',{},other_token)[0]==404
+            job=request(clone,'POST',{'request_id':str(key)},token)[1]['data']['id']
+            assert request(clone,'POST',{'request_id':str(key)},token)[1]['data']['id']==job
+            deadline=time.monotonic()+55
+            while time.monotonic()<deadline:
+                task=next(j for j in request('/api/products/copy-jobs',token=token)[1]['data'] if j['id']==job)
+                if task['status'] in ('completed','failed'):break
+                time.sleep(.5)
+            assert task['status']=='completed' and task['done']==task['total']==1,task
+            draft=request('/api/products/'+task['draft_id'],token=token)[1]['data']
+            assert draft['title']=='Retouched product' and draft['desc_html']=='<h2>Improved One</h2><p>Improved Two</p>'
+            assert draft['status']=='draft' and draft['main_image_url']==draft['images'][0]==draft['skus'][0]['image_url']!=source_image
+            assert draft['skus'][0]['stock']==3 and draft['skus'][0]['price_sale']==16
+            assert request('/api/products/'+str(source),token=token)[1]['data']['title']=='Original'
+            assert all(row['id']!=job for row in request('/api/products/copy-jobs',token=other_token)[1]['data'])
+            with urlopen(base+urlsplit(draft['main_image_url']).path,timeout=5) as res:
+                assert res.headers['Content-Type']=='image/jpeg' and res.read()==bytes.fromhex('ffd8ffdb00044944ffd9')
+        check_product_copy()
         unused=lambda:request('/api/assets/works?usage=unused&kind=photo',token=token)[1]['data']['items']
         assert any(w['id']==photo['id'] for w in unused())
         photo_plan={'intent':'queue','request_id':str(uuid4()),'source':'upload','material_id':photo['id'],'flow':'traffic','caption':'Library image'}
