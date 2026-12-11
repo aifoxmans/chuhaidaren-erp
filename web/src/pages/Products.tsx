@@ -1,3 +1,5 @@
+import {topicTerms} from '../trendTopics';
+import {CloneJobs} from '../CloneJobs';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, attrValsText, currencySymbol, formatDateTime, formatPrice, formatTime, imgSrc } from '../api';
@@ -18,11 +20,6 @@ import { priceRangeError, skuInputError } from '../validation';
 const PAGE_SIZE = 100;
 
 export default function Products() {
-  const [searchParams] = useSearchParams();
-  // 带 ?status= 的旧入口（工作台跳转）直达草稿流；无参数时默认站点商品模式
-  const [mode, setMode] = useState<'site' | 'draft'>(() =>
-    searchParams.get('status') ? 'draft' : 'site',
-  );
   const [shops, setShops] = useState<Shop[]>([]);
 
   useEffect(() => {
@@ -32,22 +29,7 @@ export default function Products() {
       .catch(() => setShops([]));
   }, []);
 
-  return (
-    <div>
-      {mode === 'site' ? (
-        <SiteProducts shops={shops} onAddProduct={() => setMode('draft')} />
-      ) : (
-        <div>
-          <h1 className="page-title">商品列表（草稿 / 待发布）</h1>
-          <div className="seg">
-            <button onClick={() => setMode('site')}>站点商品</button>
-            <button className="active">草稿/待发布</button>
-          </div>
-          <DraftProducts shops={shops} />
-        </div>
-      )}
-    </div>
-  );
+  return <SiteProducts shops={shops}/>;
 }
 
 /* ================= 站点商品（官方卖家中心「商品管理」1:1 复刻） ================= */
@@ -58,7 +40,7 @@ const SITE_TABS: { key: ProductTab; label: string; counted: boolean }[] = [
   { key: 'review', label: '审核中', counted: true },
   { key: 'attention', label: '需要关注', counted: true },
   { key: 'deactivated', label: '已下架', counted: false },
-  { key: 'tikdraft', label: '草稿', counted: false },
+  { key: 'tikdraft', label: '站点草稿', counted: false },
   { key: 'deleted', label: '已删除', counted: false },
 ];
 
@@ -79,7 +61,7 @@ const TT_STATUS_LABEL: Record<string, string> = {
   FREEZE: '需要关注',
   SELLER_DEACTIVATED: '已下架',
   PLATFORM_DEACTIVATED: '已下架',
-  DRAFT: '草稿',
+  DRAFT: '站点草稿',
   DELETED: '已删除',
 };
 
@@ -130,7 +112,10 @@ interface SkuEdit {
   stock: string;
 }
 
-function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: () => void }) {
+function SiteProducts({ shops }: { shops: Shop[] }) {
+  const [params,setParams]=useSearchParams();
+  const temporary=params.has('status');
+  const [help,setHelp]=useState(false);
   const navigate = useNavigate();
   const [items, setItems] = useState<SiteProductItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -212,7 +197,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
   }, [menu]);
 
   function changeTab(key: ProductTab) {
-    setTab(key);
+    setParams({});setHelp(false);setTab(key);
     setPage(1);
     setExpanded(new Set());
     setSelected(new Set());
@@ -236,13 +221,24 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
     });
   }
 
+  async function productTrends(p:SiteProductItem) {
+    const detail=await api.product(p.id).catch(()=>null);
+    const market=shops.find(s=>s.id===detail?.shop_id)?.region || 'US';
+    const search=new URLSearchParams({market});
+    const terms=topicTerms([detail?.category_name,p.title,detail?.brand].filter(Boolean).join(' ')).filter(t=>t.length<=40).slice(0,8);
+    for(const term of terms)search.append('term',term);
+    navigate('/trending?'+search);
+  }
+  const copyRequests=useRef(new Map<string,string>());
   async function cloneItem(p: SiteProductItem) {
+    if(!window.confirm('用租户配置的文字和图片模型优化标题、描述、主图、轮播图及 SKU 图？相同图片只生成一次。完成后可在临时草稿中审阅。'))return;
     setBusy(p.id);
     setError('');
     setNotice('');
     try {
-      await api.cloneProduct(p.id);
-      setNotice(`已复制「${p.title}」为本地草稿（在「草稿」模式/待发布列表查看；上架走正常发布流程）。`);
+      const key=copyRequests.current.get(p.id)||crypto.randomUUID();copyRequests.current.set(p.id,key);
+      await api.cloneProduct(p.id,key);copyRequests.current.delete(p.id);
+      setParams({status:'draft'});
     } catch (err) {
       setError(err instanceof Error ? err.message : '复制失败');
     } finally {
@@ -383,7 +379,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
       <div className="edit-head">
         <h1 className="page-title" style={{ margin: 0 }}>商品管理</h1>
         <div style={{ flex: 1 }} />
-        <div className="sc-menu-wrap">
+        {!temporary && <><div className="sc-menu-wrap">
           <button className="btn" onClick={() => setMenu(menu === 'batch' ? null : 'batch')}>
             批量操作 ▾
           </button>
@@ -404,18 +400,24 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
         </div>
         <button className="btn" disabled={busy !== ''} onClick={() => void syncProducts()}>
           {busy === 'sync' ? '提交中…' : '同步产品'}
-        </button>
-        <button className="btn teal" onClick={onAddProduct}>草稿 / 待发布</button>
+        </button></>}
+
       </div>
 
       <div className="tabs sc-tabs">
         {SITE_TABS.map((t) => (
-          <button key={t.key} className={tab === t.key ? 'active' : ''} onClick={() => changeTab(t.key)}>
+          <button key={t.key} className={!temporary && tab === t.key ? 'active' : ''} onClick={() => changeTab(t.key)}>
             {t.label}
             {t.counted ? <span className="tab-num">{tabCounts[t.key]}</span> : null}
           </button>
         ))}
+        <span className={'temporary-tab'+(temporary?' selected':'')} onMouseLeave={()=>setHelp(false)}>
+          <button aria-pressed={temporary} onClick={()=>setParams({status:'draft'})}>临时草稿</button>
+          <button className="draft-help" aria-label="临时草稿说明" aria-expanded={help} onMouseEnter={()=>setHelp(true)} onFocus={()=>setHelp(true)} onBlur={()=>setHelp(false)} onClick={()=>setHelp(true)} onKeyDown={e=>{if(e.key==='Escape')setHelp(false);}}>?</button>
+          {help&&<span role="tooltip">ERP 本地保存的商品，包括采集和 AI 复制生成的草稿。可在此检查、编辑，再提交发布。</span>}
+        </span>
       </div>
+      {temporary ? <DraftProducts shops={shops}/> : <>
       <ErrorBox message={error} />
       {notice && <div className="alert success">{notice}</div>}
 
@@ -590,7 +592,8 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
                             <div className="sc-menu" style={{ position: 'fixed', right: 'auto', ...menuPosition }}>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}`); }}>查看详情</button>
                               <button onClick={() => { setMenu(null); navigate(`/products/${p.id}/edit`); }}>编辑商品</button>
-                              <button disabled={busy !== ''} onClick={() => { setMenu(null); void cloneItem(p); }}>复制</button>
+                              <button onClick={()=>{setMenu(null);void productTrends(p);}}>按商品关键词查潜力热榜</button>
+                              <button disabled={busy !== ''} onClick={() => { setMenu(null); void cloneItem(p); }}>AI复制</button>
                               <div className="sc-menu-sep" />
                               <button
                                 className={p.tiktok_status === 'DELETED' ? '' : 'danger'}
@@ -866,6 +869,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
           </div>
         </div>
       )}
+      </>}
     </div>
   );
 }
@@ -875,7 +879,7 @@ function SiteProducts({ shops, onAddProduct }: { shops: Shop[]; onAddProduct: ()
 const TABS: { key: ProductStatus; label: string }[] = [
   { key: 'draft', label: '草稿产品' },
   { key: 'pending_publish', label: '待发布' },
-  { key: 'site_product', label: '站点产品' },
+
 ];
 
 function isStatus(v: string | null): v is ProductStatus {
@@ -932,6 +936,7 @@ function DraftProducts({ shops }: { shops: Shop[] }) {
 
   return (
     <div>
+      <CloneJobs onCompleted={load}/>
       <div className="tabs">
         {TABS.map((t) => (
           <button

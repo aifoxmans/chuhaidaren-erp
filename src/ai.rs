@@ -134,7 +134,7 @@ pub async fn load_settings(state: &AppState, tenant_id: Uuid) -> Result<AiSettin
     })
 }
 
-fn gateway_base(s: &AiSettings) -> Result<String, ApiError> {
+pub(crate) fn gateway_base(s: &AiSettings) -> Result<String, ApiError> {
     let b = s.base_url.trim().trim_end_matches('/').to_string();
     if b.is_empty() {
         return Err(ApiError::bad("AI 网关地址未配置，请先在 AI 设置中填写"));
@@ -184,7 +184,7 @@ pub fn gateway_message(body: &Value, api_key: &str) -> Option<String> {
     Some(words.join(" ").chars().take(400).collect())
 }
 
-async fn gateway_json(resp: reqwest::Response, api_key: &str) -> Result<Value, ApiError> {
+pub(crate) async fn gateway_json(resp: reqwest::Response, api_key: &str) -> Result<Value, ApiError> {
     let status = resp.status();
     if status.is_success() {
         return resp.json().await.map_err(|_| ApiError::bad("AI 网关返回了无法解析的响应"));

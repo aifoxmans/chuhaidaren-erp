@@ -76,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
     seed_platform_admin(&state).await;
     worker::spawn(state.clone());
     routes::potential::spawn(state.clone());
+    routes::product_copy::spawn(state.clone());
     media_store::start_migration(state.clone());
 
     let api = Router::new()
@@ -184,7 +185,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/ai/tasks", get(routes::ai_settings::list_tasks))
         .route("/products/:id/optimize/context", get(routes::optimize::context))
         .route("/products/:id/optimize/generate", post(routes::optimize::generate))
-        .route("/products/:id/optimize/records", get(routes::optimize::records))
+        .route("/products/:id/optimize/records", get(routes::optimize::records).post(routes::optimize::manual_draft))
         .route("/optimize/records/:rid/draft", post(routes::optimize::save_draft))
         .route("/optimizer/products", get(routes::opportunities::optimizer_products))
         .route("/opportunities/favorites", get(routes::opportunities::favorites_list))
@@ -212,7 +213,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/products/:id", get(routes::catalog::get_product))
         .route("/products/:id/status", patch(routes::catalog::update_product_status))
         .route("/products/:id/edit", post(routes::catalog::edit_product))
-        .route("/products/:id/clone", post(routes::catalog::clone_product))
+        .route("/products/:id/clone", post(routes::product_copy::enqueue))
+        .route("/products/copy-jobs", get(routes::product_copy::jobs))
+        .route("/products/copy-jobs/:id/retry", post(routes::product_copy::retry))
+        .route("/products/copy-images/:id", get(routes::product_copy::image))
         .route("/products/:id/publish", post(routes::catalog::publish_product))
         .route("/orders", get(routes::catalog::list_orders))
         .route("/orders/:id", get(routes::catalog::get_order))

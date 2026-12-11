@@ -24,6 +24,8 @@ pub use collection::spawn;
 pub struct Filter {
     pub market: String,
     pub keyword: String,
+    #[serde(skip_serializing_if="String::is_empty")]
+    pub product_terms: String,
     pub days: i32,
     pub min_views: i64,
     pub provider: String,
@@ -39,6 +41,7 @@ impl Default for Filter {
         Self {
             market: "US".into(),
             keyword: String::new(),
+            product_terms: String::new(),
             days: 7,
             min_views: 0,
             provider: String::new(),
@@ -62,6 +65,7 @@ impl Filter {
             .to_lowercase();
         if self.market.len() != 2
             || !self.market.bytes().all(|b| b.is_ascii_uppercase())
+            || self.product_terms.len() > 600 || self.product_terms.split('|').count() > 8
             || self.keyword.chars().count() > 100
             || !(1..=30).contains(&self.days)
             || self.author.chars().count() > 100
@@ -94,6 +98,7 @@ async fn cards(s: &AppState, t: Uuid, f: &Filter, id: &str) -> ApiResult<Vec<Val
         .bind(f.batch)
         .bind(&f.provider)
         .bind(f.author.trim().trim_start_matches('@').to_lowercase())
+        .bind(f.product_terms.split('|').map(str::trim).filter(|s|!s.is_empty()).map(str::to_lowercase).collect::<Vec<_>>())
         .fetch_all(&s.pool)
         .await?)
 }

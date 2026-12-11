@@ -1,3 +1,4 @@
+import {RichTextEditor} from '../RichTextEditor';
 import { AiCopyLabel, visibleCopy } from '../AiCopyLabel';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -145,56 +146,6 @@ function textToHtml(text: string): string {
         `<p>${para.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br/>')}</p>`,
     )
     .join('');
-}
-
-/** 轻量富文本编辑器（execCommand 工具栏 + contentEditable） */
-function RichTextEditor({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (html: string) => void;
-}) {
-  const ref = (el: HTMLDivElement | null) => {
-    if (el && el.innerHTML !== value && document.activeElement !== el) {
-      el.innerHTML = value;
-    }
-  };
-  function exec(cmd: string) {
-    document.execCommand(cmd, false);
-  }
-  return (
-    <div className="rte">
-      <div className="rte-bar">
-        <button type="button" onClick={() => exec('bold')} title="加粗">
-          <b>B</b>
-        </button>
-        <button type="button" onClick={() => exec('italic')} title="斜体">
-          <i>I</i>
-        </button>
-        <button type="button" onClick={() => exec('underline')} title="下划线">
-          <u>U</u>
-        </button>
-        <button type="button" onClick={() => exec('insertUnorderedList')} title="无序列表">
-          • 列表
-        </button>
-        <button type="button" onClick={() => exec('insertOrderedList')} title="有序列表">
-          1. 列表
-        </button>
-        <button type="button" onClick={() => exec('removeFormat')} title="清除格式">
-          清除格式
-        </button>
-      </div>
-      <div
-        id="edit-product-description" role="textbox" aria-label="描述" aria-multiline="true"
-        className="rte-body"
-        contentEditable
-        suppressContentEditableWarning
-        ref={ref}
-        onInput={(e) => onChange((e.target as HTMLDivElement).innerHTML)}
-      />
-    </div>
-  );
 }
 
 function skuSpecText(sku: ProductSku): string {

@@ -131,14 +131,16 @@ async fn official_context(state: &AppState, user: &AuthUser, p: &ProductRow) -> 
 }
 
 /// GET /api/products/:id/optimize/context
+#[derive(Deserialize, Default)]
+pub struct ContextQuery { #[serde(default)] local: bool }
 pub async fn context(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(id): Path<Uuid>,
+    Path(id): Path<Uuid>, axum::extract::Query(q): axum::extract::Query<ContextQuery>,
 ) -> ApiResult<Json<Value>> {
     let p = load_product(&state, user.tenant_id, id).await?;
     let site = is_site(&p);
-    let official = if site {
+    let official = if site && !q.local {
         official_context(&state, &user, &p).await
     } else {
         json!({})
@@ -148,7 +150,7 @@ pub async fn context(
             "id": p.id,
             "title": p.title,
             "description": p.description,
-            "model_description": split_description_images(&p.description).0,
+            "model_description": super::listing_copy::model_input(&p.description),
             "status": p.status,
             "scope": if site { "site" } else { "draft" },
             "tiktok_product_id": p.tiktok_product_id,
@@ -172,19 +174,14 @@ pub fn sensitive_hits(text: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) const LISTING_PROMPT: &str = "You are a TikTok Shop listing optimization expert for the US market. \
-        You rewrite product titles and descriptions to improve search ranking and conversion. \
-        Rules: title <= 255 chars, keyword-rich but readable, weave in the provided SEO words and seasonal/scene words naturally; \
-        description in HTML paragraphs covering scene, function, benefits, audience and visual highlights; \
-        never invent specifications, certifications or medical/efficacy claims. \
-        Output text HTML only, without image tags; the application preserves existing product images separately. \
-        Reply with STRICT JSON only: {\"title\": \"...\", \"description\": \"...\", \"used_words\": [\"...\"], \"notes\": \"...\"}";
+pub(super) use super::listing_copy::PROMPT as LISTING_PROMPT;
 
 #[derive(Deserialize)]
 pub struct GenerateBody {
     #[serde(default)]
     pub confirmed: bool,
     pub system_prompt: Option<String>,
+    pub template_html: Option<String>,
     pub reference_inputs: Option<std::collections::BTreeMap<String,String>>,
 }
 
@@ -325,37 +322,6 @@ pub(super) fn parse_ai_json(text: &str) -> Option<Value> {
     None
 }
 
-/// Separate existing images from copy: URLs are not writing instructions and
-/// must not consume the model's output budget or disappear during a rewrite.
-fn split_description_images(html: &str) -> (String, Vec<String>) {
-    let lower = html.to_ascii_lowercase();
-    let bytes = html.as_bytes();
-    let mut text = String::new();
-    let mut images = Vec::new();
-    let mut cursor = 0;
-    while let Some(offset) = lower[cursor..].find("<img") {
-        let start = cursor + offset;
-        let mut end = start + 4;
-        if bytes.get(end).map(|b| !b.is_ascii_whitespace() && *b != b'>' && *b != b'/').unwrap_or(true) {
-            text.push_str(&html[cursor..end]); cursor = end; continue;
-        }
-        let mut quote = 0u8;
-        while end < bytes.len() {
-            let byte = bytes[end];
-            if quote != 0 { if byte == quote { quote = 0; } }
-            else if byte == b'\'' || byte == b'"' { quote = byte; }
-            else if byte == b'>' { break; }
-            end += 1;
-        }
-        if end == bytes.len() { break; }
-        text.push_str(&html[cursor..start]);
-        images.push(html[start..=end].to_string());
-        cursor = end + 1;
-    }
-    text.push_str(&html[cursor..]);
-    (text, images)
-}
-
 /// POST /api/products/:id/optimize/generate — AI draft (title + description),
 /// stored as an optimization record in status 'draft'. Nothing is written
 /// back to TikTok here.
@@ -377,17 +343,13 @@ pub async fn generate(
     let p = load_product(&state, user.tenant_id, id).await?;
     let site = is_site(&p);
     let settings = ai::load_settings(&state, user.tenant_id).await?;
-    let (_, existing_images) = split_description_images(&p.description);
     let raw_out = ai::chat(&state, &settings, system, &json!(inputs).to_string()).await?;
     let parsed = parse_ai_json(&raw_out).ok_or_else(|| {
         ApiError::bad("模型未返回商品优化 JSON，请核对系统提示词后重试")
     })?;
-    let new_title = parsed.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let (description_text, _) = split_description_images(parsed.get("description").and_then(Value::as_str).unwrap_or(""));
-    let new_desc = format!("{}{}", description_text, existing_images.join(""));
-    if new_title.trim().is_empty() || new_title.chars().count() > 255 || description_text.trim().is_empty() {
-        return Err(ApiError::bad("AI 返回的标题或描述不完整，请重试（标题须为 1–255 字）"));
-    }
+    let template=body.template_html.as_deref().unwrap_or(&p.description);
+    if template.len()>1024*1024 {return Err(ApiError::bad("描述过长"));}
+    let (new_title,new_desc) = super::listing_copy::revised(template,&parsed)?;
     let rid = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO optimization_records (id, tenant_id, product_id, scope, before_json, after_json, status, created_by)
@@ -422,6 +384,15 @@ pub async fn generate(
 pub struct ApplyBody {
     pub title: String,
     pub description: String,
+}
+
+pub async fn manual_draft(State(s): State<AppState>,u: AuthUser,Path(id):Path<Uuid>,Json(body):Json<ApplyBody>)->ApiResult<Json<Value>> {
+    let p=load_product(&s,u.tenant_id,id).await?;
+    if body.title.trim().is_empty() || body.title.chars().count()>255 || body.description.len()>1024*1024 {return Err(ApiError::bad("请检查标题和描述长度"));}
+    let rid:Uuid=sqlx::query_scalar("INSERT INTO optimization_records (id,tenant_id,product_id,scope,before_json,after_json,status,created_by) VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,'draft',$6) RETURNING id")
+        .bind(u.tenant_id).bind(id).bind(if is_site(&p) {"site"} else {"draft"})
+        .bind(json!({"title":p.title,"description":p.description})).bind(json!({"title":body.title.trim(),"description":body.description})).bind(u.user_id).fetch_one(&s.pool).await?;
+    Ok(ok(json!({"id":rid})))
 }
 
 /// Save a reviewed draft without changing the product or calling TikTok.
@@ -602,16 +573,7 @@ mod tests {
         assert_eq!(super::leaf_category_id(&serde_json::json!({"category_chains":[{"id":"parent"},{"id":"leaf"}]})).as_deref(), Some("leaf"));
     }
 
-    #[test]
-    fn copy_rewrite_keeps_images_without_sending_urls_to_model() {
-        let html = "<p>尺寸 & 材质</p><IMG alt='a > b' src='https://cdn.example/image?x=1'><p>详情</p><img src=\"b\"/>";
-        let (text, images) = super::split_description_images(html);
-        assert_eq!(text, "<p>尺寸 & 材质</p><p>详情</p>");
-        assert_eq!(images.len(), 2);
-        assert!(images[0].contains("alt='a > b'"));
-        assert_eq!(super::split_description_images("<img-unrelated>text</img-unrelated>").0, "<img-unrelated>text</img-unrelated>");
-        assert_eq!(super::split_description_images("<p>safe</p><img src='unfinished").0, "<p>safe</p><img src='unfinished");
-    }
+
 
     #[test]
     fn parses_plain_json() {

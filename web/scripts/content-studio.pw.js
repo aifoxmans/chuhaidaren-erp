@@ -229,6 +229,7 @@ async page => {
   await page.reload({waitUntil:'domcontentloaded'});
   await museUsage.getByRole('img',{name:'图片 1/3'}).waitFor();
   await page.getByRole('button',{name:/推荐参考视频/}).click();
+  await page.getByRole('button',{name:'当前商品',exact:true}).click();
   await page.getByRole('button',{name:'预览 同商品视频'}).waitFor();
   if(await page.getByRole('button',{name:'预览 其他商品视频'}).count() || await page.getByRole('button',{name:'复刻 Fixture reference'}).count())throw Error('Unrelated video in product recommendations');
   await page.getByRole('button',{name:'市场热榜',exact:true}).click();
@@ -517,7 +518,7 @@ async page => {
   if(await page.getByRole('button',{name:/Studio fixture/}).count() || await page.getByLabel('商品锚点',{exact:true}).count())throw Error('Product fields in traffic studio');
   const shelf=page.getByRole('button',{name:/推荐参考视频/});
   if(await shelf.getAttribute('aria-expanded')!=='false')throw Error('Traffic shelf should start closed');
-  await shelf.click();await page.getByRole('button',{name:'预览 Direct reference'}).waitFor();
+  await shelf.click();await page.getByRole('button',{name:'市场热榜',exact:true}).click();await page.getByRole('button',{name:'预览 Direct reference'}).waitFor();
   await page.getByRole('button',{name:'上传视频',exact:true}).click();
   await page.getByLabel('选择本地视频').setInputFiles({name:'organic.webm',mimeType:'video/webm',buffer:clip});
   await page.locator('#studio-caption').fill('自然流量创作');

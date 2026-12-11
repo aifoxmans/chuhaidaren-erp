@@ -111,7 +111,7 @@ export function WorkDetail({
   brief,
   onClose,
   onChange,
-  onAdopt,
+  onAdopt, onRemix, adoptionLocked,
 }: {
   snapshot?: Detail;
   w: Work;
@@ -119,6 +119,7 @@ export function WorkDetail({
   onClose: () => void;
   onChange: () => void;
   onAdopt?: (a: Adoption) => void;
+  onRemix?: (work:Work) => void; adoptionLocked?:boolean;
 }) {
   const navigate = useNavigate(),
     panel = useDialog(true, onClose);
@@ -183,6 +184,7 @@ export function WorkDetail({
           </div>
           <h3>{w.title || '未提供标题'}</h3>
           <div className="pc-line">
+            {onRemix && <button className="btn teal" onClick={()=>{onRemix(w);onClose();}}>复刻</button>}
             <button className="btn" onClick={() => setPreview(true)}>
               预览视频
             </button>
@@ -258,7 +260,7 @@ export function WorkDetail({
             <button className="btn" onClick={() => setAnalysis(!analysis)}>
               AI 拆解
             </button>
-            <button className="btn teal" disabled={!!busy} onClick={() => decide('adopt')}>
+            <button className="btn teal" disabled={!!busy || adoptionLocked} onClick={() => decide('adopt')}>
               用于创作
             </button>
           </div>
@@ -303,25 +305,28 @@ export function WorkDetail({
           <p role="status">{notice}</p>
         </div>
       </div>
-      {preview && <ReferencePreview item={clipFor(w)} onClose={() => setPreview(false)} />}
+      {preview && <ReferencePreview item={clipFor(w)} onRemix={onRemix?()=>{onRemix(w);setPreview(false);onClose();}:undefined} onClose={() => setPreview(false)} />}
     </>
   );
 }
 
 export function PotentialContent({
-  onAdopt,
+  onAdopt, onRemix, adoptionLocked,
   compact = false,
   productTitle = '',
   market = 'US',
   account,
 }: {
   onAdopt?: (a: Adoption) => void;
+  onRemix?: (work:Work) => void; adoptionLocked?:boolean;
   compact?: boolean;
   productTitle?: string;
   market?: string;
   account?: string;
 }) {
   const [params] = useSearchParams();
+  const extracted = compact ? [] : params.getAll('term').slice(0,8);
+  const [terms, setTerms] = useState(extracted);
   const [draft, setDraft] = useState<Filter>(() => ({
     ...initial,
     market: params.get('market') || market || 'US',
@@ -345,7 +350,7 @@ export function PotentialContent({
   const selectedBrief = studioBrief.data || brief;
   const productTerms = topicTerms(productTitle);
   const briefTerms = topicTerms(selectedBrief);
-  const items = useRemote<{ items: Work[] }>(root + '/potential?' + query(f), version);
+  const items = useRemote<{ items: Work[] }>(root + '/potential?' + query(f) + (terms.length && !f.keyword?'&product_terms='+encodeURIComponent(terms.join('|')):''), version);
   const saved = useRemote<Saved[]>(root + '/saved', version);
   const same = saved.data?.find(
     (s) => query({ ...initial, ...s.filter, batch: null }) === query({ ...f, batch: null }),
@@ -433,6 +438,7 @@ export function PotentialContent({
           apply({ ...draft, keyword: draft.keyword.trim() });
         }}
       >
+        {!!extracted.length && <div className="product-keywords"><strong>商品关键词</strong>{extracted.map(term=><button key={term} type="button" aria-pressed={terms.includes(term)&&!f.keyword} className="sc-chip" onClick={()=>{setTerms(old=>old.includes(term)?old.filter(t=>t!==term):[...old,term]);setF({...f,keyword:''});field('keyword','');}}>{term}</button>)}<small>匹配任一选中词</small></div>}
         <div className="pc-line">
           <label>
             市场
@@ -619,7 +625,7 @@ export function PotentialContent({
       ) : (
         <div className="pc-grid">
           {list.slice(0, limit).map((w) => (
-            <button className="pc-tile" key={w.video_id} onClick={() => setSel(w)}>
+            <div className="pc-tile-wrap" key={w.video_id}><button className="pc-tile" onClick={() => setSel(w)}>
               <div className="pc-cover">
                 <span>封面暂缺</span>
                 {(w.s3_cover_url || w.poster_url || w.cover) && (
@@ -658,7 +664,7 @@ export function PotentialContent({
                   <em>简报命中 · {topicMatches(w.title, briefTerms).slice(0, 3).join(' / ')}</em>
                 )}
               </div>
-            </button>
+            </button>{onRemix&&<button type="button" className="pc-remix" disabled={adoptionLocked} aria-label={'复刻 '+(w.title||w.video_id)} onClick={()=>onRemix(w)}>复刻</button>}</div>
           ))}
         </div>
       )}
@@ -673,7 +679,7 @@ export function PotentialContent({
           w={items.data?.items.find((w) => w.video_id === sel.video_id) || sel}
           brief={selectedBrief}
           onClose={() => setSel(null)}
-          onAdopt={onAdopt}
+          onAdopt={onAdopt} onRemix={onRemix} adoptionLocked={adoptionLocked}
           onChange={refresh}
         />
       )}

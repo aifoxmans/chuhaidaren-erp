@@ -1,5 +1,5 @@
 import { PotentialContent, clipFor } from '../PotentialContent';
-import { root as trendsRoot, workUrl, type Adoption } from '../potential';
+import { root as trendsRoot, send as trendSend, workUrl, type Work, type Adoption } from '../potential';
 import { AccountPicker, businessOption, creatorOption } from '../AccountPicker';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -159,7 +159,6 @@ function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string
 function Studio({active,product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [params,setParams]=useSearchParams();
   const trendIds=params.getAll('trend');
-  const [searchTrends,setSearchTrends]=useState(false);
   function selectTrends(ids:string[]){setParams(prev=>{prev.delete('trend');for(const id of new Set(ids))prev.append('trend',id);return prev;},{replace:true});}
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
@@ -241,6 +240,15 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   const locked = !!busy || !!submitted;
   const generating = !!task && !finishedVideo(task) && task.status !== 'failed';
 
+  const [adopting,setAdopting]=useState(false);
+  async function remixTrend(w:Work){
+    if(locked||adopting||trendIds.length>=12)return;
+    setAdopting(true);
+    try{
+      const adoption=await trendSend<Adoption>('/works/'+w.video_id,'POST',{market:w.market,action:'adopt',reason:'创作发布复刻参考'});
+      selectTrends([...trendIds,adoption.id]);remix(clipFor(w));
+    }catch(e){setMaterialError(errorMessage(e));}finally{setAdopting(false);}
+  }
   function remix(ref:StudioReference) {
     if (locked) return;
     const plan=video.planReference(ref);
@@ -283,15 +291,14 @@ function Studio({active,product,traffic,accounts,shops,creators,model,models,cat
   return <div className="studio-layout">
     <div className="studio-main">
       {!traffic && <ProductPicker current={product} shops={shops} onSelect={onSelect}/>}
-      <details className="pc-brief" open={searchTrends} onToggle={e=>setSearchTrends(e.currentTarget.open)}><summary>潜力内容参考{trendIds.length?' · 已选 '+trendIds.length:''}</summary>
-        {searchTrends&&(locked||trendIds.length>=12?<p className="muted">{locked?'当前任务已锁定选题。':'单次创作最多关联 12 条选题。'}</p>:
-          <PotentialContent compact productTitle={product?.title} market={shops.find(s=>s.id===product?.shop_id)?.region} account={traffic?creator:''} onAdopt={a=>{selectTrends([...trendIds,a.id]);setSearchTrends(false);}}/>)}</details>
       {trendIds.map(id=><SelectedTrend key={id} id={id} locked={locked} onRemove={()=>selectTrends(trendIds.filter(v=>v!==id))} onMaterial={a=>remix(clipFor(a.item))} onScript={a=>{
         const text=[a.item.title,a.reason,workUrl(a.item)].filter(Boolean).join(' · ');
         if(prompt.length+text.length+2>4000){setMaterialError('加入参考将超出 4000 字，请先缩短脚本。');return;}
         setScriptBody(old=>[old,text].filter(Boolean).join('\n\n'));setMode('ai');
       }}/>)}
-      <References traffic={traffic} accounts={accounts} marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
+      <References potential={<PotentialContent compact productTitle={product?.title} market={shops.find(s=>s.id===product?.shop_id)?.region} account={traffic?creator:''}
+        onRemix={locked||adopting||trendIds.length>=12?undefined:remixTrend} adoptionLocked={locked||adopting||trendIds.length>=12}
+        onAdopt={a=>selectTrends([...new Set([...trendIds,a.id])])}/>} traffic={traffic} accounts={accounts} marketShop={traffic?(shops.find(s=>s.status==='authorized') || shops[0])?.id:undefined} product={product} locked={locked} onRemix={remix}/>
 
       <section className="studio-card studio-editor" aria-labelledby="studio-editor-title">
         <header className="studio-section-head">
