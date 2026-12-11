@@ -76,7 +76,7 @@ pub async fn stream(State(s): State<AppState>, Path(sealed): Path<String>, heade
         Ok(file) => file,
         Err(_) if allow_direct_retry => read(s.media_http.clone()).await?,
         Err(error) => match t.owner {
-            MediaOwner::PotentialWork(id)=>refreshed_poster(&s,t.tenant,&id.to_string(),&t.url,&client).await?,
+            MediaOwner::PotentialWork(id)=>refreshed_poster(&s,t.tenant,&id.to_string(),&t.url,&client,false).await?,
             _=>return Err(error),
         },
     };
@@ -97,24 +97,82 @@ pub(super) async fn fetch_potential_cover(s:&AppState,tenant:Uuid,id:&str,source
             return Ok(file);
         }
     }
-    refreshed_poster(s,tenant,id,source,&client).await
+    refreshed_poster(s,tenant,id,source,&client,true).await
 }
 
 fn poster_headers(req:reqwest::RequestBuilder)->reqwest::RequestBuilder {
     req.header("referer","https://www.tiktok.com/").header("user-agent","Mozilla/5.0")
         .timeout(std::time::Duration::from_secs(10))
 }
-async fn refreshed_poster(s:&AppState,tenant:Uuid,id:&str,previous:&str,client:&reqwest::Client)->ApiResult<(Response,String)> {
-    let missing=||ApiError::not_found("作品封面暂不可用");
-    let author: String=sqlx::query_scalar("SELECT author FROM trend_works WHERE tenant_id=$1 AND video_id=$2")
-        .bind(tenant).bind(id.to_string()).fetch_optional(&s.pool).await?.ok_or_else(missing)?;
-    if author.is_empty() || !author.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'.'|b'-')) {return Err(missing());}
-    let url=format!("https://www.tiktok.com/@{author}/video/{id}");
-    let body=poster_headers(client.get("https://www.tiktok.com/oembed").query(&[("url",url)])).send().await.map_err(|_|missing())?
-        .error_for_status().map_err(|_|missing())?.json::<serde_json::Value>().await.map_err(|_|missing())?;
-    let cover=body["thumbnail_url"].as_str().filter(|u|u.len()<=3000 && cdn_url(u)).ok_or_else(missing)?;
-    let file=super::playback::upstream_file(poster_headers(client.get(cover)),None,true).await?;
-    sqlx::query("UPDATE trend_works SET cover=$3 WHERE tenant_id=$1 AND video_id=$2 AND cover=$4").bind(tenant).bind(id).bind(cover).bind(previous).execute(&s.pool).await?;
+const MAX_DETAIL_PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+async fn metadata(request: reqwest::RequestBuilder, limit: usize) -> Option<Vec<u8>> {
+    let mut response = poster_headers(request).send().await.ok()?.error_for_status().ok()?;
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > limit - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
+}
+
+fn official_cover(value: &serde_json::Value) -> Option<String> {
+    value.as_str().filter(|u| u.len() <= 3000 && cdn_url(u)).map(str::to_owned)
+}
+
+fn public_detail_cover(html: &[u8], video_id: &str) -> Option<String> {
+    let html = std::str::from_utf8(html).ok()?;
+    let (_, tag) = html.split_once(r#"id="__UNIVERSAL_DATA_FOR_REHYDRATION__""#)?;
+    let (_, content) = tag.split_once('>')?;
+    let (json, _) = content.split_once("</script>")?;
+    let data: serde_json::Value = serde_json::from_str(json).ok()?;
+    let item = data.pointer("/__DEFAULT_SCOPE__/webapp.video-detail/itemInfo/itemStruct")?;
+    if item["id"].as_str() != Some(video_id) {
+        return None;
+    }
+    official_cover(&item["video"]["cover"])
+}
+
+async fn refreshed_poster(
+    s: &AppState, tenant: Uuid, id: &str, previous: &str, client: &reqwest::Client,
+    include_public_page: bool,
+) -> ApiResult<(Response, String)> {
+    let missing = || ApiError::not_found("作品封面暂不可用");
+    let author: String = sqlx::query_scalar("SELECT author FROM trend_works WHERE tenant_id=$1 AND video_id=$2")
+        .bind(tenant).bind(id).fetch_optional(&s.pool).await?.ok_or_else(missing)?;
+    if id.parse::<u64>().is_err() || author.is_empty() ||
+        !author.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+        return Err(missing());
+    }
+    let url = format!("https://www.tiktok.com/@{author}/video/{id}");
+    let embed = client.get("https://www.tiktok.com/oembed").query(&[("url", &url)]);
+    let thumbnail = metadata(embed, 64 * 1024).await
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| official_cover(&v["thumbnail_url"]));
+    let download = |cover: &str| super::playback::upstream_file(poster_headers(client.get(cover)), None, true);
+    let mut found = None;
+    if let Some(cover) = thumbnail {
+        if let Ok(file) = download(&cover).await {
+            found = Some((cover, file));
+        }
+    }
+    let (cover, file) = match found {
+        Some(result) => result,
+        None if include_public_page => {
+            let page = metadata(client.get(&url), MAX_DETAIL_PAGE_BYTES).await.ok_or_else(missing)?;
+            let cover = public_detail_cover(&page, id).ok_or_else(missing)?;
+            let file = download(&cover).await?;
+            (cover, file)
+        }
+        None => return Err(missing()),
+    };
+    sqlx::query("UPDATE trend_works SET cover=$3 WHERE tenant_id=$1 AND video_id=$2 AND cover=$4")
+        .bind(tenant).bind(id).bind(cover).bind(previous).execute(&s.pool).await?;
     Ok(file)
 }
 async fn shop_client(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<(reqwest::Client, bool)> {
@@ -130,6 +188,16 @@ async fn shop_client(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<(reqwest
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_page_cover_matches_the_requested_work_and_official_host() {
+        let page = br#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"id":"123","video":{"cover":"https://p16.tiktokcdn.com/image"}}}}}}</script>"#;
+        assert_eq!(public_detail_cover(page, "123").as_deref(), Some("https://p16.tiktokcdn.com/image"));
+        assert!(public_detail_cover(page, "456").is_none());
+        let invalid = String::from_utf8_lossy(page).replace("tiktokcdn.com", "example.org");
+        assert!(public_detail_cover(invalid.as_bytes(), "123").is_none());
+        assert!(public_detail_cover(b"<html>unavailable</html>", "123").is_none());
+    }
 
     #[test]
     fn only_official_cdn_urls_receive_scoped_tamper_checked_tickets() {
