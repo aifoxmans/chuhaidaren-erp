@@ -1,4 +1,4 @@
-mod pictures;
+pub(super) mod pictures;
 use crate::{
     ai,
     auth::AuthUser,

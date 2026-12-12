@@ -1,4 +1,5 @@
 import { CopyWorkLink, DeleteAction, sourceWorkLink } from '../WorkActions';
+import { rankedAccounts, type DailyAccounts } from '../studioCasting';
 import { AccountAvatar, AccountPicker, businessOption, creatorOption } from '../AccountPicker';
 import { shortVideoTime } from '../videoTime';
 import { ShopVideoPerformance } from '../ShopVideoPerformance';
@@ -200,10 +201,11 @@ function PublishTab(props: {
   const photo=material?.kind==='photo';
   const published=useRemote<Registry>('/api/business/accounts');
   const accounts=(published.data?.accounts || []).filter(a=>a.ready && a.scopes.includes('video.publish'));
-  const businessChoices=accounts.map(businessOption), creatorChoices=creators.map(creatorOption);
+  const daily=useRemote<DailyAccounts>('/api/studio/accounts',posts.length);
+  const businessChoices=rankedAccounts(accounts.map(businessOption),daily.data), creatorChoices=rankedAccounts(creators.map(creatorOption),daily.data);
   const taskAccounts=new Map(published.data?.accounts?.map(a=>[a.id,businessOption(a)]));
   const [business,setBusiness]=useState<string|null>(null);
-  const businessId=business ?? accounts[0]?.id ?? '';
+  const businessId=business ?? businessChoices[0]?.id ?? '';
   const policy=useRemote<{privacy_level_options?:string[];comment_disabled?:boolean}>(!shop && businessId?accountPath(businessId)+'/privacy':'');
   const [photoTitle,setPhotoTitle]=useState(''),[level,setLevel]=useState('');
   const [allow,setAllow]=useState(true),[aiOverride,setAi]=useState<boolean>(),[brand,setBrand]=useState(false),[branded,setBranded]=useState(false);
@@ -277,10 +279,10 @@ function PublishTab(props: {
     if (preset) {
       setCreatorId(preset);
       sessionStorage.removeItem('co_preset_creator');
-    } else if (creators.length > 0) {
-      setCreatorId((p) => p || creators[0].id);
+    } else if ((daily.data || daily.error) && creatorChoices.length > 0) {
+      setCreatorId((p) => p || creatorChoices[0].id);
     }
-  }, [creators]);
+  }, [creators,daily.data,daily.error]);
 
   async function loadShopProducts(cursor = '') {
     if (!creatorId) return;

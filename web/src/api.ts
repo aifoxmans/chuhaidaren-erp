@@ -726,6 +726,8 @@ export interface OptimizeRecord {
 }
 
 export interface AiTask {
+  remix_stage?:'original'|'smart'|'retry';
+  remix_error?:string;
   studio_input?: VideoGeneration | null;
   id: string;
   kind: string;
@@ -740,6 +742,8 @@ export interface AiTask {
 
 export type StudioFlow = 'shoppable' | 'traffic';
 export interface VideoGeneration {
+  person_id?:string;
+  remix?:{source_id:string;video_id?:string;smart:boolean;brief:string;market?:string;language?:string};
   trend_refs?:string[];
   request_id: string;
   product_id?: string;

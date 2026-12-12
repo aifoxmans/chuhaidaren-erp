@@ -1,3 +1,9 @@
+import { PeopleLibrary } from '../StudioPeople';
+import { TemplateLibrary,templateClip,type Template } from '../StudioTemplates';
+import { rankedAccounts,personFor,type DailyAccounts,type Person } from '../studioCasting';
+import { loadOriginal } from '../StudioVideo';
+import { prepareReference } from '../referenceVideo';
+import { saveBoard } from '../studioBoard';
 import { PotentialContent, clipFor } from '../PotentialContent';
 import { root as trendsRoot, send as trendSend, workUrl, type Work, type Adoption } from '../potential';
 import { AccountPicker, businessOption, creatorOption } from '../AccountPicker';
@@ -68,6 +74,8 @@ function ProductPicker({ current,shops,onSelect,locked,associated }: {current:Pr
 
 export default function Content() {
   const [params,setParams] = useSearchParams();
+  const [library,setLibrary]=useState<'people'|'templates'>();
+  const [editorBusy,setEditorBusy]=useState(false);
   const id = params.get('product') || '';
   const traffic = !id;
   const registry=useRemote<Registry>(traffic?'/api/business/accounts':'');
@@ -135,17 +143,21 @@ export default function Content() {
   return <div className="creation-studio">
     <header className="edit-head studio-heading">
       <h1 className="page-title">创作发布</h1>
-      <Link className="btn" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link>
+      <div className="sl-row">
+      <button className="btn" disabled={editorBusy} onClick={()=>setLibrary('templates')}>爆款模板库</button>
+      <button className="btn" disabled={editorBusy} onClick={()=>setLibrary('people')}>人物库</button>
+      <Link className="btn" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link></div>
     </header>
     {(registry.error || creatorList.error) && <ErrorBox message={registry.error || creatorList.error || ''}/>}
     {(error || productError) && <div><ErrorBox message={[error,productError].filter(Boolean).join(' · ')}/><button className="btn small" onClick={()=>setReload(n=>n+1)}>重新加载</button></div>}
     {!traffic && id && !activeProduct && !productError && <p role="status">正在加载关联商品…</p>}
-    <Studio product={activeProduct} traffic={traffic} accounts={registry.data?.accounts || []}
+    <Studio library={library} setLibrary={setLibrary} setEditorBusy={setEditorBusy} product={activeProduct} traffic={traffic} accounts={registry.data?.accounts || []}
       {...shared} {...(traffic ? trafficHistory : commerceHistory)} historyError={(traffic ? trafficHistory : commerceHistory).error}/>
   </div>;
 }
 
 interface StudioProps {
+  library?:'people'|'templates';setLibrary:(name?:'people'|'templates')=>void;setEditorBusy:(busy:boolean)=>void;
   traffic:boolean; accounts:BusinessAccount[]; settingsReady:boolean;
   sync:()=>void; syncing:boolean;catalogStatus:string;
   product:ProductDetail|null; shops:Shop[]; creators:Creator[]; model:string; models:VideoProfile[]; catalogSource:string; configured:boolean; posts:ContentPost[]; tasks:AiTask[];
@@ -169,7 +181,7 @@ function SelectedTrend({id,onRemove,onScript,onMaterial,onReady,locked}:{id:stri
 function videoNumber(assets:ReadonlyArray<{kind:string;key:string}>, key?:string) {
   return assets.filter(asset=>asset.kind==='video').findIndex(asset=>asset.key===key)+1;
 }
-function Studio({product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,settingsReady,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
+function Studio({library,setLibrary,setEditorBusy,product,traffic,accounts,shops,creators,model,models,catalogSource,configured,sync,syncing,settingsReady,catalogStatus,posts,tasks,onSelect,refresh,historyError,scope}:StudioProps) {
   const [params,setParams]=useSearchParams();
   const trendIds=params.getAll('trend');
   const [sourcesOpen,setSourcesOpen]=useState(true);
@@ -183,21 +195,55 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
   const [mode,setMode] = useState<Mode>('ai');
   // Keep the editable text separate from the prefix so reordering never rewrites the user's script.
   const [scriptBody,setScriptBody] = useState('');
-  const [remixSource,setRemixSource] = useState<{key?:string;instructions?:string;page?:string}|null>(null);
+  const [remixSource,setRemixSource] = useState<{key?:string;instructions?:string;page?:string;ref?:StudioReference}|null>(null);
+  const [smart,setSmart]=useState(false);
+  const [customScript,setCustomScript]=useState(false);
+  const [savingTemplate,setSavingTemplate]=useState(false);
+  const [market,setMarket]=useState<string>();
+  const [language,setLanguage]=useState('');
+  const targetMarket=market??shops.find(shop=>shop.id===product?.shop_id)?.region??'';
+  const [revision,bump]=useState(0);
+  const cast=useRemote<Person[]>('/api/studio/cast',revision);
+  const people=cast.data||[];
+  const daily=useRemote<DailyAccounts>('/api/studio/accounts',revision);
+  const options=rankedAccounts(traffic?accounts.filter(a=>a.ready&&a.scopes.includes('video.publish')).map(businessOption):creators.map(creatorOption),daily.data);
+  const [manualAccount,setManualAccount]=useState<{scope:string;id:string}>();
+  const accountScope=traffic?'traffic':product?.id||'';
+  const creator=manualAccount?.scope===accountScope&&(!manualAccount.id||options.some(a=>a.id===manualAccount.id))?manualAccount.id:options[0]?.id||'';
+  const [override,setOverride]=useState<{account:string;id:string}>();
+  const selectedOverride=override?.account===creator?override.id:undefined;
+  const person=personFor(people,creator,selectedOverride);
+  function setCreator(id:string){
+    setManualAccount({scope:accountScope,id});
+    if(id!==creator)setOverride(undefined);
+  }
+  const templateId=params.get('template');
+  const templates=useRemote<Template[]>(templateId?'/api/studio/templates':'');
+  const appliedTemplate=useRef('');
+  useEffect(()=>{
+    if(!templateId||!templates.data||appliedTemplate.current===templateId||!models.length||(!traffic&&!product))return;
+    const item=templates.data.find(t=>t.video_id===templateId);
+    if(item){appliedTemplate.current=templateId;remix(templateClip(item),false)}
+    else setMaterialError('模板已移除，请重新选择。');
+  },[templateId,templates.data,models,product,traffic]);
   const writing = useRef<HTMLTextAreaElement>(null);
   const [remixNotice,setRemixNotice] = useState('');
-  const video = useVideoDraft(product,model,models);
+  const video = useVideoDraft(product,model,models,!!person);
   const linked=video.assets.find(a=>a.key===remixSource?.key);
-  const prefix=remixSource ? remixPrefix(videoNumber(video.assets,remixSource.key),remixSource.instructions,
+  const smartOnly=!!remixSource?.ref&&!linked;
+  const useSmart=!!remixSource&&(smart||smartOnly);
+  useEffect(()=>{
+    if(remixSource?.key&&!linked&&video.profile?.videos&&video.mode==='reference'&&!video.assets.some(item=>item.reference)){
+      setRemixSource(null);setRemixNotice('');setSmart(false);
+    }
+  },[remixSource,linked,video.profile?.videos,video.mode,video.assets]);
+  const prefix=remixSource && useSmart?'按参考分镜重构开场、动作、运镜和卖点节奏，使用本次选择的素材重新创作。':remixSource ? remixPrefix(videoNumber(video.assets,remixSource.key),remixSource.instructions,
     linked?.lookup==='extracted'?'':remixSource.page,traffic) : '';
-  const prompt=prefix+scriptBody;
+  const prompt=(customScript?'':prefix)+scriptBody;
   const [taskId,setTaskId] = useState('');
   const [file,setFile] = useState<File>();
   const [caption,setCaption] = useState(product ? clip(product.title,2200) : '');
   const [anchor,setAnchor] = useState(product ? clip(product.title,30) : '');
-  const [businessAccount,setBusinessAccount] = useState('');
-  const [shopCreator,setShopCreator] = useState('');
-  const [creator,setCreator] = traffic ? [businessAccount,setBusinessAccount] as const : [shopCreator,setShopCreator] as const;
   const [allow,setAllow]=useState(true);
   const [precheck,setPrecheck] = useState(true);
   const [materialError,setMaterialError] = useState('');
@@ -219,7 +265,16 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
   const genKey = useRef({payload:'',id:crypto.randomUUID()});
   const task = tasks.find(t=>t.id===taskId);
   const archive = taskId ? posts.find(p=>p.payload?.mode==='ai' && p.payload.ai_task_id===taskId) : undefined;
-  const needsMaterial = !!video.mode && video.mode!=='text' && !video.assets.length;
+  const delivery=useSmart?video.assets.filter(a=>a.kind!=='video'):video.assets;
+  const imageCount=delivery.filter(a=>a.kind==='image').length;
+  const audioCount=delivery.filter(a=>a.kind==='audio').length;
+  const imageCap=useSmart?video.profile?.images||0:video.limits.image;
+  const room=video.mode==='reference'?(video.profile?.total||0)-delivery.length:0;
+  const usePortrait=!!person && imageCount<imageCap && room>0;
+  const useVoice=!!person?.voice && audioCount<video.limits.audio && room>Number(usePortrait);
+  const needsMaterial = !!video.mode && video.mode!=='text' && !delivery.length && !usePortrait && !(useSmart&&video.profile?.modes.includes('text'));
+  const pendingSource=video.pending&&!(useSmart&&remixSource?.ref?.boardId&&!linked?.revision);
+  const missingEdit=!useSmart&&video.missingEditImage;
   function pickTask(t:AiTask) {
     setMode('ai');setTaskId(t.id);setMaterialError('');setSubmitError('');
     if(!t.studio_input)return;
@@ -230,30 +285,53 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     const original=restored.filter(a=>a.kind==='video')[number-1];
     const savedPrefix=remixPrefix(number,'','',traffic);
     const linked=original && saved.startsWith(savedPrefix);
-    setRemixSource(linked?{key:original.key}:null);
-    setScriptBody(linked?saved.slice(savedPrefix.length):saved);
+    const r=t.studio_input.remix;
+    const source=r&&restored.find(a=>a.storedId===r.source_id);
+    const ref=r?{url:'',embedded:true,image:'',title:'历史复刻',videoId:r.video_id,boardId:r.source_id}:undefined;
+    setCustomScript(false);
+    setMarket(r?.market);
+    setLanguage(r?.language||'');
+    setSmart(t.remix_stage==='smart'||!!r?.smart);
+    setOverride({account:creator,id:t.studio_input.person_id||''});
+    setRemixSource(r?{key:source?.key,ref}:linked?{key:original.key}:null);
+    setScriptBody(r?r.brief:linked?saved.slice(savedPrefix.length):saved);
     setRemixNotice('');
   }
   async function generate() {
     if((!traffic && !product) || !prompt.trim()){setMaterialError(traffic?'请填写视频脚本。':'请先选择商品并填写视频脚本。');return;}
     if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
-    if(video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial || prompt.length>4000)return;
+    if(pendingSource || missingEdit || !!video.missingMinimum || needsMaterial || prompt.length>4000)return;
     if(video.assets.reduce((sum,a)=>sum+(a.file?.size || 0),0)>100*1024*1024){setMaterialError('上传素材合计不能超过 100 MB。');return;}
     setBusy('generate');setMaterialError('');setSubmitError('');setSuccess('');
-    const input = {...(trendIds.length?{trend_refs:trendIds}:{}),flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
-      assets:video.assets.map((a,i)=>({kind:a.kind,url:a.archived?'studio-object:'+a.archived.id:a.file?'upload:'+i:a.url}))};
-    const signature=JSON.stringify([input,video.assets.map(a=>a.url)]);
-    const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
-    if(genKey.current.payload!==signature || lastAttemptFailed) genKey.current={payload:signature,id:crypto.randomUUID()};
     try {
+      let source=useSmart&&!linked?.revision?remixSource?.ref?.boardId:undefined;
+      if(remixSource&&!source){
+        setRemixNotice('正在提取全片分镜…');
+        if(linked?.archived)source=await video.ensureBoard(linked);
+        else if(remixSource.ref){
+          const signal=AbortSignal.timeout(120000);
+          const ref=remixSource.ref;
+          const {file}=await loadOriginal({key:'original',reference:ref,kind:'video',url:ref.url},undefined,signal,setRemixNotice);
+          const archived=await prepareReference(file,video.referenceCap||15,signal,setRemixNotice);
+          await saveBoard(file,archived.id,signal);
+          source=archived.id;
+        }
+      }
+      setRemixNotice('');
+      const remix=source?{source_id:source,video_id:remixSource?.ref?.videoId,smart:useSmart,brief:scriptBody,market:targetMarket,language}:undefined;
+      const input = {person_id:person?.id,remix,...(trendIds.length?{trend_refs:trendIds}:{}),flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
+        assets:delivery.map((a,i)=>({kind:a.kind,url:a.archived?'studio-object:'+a.archived.id:a.file?'upload:'+i:a.url}))};
+      const signature=JSON.stringify([input,delivery.map(a=>a.url)]);
+      const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
+      if(genKey.current.payload!==signature || lastAttemptFailed) genKey.current={payload:signature,id:crypto.randomUUID()};
       const metadata={...input,request_id:genKey.current.id};
       const form=new FormData();
-      video.assets.forEach((a,i)=>{if(a.file)form.append('file-'+i,a.file);});
+      delivery.forEach((a,i)=>{if(a.file)form.append('file-'+i,a.file);});
       form.append('metadata',JSON.stringify(metadata));
-      const r=video.assets.some(a=>a.file) ? await api.generateVideoWithFiles(form) : await api.generateVideo(metadata);
+      const r=delivery.some(a=>a.file) ? await api.generateVideoWithFiles(form) : await api.generateVideo(metadata);
       setTaskId(r.id);await refresh();
       genKey.current.payload='';
-    } catch(e){setMaterialError(errorMessage(e));await refresh();} finally{setBusy('');}
+    } catch(e){setRemixNotice('');setMaterialError(errorMessage(e));await refresh();} finally{setBusy('');}
   }
   async function submit(){
     if((!traffic && (!product || !anchor.trim())) || !caption.trim()){setSubmitError(traffic?'请填写流量作品文案。':'请选择关联商品，并填写锚点和发布文案。');return;}
@@ -270,6 +348,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     }catch(e){setSubmitError(errorMessage(e));}finally{setBusy('');}
   }
   const locked = !!busy || !!submitted;
+  useEffect(()=>setEditorBusy(locked),[locked,setEditorBusy]);
   const generating = !!task && !finishedVideo(task) && task.status !== 'failed';
 
   const [adopting,setAdopting]=useState(false);
@@ -287,6 +366,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     const plan=video.planReference(ref);
     const instructions=ref.prompt?.trim();
     const page=playbackPage(ref);
+    if(!plan.videoKey&&plan.mode){setRemixNotice(plan.notice);return;}
     const nextPrefix=remixPrefix(videoNumber(plan.assets ?? [],plan.videoKey),instructions,
       plan.assets?.find(a=>a.key===plan.videoKey)?.lookup==='extracted'?'':page,traffic);
     let tail=scriptBody;
@@ -296,13 +376,29 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     if(nextPrefix.length+tail.length>4000){setRemixNotice('加入复刻提示后超出 4000 字，请缩短脚本后再复刻。');return;}
     if(plan.mode)video.setMode(plan.mode);
     video.setDraft(plan.assets);
-    setRemixSource({key:plan.videoKey,instructions,page});setScriptBody(tail);setTaskId('');setMaterialError('');setSubmitError('');
-    setRemixNotice('复刻提示已置于脚本开头。'+plan.notice);
+    setCustomScript(false);
+    setSmart(!plan.videoKey);
+    setRemixSource({key:plan.videoKey,instructions,page,ref});setScriptBody(tail);setTaskId('');setMaterialError('');setSubmitError('');
+    setRemixNotice(plan.videoKey?'':plan.notice+' 将使用智能复刻。');
+  }
+  async function saveTemplate(ref:StudioReference){
+    if(!ref.videoId||savingTemplate)return;
+    setSavingTemplate(true);
+    try{
+      const existing=await api.oppFavorites('trend_videos');
+      if(!existing.items.some(f=>f.item_key===ref.videoId)){
+        await api.oppFavoriteAdd({kind:'trend_videos',item_key:ref.videoId,payload:{
+          title:ref.title,image:ref.image,raw:{video_id:ref.videoId,market:targetMarket,author:ref.author}
+        }});
+      }
+      setRemixNotice('已存入爆款模板库');
+    }catch(e){setMaterialError(errorMessage(e))}
+    finally{setSavingTemplate(false)}
   }
   function editPrompt(value:string) {
     setRemixNotice('');
-    if(remixSource && value.startsWith(prefix)){setScriptBody(value.slice(prefix.length));return;}
-    setRemixSource(null);setScriptBody(value);
+    if(remixSource && !customScript && value.startsWith(prefix)){setScriptBody(value.slice(prefix.length));return;}
+    setCustomScript(!!remixSource);setScriptBody(value);
   }
 
   const captionSource: CaptionSource = {kind:'video',identity:mode+taskId,file:mode==='upload'?file:undefined,
@@ -337,6 +433,8 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
     {trendIds.length ? <details className="studio-reference-filters"><summary>浏览其他潜力作品</summary>{candidates}</details> : candidates}
   </>;
   return <div className="studio-layout">
+    {library==='people'&&<PeopleLibrary people={people} selected={person} account={creator} close={()=>setLibrary(undefined)} refresh={()=>bump(n=>n+1)} onChange={id=>setOverride({account:creator,id})}/>}
+    {library==='templates'&&<TemplateLibrary close={()=>setLibrary(undefined)} useTemplate={ref=>{setLibrary(undefined);remix(ref)}}/>}
     <section className="studio-card studio-sources">
       <button type="button" className="studio-sources-head" aria-expanded={sourcesOpen} aria-controls="studio-sources-body" onClick={()=>setSourcesOpen(!sourcesOpen)}>
         <strong>商品与参考视频</strong><span>{traffic?'流量作品':'带货作品'}</span><b aria-hidden="true">{sourcesOpen?'⌃':'⌄'}</b>
@@ -365,6 +463,16 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
           </div>
 
           {mode === 'ai' && <>
+            <ErrorBox message={daily.error||cast.error||templates.error||''}/>
+            {remixSource&&<div className="sl-remix">
+              <div className="sl-tabs">{[['original','原片复刻'],['smart','智能复刻']].map(([id,label])=>
+                <button type="button" key={id} disabled={id==='original'&&smartOnly} aria-pressed={useSmart===(id==='smart')} onClick={()=>{setSmart(id==='smart');setTaskId('')}}>{label}</button>)}</div>
+              <small>{useSmart?'按分镜重构动作与节奏，原片仅用于分析':'原片校验或生成失败时，自动尝试一次智能复刻'}</small>
+              <label>市场<input className="input" value={targetMarket} placeholder="自动" maxLength={32} onChange={e=>setMarket(e.target.value)}/></label>
+              <label>语言<input className="input" value={language} placeholder="随市场" maxLength={32} onChange={e=>setLanguage(e.target.value)}/></label>
+              {remixSource.ref?.videoId&&<button type="button" className="sl-link" disabled={savingTemplate} onClick={()=>void saveTemplate(remixSource.ref!)}>{savingTemplate?'正在保存…':'存入模板库'}</button>}
+              <button type="button" className="sl-link" onClick={()=>{video.setDraft(video.assets.filter(a=>a.key!==remixSource.key));setRemixSource(null);setSmart(false);setRemixNotice('')}}>退出复刻</button>
+            </div>}
             <div className="studio-compose">
               <div className="studio-writing">
                 <div className="studio-field-head">
@@ -379,14 +487,25 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
               <VideoParameters sync={sync} syncing={syncing} v={video} models={models} defaultId={model} onModelChange={()=>{setTaskId('');setMaterialError('');setRemixNotice('');}}/>
             </div>
             {catalogStatus && <small className="muted" role="status">{catalogStatus}</small>}
+            <div className="sl-cast">
+              {person&&<img src={person.portrait} alt={person.name+'三视图'}/>}
+              <div><strong>{person?.name||'出镜人物'}</strong>
+                <small>{person?[selectedOverride===undefined?'账号默认':'本次选用',usePortrait?'三视图':'仅人物描述',useVoice?'音色音频':person.voice?'音色未附加':''].filter(Boolean).join(' · '):'可选用人物库中的模特与音色'}</small>
+              </div>
+              {useVoice&&<audio controls src={person?.voice} preload="none"/>}
+              {selectedOverride!==undefined&&<button type="button" className="sl-link" onClick={()=>setOverride(undefined)}>跟随账号</button>}
+              {person&&<button type="button" className="sl-link" onClick={()=>setOverride({account:creator,id:''})}>移除</button>}
+              <button type="button" className="btn small" onClick={()=>setLibrary('people')}>{person?'更换人物':'选择人物'}</button>
+            </div>
             {video.mode && video.mode!=='text' && <VideoMaterials productImages={!traffic} key={video.id+video.mode} v={video}/>}
             <div className="studio-generation-bar">
               {catalogSource==='presets' && configured && <small className="muted">尚未取得此网关的模型目录，当前显示预设。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
-              {video.missingEditImage && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
+              {task?.remix_stage&&<small>{task.remix_stage==='smart'?(task.remix_error?'原片失败，已转智能复刻':'智能复刻'):task.remix_stage==='retry'?'上游暂不可用，延迟重试':'原片复刻'}</small>}
+              {missingEdit && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
               {video.missingMinimum && <small id="studio-minimum-materials" role="status">请补充参考素材（{video.missingMinimum}）。</small>}
               {needsMaterial && !video.missingMinimum && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
-              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || (!traffic && !product) || !prompt.trim() || prompt.length>4000 || generating || !!video.pending || video.missingEditImage || !!video.missingMinimum || needsMaterial}
+              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || (!traffic && !product) || !prompt.trim() || prompt.length>4000 || generating || !!pendingSource || missingEdit || !!video.missingMinimum || needsMaterial}
                 aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : video.missingMinimum ? 'studio-minimum-materials' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
@@ -424,7 +543,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
             <div className="studio-publish-account">
               <label htmlFor="studio-account">发布账号</label>
               <AccountPicker id="studio-account" label="发布账号" value={creator} onChange={setCreator} empty="由运营分配"
-                options={traffic?accounts.filter(a=>a.ready && a.scopes.includes('video.publish')).map(businessOption):creators.map(creatorOption)}/>
+                options={options}/>
               {!traffic && <><div className="studio-field-head"><AiCopyLabel id="studio-anchor" label="商品锚点" scope={product?.id} value={anchor} onApply={setAnchor} context={copyContext} limit={30} disabled={locked}/>
                 <small className="studio-count">{Array.from(anchor).length} / 30</small></div>
               <input id="studio-anchor" className="input" value={anchor} onChange={e => setAnchor(clip(e.target.value,30))}/></>}
@@ -442,7 +561,7 @@ function Studio({product,traffic,accounts,shops,creators,model,models,catalogSou
           {submitted ? <>
             <div role="status">{success}</div>
             <button className="btn" onClick={() => {
-              setSubmitted(''); setSuccess(''); setFile(undefined); setTaskId(''); requestId.current=crypto.randomUUID();
+              setSubmitted(''); setSuccess(''); setFile(undefined);setManualAccount(undefined);setOverride(undefined);bump(n=>n+1); setTaskId(''); requestId.current=crypto.randomUUID();
             }}>继续创作</button>
             <Link className="btn primary" to={traffic?'/content-ops?flow=traffic#tasks':'/content-ops#tasks'}>查看运营任务</Link>
           </> : <>

@@ -90,6 +90,9 @@ fn filename(mime: &str) -> Option<&'static str> {
         "video/quicktime" => Some("video.mov"),
         "video/webm" => Some("video.webm"),
         "image/jpeg" => Some("photo.jpg"),
+        "image/png" => Some("photo.png"),
+        "audio/mpeg" => Some("voice.mp3"),
+        "audio/wav" => Some("voice.wav"),
         "image/webp" => Some("photo.webp"),
         _ => None,
     }

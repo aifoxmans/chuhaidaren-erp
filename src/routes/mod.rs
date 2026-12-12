@@ -17,6 +17,8 @@ pub mod content_plan;
 pub mod captions;
 pub mod copywriting;
 pub mod studio;
+pub mod studio_people;
+pub mod remix;
 pub mod playback;
 pub mod shop_video_file;
 pub mod video_models;

@@ -32,7 +32,8 @@ WITH latest AS (
  SELECT c.video_id,c.title,c.sound,c.author,c.region,c.market,c.duration,c.posted_at,c.cover,c.cover_object_id,c.commerce,c.provider,
  c.observed_at,c.previous_at,c.previous_views,c.views,c.shares,c.collects,c.comments,c.likes,c.velocity,c.share_rate,c.save_rate,c.comment_rate,
  c.author_multiple,c.age_n,s.score,COALESCE(s.coverage,0) AS coverage,1 AS version,
- (SELECT d.action FROM trend_decisions d WHERE d.tenant_id=$1 AND d.video_id=c.video_id ORDER BY d.created_at DESC LIMIT 1) AS decision, matches.terms AS matched_terms
+ (SELECT d.action FROM trend_decisions d WHERE d.tenant_id=$1 AND d.video_id=c.video_id ORDER BY d.created_at DESC LIMIT 1) AS decision,
+ EXISTS(SELECT 1 FROM opportunity_favorites f WHERE f.tenant_id=$1 AND f.kind='trend_videos' AND f.item_key=c.video_id) AS templated, matches.terms AS matched_terms
  FROM cohorts c LEFT JOIN scores s USING(video_id)
  CROSS JOIN LATERAL (SELECT ARRAY(SELECT word FROM unnest($14::text[]) term(word)
    WHERE NOT EXISTS (SELECT FROM regexp_split_to_table(word,'[[:space:]]+') tok

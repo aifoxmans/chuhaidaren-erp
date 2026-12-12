@@ -4,6 +4,7 @@ import { isHttpUrl } from './validation';
 import { api, request, studioVideo } from './api';
 
 export interface StudioReference {
+  boardId?: string;
   url: string;
   title: string;
   image: string;

@@ -1,3 +1,4 @@
+import { TemplateList } from '../StudioTemplates';
 import { CopyWorkLink, sourceWorkLink } from '../WorkActions';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, extractImageUrl, formatDateTime, imgSrc } from '../api';
@@ -312,15 +313,18 @@ export default function Trending() {
           className={`btn${showFavs ? ' teal' : ''}`}
           onClick={() => setShowFavs((v) => !v)}
         >
-          我的收藏（{trendFavs.length}）
+          爆款模板库
         </button>
       </div>
-      <p className="page-desc" aria-live="polite">{showFavs ? '在 ERP 中收藏的视频、达人、商品和直播，可打开查看收藏时保存的榜单记录。' :
+      <p className="page-desc" aria-live="polite">{showFavs ? '复用已保存视频的分镜，查看生成记录和发布表现。' :
         source==='potential'?'按市场查找正在增长的作品，查看观测依据，选择适合账号和商品的创作参考。':activeReference?.description || rankingDescriptions[kind]}
         {!showFavs && source!=='potential' && <code className="ref-endpoint">{activeReference?.endpoint || '/analytics/202511/'+kind+'/bestselling'}</code>}</p>
       <ErrorBox message={error} />
 
       {showFavs ? (
+        <>
+        <TemplateList changed={()=>void loadFavorites()}/>
+        {trendFavs.some(f=>f.kind!=='trend_videos')&&<details><summary>其他收藏 · 达人、商品与直播</summary>
         <table className="table">
           <thead>
             <tr>
@@ -331,7 +335,7 @@ export default function Trending() {
             </tr>
           </thead>
           <tbody>
-            {trendFavs.map((f) => (
+            {trendFavs.filter(f=>f.kind!=='trend_videos').map((f) => (
               <tr key={f.id}>
                 <td>
                   {f.kind === 'trend_videos'
@@ -358,15 +362,9 @@ export default function Trending() {
                 </td>
               </tr>
             ))}
-            {trendFavs.length === 0 && (
-              <tr>
-                <td colSpan={4} className="muted" style={{ textAlign: 'center' }}>
-                  暂无收藏
-                </td>
-              </tr>
-            )}
           </tbody>
-        </table>
+        </table></details>}
+        </>
       ) : (
         <>
           <nav className="tabs sc-tabs ref-tabs pc-nav" aria-label="热榜来源">
@@ -439,10 +437,10 @@ export default function Trending() {
                   <span className={`rank-badge mob-rank${i < 3 ? ' top' : ''}`}>TOP {i + 1}</span>
                   <button
                     className="mob-fav"
-                    aria-label={favKeys.has(item.key) ? '取消收藏' : '收藏'}
+                    aria-label={kind==='videos' ? (favKeys.has(item.key)?'移出模板库':'存入模板库') : favKeys.has(item.key) ? '取消收藏' : '收藏'}
                     aria-pressed={favKeys.has(item.key)}
                     disabled={savingFavorite}
-                    title={favKeys.has(item.key) ? '取消收藏' : '收藏'}
+                    title={kind==='videos' ? (favKeys.has(item.key)?'移出模板库':'存入模板库') : favKeys.has(item.key) ? '取消收藏' : '收藏'}
                     onClick={(e) => {
                       e.stopPropagation();
                       void toggleFav(item);

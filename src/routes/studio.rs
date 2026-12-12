@@ -59,11 +59,15 @@ impl StudioFlow {
 
 #[derive(Serialize, Deserialize)]
 pub struct Generation {
-    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remix: Option<super::remix::Remix>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     trend_refs: Vec<Uuid>,
     request_id: Uuid,
     product_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if="StudioFlow::is_shop")]
+    #[serde(default, skip_serializing_if = "StudioFlow::is_shop")]
     flow: StudioFlow,
     prompt: String,
     ratio: String,
@@ -207,7 +211,7 @@ async fn generate_task(
     mut input: Generation,
     uploads: Vec<Upload>,
 ) -> ApiResult<Json<Value>> {
-    super::potential::validate_refs(state,user.tenant_id,&input.trend_refs).await?;
+    super::potential::validate_refs(state, user.tenant_id, &input.trend_refs).await?;
     let settings = ai::load_settings(state, user.tenant_id).await?;
     let mut model = input
         .model
@@ -254,30 +258,221 @@ async fn generate_task(
         }
         return Ok(ok(json!({"id":id})));
     }
-    let mut delivery_assets=input.assets.clone();
+    // Validate the user's script before the worker adds the generated storyboard.
+    if input.prompt.chars().count() > 4000 {
+        return Err(ApiError::bad("视频脚本不能超过 4000 字"));
+    }
+    let stage = if let Some(r) = &input.remix {
+        if r.market
+            .iter()
+            .chain(&r.language)
+            .any(|s| s.chars().count() > 32)
+        {
+            return Err(ApiError::bad("市场或语言过长"));
+        }
+        if r.brief.chars().count() > 4000
+            || r.video_id.as_ref().is_some_and(|v| v.len() > 128)
+            || input.mode.is_none()
+        {
+            return Err(ApiError::bad(
+                "请将复刻补充要求缩短至 4000 字以内，并选择生成方式",
+            ));
+        }
+        let ready: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM studio_boards WHERE tenant_id=$1 AND source_id=$2)",
+        )
+        .bind(user.tenant_id)
+        .bind(r.source_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !ready {
+            return Err(ApiError::bad("请先完成参考视频采样"));
+        }
+        if !r.smart
+            && !input
+                .assets
+                .iter()
+                .any(|a| a.kind == "video" && a.url == format!("studio-object:{}", r.source_id))
+        {
+            return Err(ApiError::bad("原片与复刻来源不匹配"));
+        }
+        Some(if r.smart { "smart" } else { "original" })
+    } else {
+        None
+    };
+    let payload = if stage == Some("smart") {
+        input.flow.validate_product(input.product_id)?;
+        if let Some(product) = input.product_id {
+            product_context(state, user.tenant_id, product).await?;
+        }
+        Value::Null
+    } else {
+        prepare_payload(state, user.tenant_id, &settings, &input, model.clone()).await?
+    };
+    if let Some(resolved) = payload["model"].as_str() {
+        model = resolved.to_owned();
+    }
+    let mut stored_files = Vec::with_capacity(files.len());
+    for (token, upload) in files {
+        let object =
+            crate::media_store::store(state, user.tenant_id, &upload.mime, upload.bytes).await?;
+        stored_files.push((token, upload.mime, object));
+    }
+    let mut tx = state.pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO ai_tasks (id,tenant_id,kind,model,input_ref,status,studio_input,remix_stage,remix_due)
+        VALUES ($1,$2,'video',$3,$4,'queued',$5,$6,CASE WHEN $6='smart' THEN now() END) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(user.tenant_id)
+    .bind(&model)
+    .bind(input.product_id.map(|id| id.to_string()))
+    .bind(json!(&input))
+    .bind(stage)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        tx.rollback().await?;
+        let existing: Option<Value> = sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
+            .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
+        if existing.as_ref() != Some(&json!(&input)) {
+            return Err(ApiError::bad("生成请求已变更，请重新生成"));
+        }
+        return Ok(ok(json!({"id":id})));
+    }
+    for (token, mime, object) in stored_files {
+        sqlx::query(
+            "INSERT INTO studio_video_assets(token,task_id,mime,object_id) VALUES ($1,$2,$3,$4)",
+        )
+        .bind(token)
+        .bind(id)
+        .bind(mime)
+        .bind(object)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    if stage == Some("smart") {
+        return Ok(ok(json!({"id":id})));
+    }
+    match ai::submit_task(state, &settings, "video", payload).await {
+        Ok(remote) => {
+            sqlx::query("UPDATE ai_tasks SET gateway_task_id=$2, updated_at=now() WHERE id=$1")
+                .bind(id)
+                .bind(remote)
+                .execute(&state.pool)
+                .await?;
+        }
+        Err(e) => {
+            if stage == Some("original") && super::remix::recover(state, id, None, &e.msg).await? {
+                return Ok(ok(json!({"id":id})));
+            }
+            sqlx::query(
+                "UPDATE ai_tasks SET status='failed',error=$2,updated_at=now() WHERE id=$1",
+            )
+            .bind(id)
+            .bind(&e.msg)
+            .execute(&state.pool)
+            .await?;
+            return Err(e);
+        }
+    }
+    Ok(ok(json!({"id":id})))
+}
+
+async fn prepare_payload(
+    state: &AppState,
+    tenant: Uuid,
+    settings: &ai::AiSettings,
+    input: &Generation,
+    mut model: String,
+) -> ApiResult<Value> {
+    let mut direction = String::new();
+    let mut delivery_assets = input.assets.clone();
     if let Some(mode) = &input.mode {
-        let models = super::video_catalog_store::saved(&state,user.tenant_id,&settings).await?;
+        let models = super::video_catalog_store::saved(state, tenant, settings).await?;
         let (base, _) = super::video_catalog::split_id(&model);
-        let profile = models.iter().find(|p| p.id == base)
+        let profile = models
+            .iter()
+            .find(|p| p.id == base)
             .ok_or_else(|| ApiError::bad("此模型已不在当前网关目录中，请刷新模型列表"))?;
-        let variant = profile.variants.iter().find(|v| v.resolution == input.resolution && (model == base || v.model == model))
+        let variant = profile
+            .variants
+            .iter()
+            .find(|v| v.resolution == input.resolution && (model == base || v.model == model))
             .ok_or_else(|| ApiError::bad("该模型没有对应分辨率的上游版本，请刷新模型列表"))?;
         if !variant.durations.contains(&input.duration) {
             return Err(ApiError::bad("该分辨率的上游模型不支持所选时长"));
         }
         for asset in &mut delivery_assets {
             if let Some(id) = asset.url.strip_prefix("studio-object:") {
-                let object = Uuid::parse_str(id).map_err(|_|ApiError::bad("参考素材编号无效"))?;
+                let object = Uuid::parse_str(id).map_err(|_| ApiError::bad("参考素材编号无效"))?;
                 let duration:Option<f64> = sqlx::query_scalar("SELECT duration_seconds FROM studio_reference_videos r JOIN media_objects m ON m.id=r.object_id WHERE m.tenant_id=$1 AND m.committed AND r.object_id=$2")
-                    .bind(user.tenant_id).bind(object).fetch_optional(&state.pool).await?;
-                let max=variant.capabilities.max_reference_video_seconds.or_else(||variant.durations.iter().max().map(|n|u16::from(*n))).unwrap_or(0);
-                if asset.kind!="video" || !duration.is_some_and(|d|d<=f64::from(max)) {return Err(ApiError::bad("参考视频不可用或超出当前模型时长上限，请重新处理"));}
-                asset.url=match crate::media_store::delivery_url(state,user.tenant_id,object).await? {
-                    Some(url)=>url,None=>super::materials::object_link(state,user.tenant_id,object).await?.0
+                    .bind(tenant).bind(object).fetch_optional(&state.pool).await?;
+                let max = variant
+                    .capabilities
+                    .max_reference_video_seconds
+                    .or_else(|| variant.durations.iter().max().map(|n| u16::from(*n)))
+                    .unwrap_or(0);
+                if asset.kind != "video" || !duration.is_some_and(|d| d <= f64::from(max)) {
+                    return Err(ApiError::bad(
+                        "参考视频不可用或超出当前模型时长上限，请重新处理",
+                    ));
+                }
+                asset.url = match crate::media_store::delivery_url(state, tenant, object).await? {
+                    Some(url) => url,
+                    None => {
+                        super::materials::object_link(state, tenant, object)
+                            .await?
+                            .0
+                    }
                 };
             }
         }
         model = variant.model.clone();
+        if let Some(person) = input.person_id {
+            let caps = &variant.capabilities;
+            let (description, image, voice): (String, Uuid, Option<Uuid>) = sqlx::query_as(
+                "SELECT description,portrait,voice FROM studio_people WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(tenant)
+            .bind(person)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| ApiError::bad("所选人物已删除，请重新选择"))?;
+            direction = format!("出镜人物设定：{description}。");
+            if mode == "reference" {
+                let images = delivery_assets.iter().filter(|a| a.kind == "image").count();
+                let audio = delivery_assets.iter().filter(|a| a.kind == "audio").count();
+                let image_cap = if delivery_assets.iter().any(|a| a.kind == "video") {
+                    caps.video_edit
+                        .as_ref()
+                        .map_or(caps.images, |edit| edit.max_images.min(caps.images))
+                } else {
+                    caps.images
+                };
+                if images < image_cap && delivery_assets.len() < caps.total {
+                    delivery_assets.push(Asset {
+                        kind: "image".into(),
+                        url: super::materials::object_link(state, tenant, image).await?.0,
+                    });
+                    direction.push_str(&format!("图{}是同一人物的正侧背三视图，仅参考人物外观，保持单人出镜，商品以商品图为准。",images+1));
+                }
+                if let Some(id) =
+                    voice.filter(|_| audio < caps.audio && delivery_assets.len() < caps.total)
+                {
+                    delivery_assets.push(Asset {
+                        kind: "audio".into(),
+                        url: super::materials::object_link(state, tenant, id).await?.0,
+                    });
+                    direction.push_str(&format!(
+                        "音频{}仅参考说话音色，按脚本重新配音。",
+                        audio + 1
+                    ));
+                }
+            }
+        }
         profile.check(
             mode,
             &input.ratio,
@@ -306,7 +501,6 @@ async fn generate_task(
         return Err(ApiError::bad("请检查视频参数"));
     }
     if input.prompt.trim().is_empty()
-        || input.prompt.chars().count() > 4000
         || input
             .first_frame
             .iter()
@@ -317,50 +511,23 @@ async fn generate_task(
         return Err(ApiError::bad("请检查提示词、视频参数和首尾帧地址"));
     }
     input.flow.validate_product(input.product_id)?;
-    let prompt = if let Some(id) = input.product_id {
-        let product = product_context(state, user.tenant_id, id).await?;
+    let mut prompt = if let Some(id) = input.product_id {
+        let product = product_context(state, tenant, id).await?;
         format!("{}\n{}", product.title, input.prompt.trim())
-    } else {input.prompt.trim().to_string()};
-    let mut stored_files = Vec::with_capacity(files.len());
-    for (token, upload) in files {
-        let object =
-            crate::media_store::store(state, user.tenant_id, &upload.mime, upload.bytes).await?;
-        stored_files.push((token, upload.mime, object));
-    }
-    let mut tx = state.pool.begin().await?;
-    let inserted = sqlx::query(
-        "INSERT INTO ai_tasks (id,tenant_id,kind,model,input_ref,status,studio_input)
-        VALUES ($1,$2,'video',$3,$4,'queued',$5) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(&model)
-    .bind(input.product_id.map(|id| id.to_string()))
-    .bind(json!(&input))
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if inserted == 0 {
-        tx.rollback().await?;
-        let existing: Option<Value> = sqlx::query_scalar("SELECT studio_input FROM ai_tasks WHERE id=$1 AND tenant_id=$2 AND studio_input IS NOT NULL")
-            .bind(id).bind(user.tenant_id).fetch_optional(&state.pool).await?;
-        if existing.as_ref() != Some(&json!(&input)) {
-            return Err(ApiError::bad("生成请求已变更，请重新生成"));
+    } else {
+        input.prompt.trim().to_string()
+    };
+    if let Some(r) = &input.remix {
+        if let Some(market) = r.market.as_deref().filter(|v| !v.trim().is_empty()) {
+            direction.push_str(&format!("目标市场为{market}，按当地习惯创作。"));
         }
-        return Ok(ok(json!({"id":id})));
+        if let Some(language) = r.language.as_deref().filter(|v| !v.trim().is_empty()) {
+            direction.push_str(&format!("用{language}生成口播和字幕。"));
+        }
     }
-    for (token, mime, object) in stored_files {
-        sqlx::query(
-            "INSERT INTO studio_video_assets(token,task_id,mime,object_id) VALUES ($1,$2,$3,$4)",
-        )
-        .bind(token)
-        .bind(id)
-        .bind(mime)
-        .bind(object)
-        .execute(&mut *tx)
-        .await?;
+    if !direction.is_empty() {
+        prompt = format!("{direction}\n{prompt}");
     }
-    tx.commit().await?;
     let mut payload = json!({"model":model,"prompt":prompt,
         "mode":if input.first_frame.is_some() {"i2v"} else {"t2v"}, "seconds":input.duration.to_string(),
         "duration":input.duration,"size":input.resolution,"resolution":input.resolution,"aspect_ratio":input.ratio,
@@ -376,28 +543,46 @@ async fn generate_task(
         }
     }
     if let Some(mode) = &input.mode {
-        video_models::apply_assets(&mut payload, super::video_catalog::split_id(&model).0, mode, &delivery_assets);
+        video_models::apply_assets(
+            &mut payload,
+            super::video_catalog::split_id(&model).0,
+            mode,
+            &delivery_assets,
+        );
     }
-    match ai::submit_task(state, &settings, "video", payload).await {
-        Ok(remote) => {
-            sqlx::query("UPDATE ai_tasks SET gateway_task_id=$2, updated_at=now() WHERE id=$1")
-                .bind(id)
-                .bind(remote)
-                .execute(&state.pool)
-                .await?;
-        }
-        Err(e) => {
-            sqlx::query(
-                "UPDATE ai_tasks SET status='failed',error=$2,updated_at=now() WHERE id=$1",
-            )
-            .bind(id)
-            .bind(&e.msg)
-            .execute(&state.pool)
-            .await?;
-            return Err(e);
+    Ok(payload)
+}
+
+pub(super) async fn run_remix(
+    state: &AppState,
+    tenant: Uuid,
+    stored: Value,
+    smart: bool,
+) -> ApiResult<String> {
+    let mut input: Generation =
+        serde_json::from_value(stored).map_err(|_| ApiError::bad("复刻参数错误"))?;
+    let settings = ai::load_settings(state, tenant).await?;
+    let model = input
+        .model
+        .clone()
+        .unwrap_or_else(|| settings.video_model.clone());
+    if smart {
+        let r = input
+            .remix
+            .as_ref()
+            .ok_or_else(|| ApiError::bad("缺少复刻来源"))?;
+        let script = super::remix::analyze(state, tenant, r.source_id, &settings).await?;
+        input.assets.retain(|a| a.kind != "video");
+        input.prompt=format!("按以下分镜创作全新短片。将全片时间轴等比映射到 {} 秒，保留切镜节奏、运镜、动作和卖点顺序，按当前商品用途改编交互。使用指定人物，重写场景与口播，不复用原片人物、品牌或原声。\n{}\n创作要求：{}",input.duration,script,r.brief);
+        if input.mode.as_deref() == Some("reference")
+            && input.assets.is_empty()
+            && input.person_id.is_none()
+        {
+            input.mode = Some("text".into());
         }
     }
-    Ok(ok(json!({"id":id})))
+    let payload = prepare_payload(state, tenant, &settings, &input, model).await?;
+    ai::submit_task(state, &settings, "video", payload).await
 }
 
 #[derive(FromRow)]

@@ -137,7 +137,7 @@ pub async fn archive(State(s): State<AppState>, u: AuthUser, Query(q): Query<Arc
     for item in value["items"].as_array_mut().into_iter().flatten() {add_poster(&s,u.tenant_id,item);}
     Ok(ok(value))
 }
-fn add_poster(s: &AppState, tenant: Uuid, w: &mut Value) {
+pub(super) fn add_poster(s: &AppState, tenant: Uuid, w: &mut Value) {
     if let Some(object) = w["cover_object_id"].as_str().and_then(|v| v.parse().ok()) {
         w["s3_cover_url"] = json!(covers::stored_cover_link(&s.config.jwt_secret,tenant,object));
     }
@@ -234,8 +234,17 @@ pub async fn decide(
         .await?
         .pop()
         .ok_or_else(|| ApiError::not_found("未找到参考作品"))?;
+    let mut tx = s.pool.begin().await?;
+    if d.action=="save" {
+        sqlx::query("INSERT INTO opportunity_favorites(tenant_id,kind,item_key,payload) VALUES($1,'trend_videos',$2,$3) ON CONFLICT DO NOTHING")
+            .bind(u.tenant_id).bind(&id).bind(json!({"title":snap["title"],"image":snap["cover"],"raw":snap})).execute(&mut *tx).await?;
+    } else if d.action=="clear" {
+        sqlx::query("DELETE FROM opportunity_favorites WHERE tenant_id=$1 AND kind='trend_videos' AND item_key=$2")
+            .bind(u.tenant_id).bind(&id).execute(&mut *tx).await?;
+    }
     let key:Uuid=sqlx::query_scalar("INSERT INTO trend_decisions(tenant_id,user_id,video_id,action,reason,evidence) VALUES($1,$2,$3,$4,$5,$6) RETURNING id")
-        .bind(u.tenant_id).bind(u.user_id).bind(id).bind(d.action).bind(d.reason).bind(&snap).fetch_one(&s.pool).await?;
+        .bind(u.tenant_id).bind(u.user_id).bind(id).bind(d.action).bind(d.reason).bind(&snap).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     let mut snap=snap;
     add_poster(&s,u.tenant_id,&mut snap);
     Ok(ok(json!({"id":key,"item":snap})))

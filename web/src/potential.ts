@@ -34,6 +34,7 @@ export function query(f: Filter) {
   return result.toString();
 }
 export interface Work {
+  templated?:boolean;
   sound?:string; matched_terms?:string[];
   video_id: string;
   title: string;
@@ -106,7 +107,7 @@ export const date = (s?: string | null) =>
 export const money = (n?: number) => (n == null ? '—' : '$' + (n / 1e6).toFixed(4));
 export const providers: Record<string, string> = { shortvid: 'ShortVidAPI', tikhub: 'TikHub' };
 export const actions: Record<string, string> = {
-  save: '已收藏',
+  save: '已存入模板库',
   adopt: '已采用',
   skip: '已跳过',
   clear: '已取消',

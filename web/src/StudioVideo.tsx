@@ -1,3 +1,4 @@
+import { saveBoard } from './studioBoard';
 import { prepareReference, readOriginal, type ArchivedVideo } from './referenceVideo';
 import { CopyWorkLink, sourceWorkLink } from './WorkActions';
 import { useEffect, useRef, useState } from 'react';
@@ -49,7 +50,7 @@ function fits(assets: DraftAsset[], limits: Limits) {
 }
 
 type OriginalVideo = {file:Blob; extracted:boolean};
-async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortSignal, status:(text:string)=>void):Promise<OriginalVideo> {
+export async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortSignal, status:(text:string)=>void):Promise<OriginalVideo> {
   if(item.originalFile)return {file:item.originalFile,extracted:false};
   const ref=item.reference;
   const direct=url || (ref && !ref.embedded && ref.url);
@@ -65,7 +66,7 @@ async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortS
   throw cause instanceof Error?cause:Error('未取得可读原片，请上传文件或填写视频直链。');
 }
 
-export function useVideoDraft(product: ProductDetail|null, defaultId: string, models: VideoProfile[]) {
+export function useVideoDraft(product: ProductDetail|null, defaultId: string, models: VideoProfile[], reservePerson=false) {
   const [override,setOverride] = useState<string|null>(null);
   const [requestedMode,setMode] = useState<VideoMode>();
   const [requestedRatio,setRatio] = useState('9:16');
@@ -89,7 +90,8 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const limits:Limits = mode === 'frames' ? {image:profile!.frames,video:0,audio:0,total:profile!.frames} :
     mode === 'reference' ? referenceLimits(profile!,!!draft?.some(a=>a.kind==='video')) :
     {image:0,video:0,audio:0,total:0};
-  const initial:DraftAsset[] = gallery.slice(0,mode === 'frames' ? 1 : limits.image).map((url,i) => ({key:'product-'+i,url,kind:'image'}));
+  const suggested=(max:number)=>reservePerson&&max>1?max-1:max;
+  const initial:DraftAsset[] = gallery.slice(0,mode === 'frames' ? 1 : suggested(limits.image)).map((url,i) => ({key:'product-'+i,url,kind:'image'}));
   const lastProduct = useRef(product);
   useEffect(()=>{
     const previous = lastProduct.current;
@@ -105,7 +107,12 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
     });
   },[product?.id]);
   const assets:DraftAsset[] = [];
-  for (const a of draft ?? initial) { if (fits([...assets,a],limits)) assets.push(a); }
+  const hasVideo=draft?.some(a=>a.kind==='video')?1:0;
+  const suggestions=suggested(Math.min(limits.image,limits.total-hasVideo));
+  for (const a of draft ?? initial) {
+    if(mode==='reference'&&a.key.startsWith('product-')&&assets.filter(item=>item.kind==='image').length>=suggestions)continue;
+    if(fits([...assets,a],limits))assets.push(a);
+  }
   let selectionNote = '';
   if (mode === 'reference' && !draft && limits.image > 0 && gallery.length > assets.length) {
     selectionNote = `已选用前 ${assets.length} 张商品图（共 ${gallery.length} 张），可替换。`;
@@ -126,6 +133,18 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const next=assets.find(a=>needsPreparation(a) && a.failedCap!==referenceCap);
   const originals=useRef(new Map<string,{controller:AbortController;result:Promise<OriginalVideo>}>());
   useEffect(()=>{const sources=originals.current;return ()=>{for(const entry of sources.values())entry.controller.abort();sources.clear();};},[]);
+  const boards=useRef(new Set<string>());
+  async function ensureBoard(item:DraftAsset){
+    const id=item.archived?.id;
+    if(!id)throw Error('请先准备原片');
+    if(item.reference?.boardId===id||boards.current.has(id))return id;
+    const signal=AbortSignal.timeout(90000);
+    const original=originals.current.get(item.revision||item.key);
+    const file=original?(await original.result).file:await readOriginal(item.archived!.url,signal,()=>{});
+    await saveBoard(file,id,signal);
+    boards.current.add(id);
+    return id;
+  }
   const prepared=useRef(new Map<string,ArchivedVideo>());
   useEffect(()=>{
     const active=new Set(draft?.map(a=>a.revision||a.key));
@@ -210,21 +229,22 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
       return {assets:draft?.filter(a=>!a.reference || a.reference.url===ref.url) ?? null,notice:'当前模型不支持视频参考。'};
     }
     const caps=referenceLimits(profile,true);
-    const source=draft ?? gallery.slice(0,Math.min(caps.image,caps.total-1)).map((url,i):DraftAsset=>({key:'product-'+i,kind:'image',url}));
+    const source=draft ?? gallery.slice(0,suggested(Math.min(caps.image,caps.total-1))).map((url,i):DraftAsset=>({key:'product-'+i,kind:'image',url}));
     const next:DraftAsset[]=[], hidden:DraftAsset[]=[];
     for(const a of source) {
-      if (fits([...next,a],caps)) next.push(a);
+      if(a.key.startsWith('product-') && next.filter(item=>item.kind==='image').length>=suggested(Math.min(caps.image,caps.total-1)))hidden.push(a);
+      else if (fits([...next,a],caps)) next.push(a);
       else hidden.push(a);
     }
     const existing=next.findIndex(a=>a.reference || (a.kind==='video' && a.url===ref.url));
-    const same=existing>=0 && (next[existing].reference?.url===ref.url || next[existing].url===ref.url);
+    const same=existing>=0 && !!ref.url && (next[existing].reference?.url===ref.url || next[existing].url===ref.url);
     const previous=next[existing];
-    const item:DraftAsset=same && (previous.url || !previous.lookup) ? previous : {key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref};
+    const item:DraftAsset=same && (previous.url || !previous.lookup) ? previous : {key:crypto.randomUUID(),kind:'video',url:ref.embedded?'':ref.url,reference:ref,storedId:ref.boardId};
     next.splice(existing<0?next.length:existing,existing<0?0:1,item);
     if (!fits(next,caps)) return {assets:draft,mode:'reference',notice:'素材已满。移除一个素材后可再次复刻。'};
     return {assets:[...next,...hidden.filter(a=>!a.reference)],mode:'reference',videoKey:item.key,notice:''};
   }
-  return {id,referenceCap,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,missingMinimum,selectionNote,setDraft,restore,upload,planReference,
+  return {id,ensureBoard,referenceCap,upstream:variant?.model || id,profile,mode,ratio,resolution,duration,durations,assets,limits,gallery,pending,edit,missingEditImage,missingMinimum,selectionNote,setDraft,restore,upload,planReference,
     setModel:(value:string)=>{setOverride(value || null);},setMode,setRatio,setResolution,setDuration};
 }
 

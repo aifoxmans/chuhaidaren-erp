@@ -56,7 +56,7 @@ function frame(source: CanvasImageSource, width: number, height: number) {
   return canvas.toDataURL('image/jpeg',0.76);
 }
 
-async function atVideoEvent(video: HTMLVideoElement, event: string, action: ()=>void, signal: AbortSignal) {
+export async function atVideoEvent(video: HTMLVideoElement, event: string, action: ()=>void, signal: AbortSignal) {
   signal.throwIfAborted();
   await new Promise<void>((resolve,reject)=>{
     const listeners=new AbortController();

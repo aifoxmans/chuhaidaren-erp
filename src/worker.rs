@@ -677,6 +677,8 @@ pub fn spawn(state: AppState) {
         }
     });
 
+    crate::routes::remix::spawn(state.clone());
+
     // AI gateway async tasks (image/video): poll until terminal.
     let s6 = state.clone();
     tokio::spawn(async move {
@@ -706,20 +708,25 @@ pub fn spawn(state: AppState) {
                             } else {
                                 None
                             };
+                            if let Some(reason)=err.as_deref() {
+                                if crate::routes::remix::recover(&s6,task_id,Some(&gw_id),reason).await.unwrap_or(false) {continue}
+                            }
                             let _ = sqlx::query(
-                                "UPDATE ai_tasks SET status = $2, result_url = $3, result_json = $4, error = $5, updated_at = now() WHERE id = $1",
+                                "UPDATE ai_tasks SET status = $2, result_url = $3, result_json = $4, error = $5, updated_at = now() WHERE id = $1 AND gateway_task_id=$6 AND status IN ('queued','running','in_progress')",
                             )
                             .bind(task_id)
                             .bind(&status)
                             .bind(url)
                             .bind(v)
                             .bind(err)
+                            .bind(&gw_id)
                             .execute(&s6.pool)
                             .await;
                         } else {
-                            let _ = sqlx::query("UPDATE ai_tasks SET status = $2, updated_at = now() WHERE id = $1")
+                            let _ = sqlx::query("UPDATE ai_tasks SET status = $2, updated_at = now() WHERE id = $1 AND gateway_task_id=$3 AND status IN ('queued','running','in_progress')")
                                 .bind(task_id)
                                 .bind(&status)
+                                .bind(&gw_id)
                                 .execute(&s6.pool)
                                 .await;
                         }

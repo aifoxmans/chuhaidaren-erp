@@ -129,6 +129,7 @@ export function WorkDetail({
     [reason, setReason] = useState(''),
     [busy, setBusy] = useState(''),
     [notice, setNotice] = useState('');
+  const [templated,setTemplated]=useState(w.templated??w.decision==='save');
   const [analysis, setAnalysis] = useState(false),
     [result, setResult] = useState('');
   const [system, setSystem] = useState(
@@ -162,7 +163,8 @@ export function WorkDetail({
         } else navigate(studioRemixUrl(a.id));
       } else {
         onChange();
-        setNotice(actions[action]);
+        if(action==='save'||action==='clear')setTemplated(action==='save');
+        setNotice(action==='clear'?'已移出模板库':actions[action]);
       }
     } catch (e) {
       setNotice(message(e));
@@ -251,9 +253,9 @@ export function WorkDetail({
             <button
               className="btn"
               disabled={!!busy}
-              onClick={() => decide(w.decision === 'save' ? 'clear' : 'save')}
+              onClick={() => decide(templated ? 'clear' : 'save')}
             >
-              {w.decision === 'save' ? '取消收藏' : '收藏选题'}
+              {templated ? '移出模板库' : '存入模板库'}
             </button>
             <button className="btn" disabled={!!busy} onClick={() => decide('skip')}>
               跳过

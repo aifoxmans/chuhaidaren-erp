@@ -208,7 +208,7 @@ export function PotentialData() {
                   )}
                   <h4>选题到作品</h4>
                   {!r.decisions.length && (
-                    <p className="pc-empty">采用、收藏或跳过作品后，可在此回看当时的理由与评分快照。</p>
+                    <p className="pc-empty">采用、存入模板库或跳过作品后，可在此回看当时的理由与评分快照。</p>
                   )}
                   {r.decisions.map((d) => (
                     <details key={d.id} className="pc-brief">

@@ -318,7 +318,7 @@ pub async fn list_creators(State(state): State<AppState>, user: AuthUser) -> Api
         sqlx::query_as(
             "SELECT c.id, c.creator_open_id, c.username, c.nickname, c.avatar_url, c.selection_region, c.status, c.authorized_at, t.access_token_expires_at
              FROM creators c LEFT JOIN creator_tokens t ON t.creator_id = c.id
-             WHERE c.tenant_id = $1 ORDER BY c.created_at",
+             WHERE c.tenant_id = $1 ORDER BY c.created_at,c.id",
         )
         .bind(user.tenant_id)
         .fetch_all(&state.pool)

@@ -34,7 +34,7 @@ pub struct Asset {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VideoEdit {
     min_images: usize,
-    max_images: usize,
+    pub(super) max_images: usize,
 }
 
 #[derive(Serialize, Deserialize)]

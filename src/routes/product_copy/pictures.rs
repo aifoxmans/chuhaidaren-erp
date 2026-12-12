@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 const LIMIT: usize = 20 * 1024 * 1024;
 
-fn mime(bytes: &[u8]) -> ApiResult<&'static str> {
+pub(crate) fn mime(bytes: &[u8]) -> ApiResult<&'static str> {
     ["image/png", "image/jpeg", "image/webp", "image/gif"]
         .into_iter()
         .find(|m| studio::valid_media_header(m, bytes))
@@ -102,7 +102,20 @@ pub(super) async fn advance(s: &AppState, j: &Job, p: &mut Picture, index: usize
         }
         data
     };
-    let value = image_result(&data).ok_or_else(|| ApiError::bad("网关未返回图片结果"))?;
+    let bytes = generated_bytes(&data).await?;
+    let kind = mime(&bytes)?;
+    let obj = media_store::store(s, j.tenant_id, kind, bytes).await?;
+    let key:Uuid=sqlx::query_scalar("INSERT INTO product_copy_images(tenant_id,object_id) VALUES($1,$2) ON CONFLICT(tenant_id,object_id) DO UPDATE SET object_id=excluded.object_id RETURNING public_id")
+        .bind(j.tenant_id).bind(obj).fetch_one(&s.pool).await?;
+    p.stored = Some(format!(
+        "{}/api/products/copy-images/{key}",
+        s.config.public_base_url.trim_end_matches('/')
+    ));
+    Ok(())
+}
+
+pub(crate) async fn generated_bytes(data: &Value) -> ApiResult<Bytes> {
+    let value = image_result(data).ok_or_else(|| ApiError::bad("网关未返回图片结果"))?;
     let bytes = if value.starts_with("https://") {
         download(value).await?
     } else {
@@ -116,18 +129,11 @@ pub(super) async fn advance(s: &AppState, j: &Job, p: &mut Picture, index: usize
                 .map_err(|_| ApiError::bad("网关图片编码无效"))?,
         )
     };
-    let kind = mime(&bytes)?;
-    let obj = media_store::store(s, j.tenant_id, kind, bytes).await?;
-    let key:Uuid=sqlx::query_scalar("INSERT INTO product_copy_images(tenant_id,object_id) VALUES($1,$2) ON CONFLICT(tenant_id,object_id) DO UPDATE SET object_id=excluded.object_id RETURNING public_id")
-        .bind(j.tenant_id).bind(obj).fetch_one(&s.pool).await?;
-    p.stored = Some(format!(
-        "{}/api/products/copy-images/{key}",
-        s.config.public_base_url.trim_end_matches('/')
-    ));
-    Ok(())
+    mime(&bytes)?;
+    Ok(bytes)
 }
 
-fn image_result(v: &Value) -> Option<&str> {
+pub(crate) fn image_result(v: &Value) -> Option<&str> {
     for body in [v, &v["data"]] {
         if let Some(items) = body["output"].as_array() {
             for item in items
