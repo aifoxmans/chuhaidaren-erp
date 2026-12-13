@@ -4,9 +4,11 @@ Runs with the host's existing Python standard library. No packages are installed
 Credentials and signed URLs must never appear in output.
 """
 import hashlib
+import json
 import os
 import re
 import subprocess
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -116,7 +118,15 @@ subprocess.run(['sha256sum', '-c', names[1]], cwd=directory, check=True)
 subprocess.run(['docker', 'load', '-i', str(directory / names[0])], check=True)
 image = 'ghcr.io/aifoxmans/chuhaidaren-erp:' + sha
 identity = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', image], universal_newlines=True).strip()
-assert identity == (directory / names[2]).read_text().strip(), 'Loaded image identity mismatch'
+if identity != (directory / names[2]).read_text().strip():
+    # Containerd reports the manifest/index ID; classic Docker reports the
+    # config ID. Derive the latter from the already authenticated archive.
+    with tarfile.open(directory / names[0], 'r:gz') as saved:
+        manifests = json.load(saved.extractfile('manifest.json'))
+        matching = [entry for entry in manifests if image in (entry.get('RepoTags') or [])]
+        assert len(matching) == 1, 'Expected exactly one tagged image in archive'
+        config = saved.extractfile(matching[0]['Config']).read()
+    assert identity == 'sha256:' + hashlib.sha256(config).hexdigest(), 'Loaded image identity mismatch'
 for name in names:
     (directory / name).unlink()
 archive.unlink()
