@@ -18,6 +18,7 @@ on:
 permissions:
   contents: read
   packages: write
+  actions: read
 
 concurrency:
   group: production-docker
@@ -128,7 +129,7 @@ jobs:
           chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
           ssh-keygen -y -f "$HOME/.ssh/erp_deploy" >/dev/null
 
-      - name: Transfer verified prebuilt image
+      - name: Export verified prebuilt image
         if: ${{ inputs.deploy_via_ssh_archive }}
         shell: bash
         env:
@@ -145,17 +146,37 @@ jobs:
           docker image inspect --format '{{.Id}}' "$IMAGE" > "image-${IMAGE_SHA}.id"
           docker save "$IMAGE" | gzip -1 > "image-${IMAGE_SHA}.tar.gz"
           sha256sum "image-${IMAGE_SHA}.tar.gz" > "image-${IMAGE_SHA}.sha256"
-          printf '%s\n' "$DEPLOY_PATH" | ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            'set -eu; IFS= read -r dir; test -d "$dir"; mkdir -p "$dir/.deploy"'
-          timeout 12m scp -i "$HOME/.ssh/erp_deploy" -P "$DEPLOY_PORT" \
+      - name: Upload prebuilt deployment artifact
+        if: ${{ inputs.deploy_via_ssh_archive }}
+        id: image_archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ inputs.deploy_existing_sha }}
+          path: ${{ runner.temp }}/image-${{ inputs.deploy_existing_sha }}.*
+          compression-level: 0
+          retention-days: 1
+
+      - name: Download and verify prebuilt image on server
+        if: ${{ inputs.deploy_via_ssh_archive }}
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          IMAGE_SHA: ${{ inputs.deploy_existing_sha }}
+          IMAGE_ARTIFACT: ${{ steps.image_archive.outputs.artifact-id }}
+          IMAGE_DIGEST: ${{ steps.image_archive.outputs.artifact-digest }}
+          IMAGE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          {
+            printf '%s\n' "$DEPLOY_PATH/.deploy" "$IMAGE_SHA" "$IMAGE_ARTIFACT" "$IMAGE_DIGEST" "$IMAGE_TOKEN"
+            cat deploy/download_image.py
+          } | timeout 10m ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            "image-${IMAGE_SHA}.tar.gz" "image-${IMAGE_SHA}.sha256" "image-${IMAGE_SHA}.id" \
-            "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/.deploy/"
-          { printf '%s\n' "$DEPLOY_PATH" "$IMAGE_SHA" "$IMAGE"; } | timeout 5m ssh \
-            -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" -o BatchMode=yes -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            'set -eu; IFS= read -r dir; IFS= read -r sha; IFS= read -r image; cd "$dir/.deploy"; sha256sum -c "image-$sha.sha256"; docker load -i "image-$sha.tar.gz"; test "$(docker image inspect --format "{{.Id}}" "$image")" = "$(cat "image-$sha.id")"; rm -f "image-$sha.tar.gz" "image-$sha.sha256" "image-$sha.id"'
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=4 "$DEPLOY_USER@$DEPLOY_HOST" \
+            'set -eu; IFS= read -r IMAGE_STAGE; IFS= read -r IMAGE_SHA; IFS= read -r IMAGE_ARTIFACT; IFS= read -r IMAGE_DIGEST; IFS= read -r IMAGE_TOKEN; export IMAGE_STAGE IMAGE_SHA IMAGE_ARTIFACT IMAGE_DIGEST IMAGE_TOKEN; exec python3 -'
 
       - name: Sync production compose file
         shell: bash
@@ -211,7 +232,7 @@ jobs:
             IMAGE_NAME=$4
             IMAGE_TAG=$5
             IMAGE_ARCHIVE=$6
-            # The wrapper has already used stdin lines 6-7 (TCR credentials)
+            # The wrapper has already used stdin lines 7-8 (TCR credentials)
             # for `docker login` on the server before exec'ing this script.
             cd "$DEPLOY_PATH"
             test -f docker-compose.yml
