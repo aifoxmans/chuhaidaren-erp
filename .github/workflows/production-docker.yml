@@ -10,6 +10,10 @@ on:
         description: "Deploy an already-mirrored TCR image by full commit SHA; leave empty to build"
         required: false
         type: string
+      deploy_via_ssh_archive:
+        description: "Transfer a prebuilt GHCR image through SSH when registry mirroring is slow (requires existing SHA)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,6 +38,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate prebuilt transfer input
+        if: ${{ inputs.deploy_via_ssh_archive }}
+        env:
+          IMAGE_SHA: ${{ inputs.deploy_existing_sha }}
+        run: '[[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]]'
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -118,6 +128,35 @@ jobs:
           chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
           ssh-keygen -y -f "$HOME/.ssh/erp_deploy" >/dev/null
 
+      - name: Transfer verified prebuilt image
+        if: ${{ inputs.deploy_via_ssh_archive }}
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          IMAGE_SHA: ${{ inputs.deploy_existing_sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="${GHCR_IMAGE}:${IMAGE_SHA}"
+          timeout 5m docker pull "$IMAGE"
+          cd "$RUNNER_TEMP"
+          docker image inspect --format '{{.Id}}' "$IMAGE" > "image-${IMAGE_SHA}.id"
+          docker save "$IMAGE" | gzip -1 > "image-${IMAGE_SHA}.tar.gz"
+          sha256sum "image-${IMAGE_SHA}.tar.gz" > "image-${IMAGE_SHA}.sha256"
+          printf '%s\n' "$DEPLOY_PATH" | ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            'set -eu; IFS= read -r dir; test -d "$dir"; mkdir -p "$dir/.deploy"'
+          timeout 12m scp -i "$HOME/.ssh/erp_deploy" -P "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "image-${IMAGE_SHA}.tar.gz" "image-${IMAGE_SHA}.sha256" "image-${IMAGE_SHA}.id" \
+            "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/.deploy/"
+          { printf '%s\n' "$DEPLOY_PATH" "$IMAGE_SHA" "$IMAGE"; } | timeout 5m ssh \
+            -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            'set -eu; IFS= read -r dir; IFS= read -r sha; IFS= read -r image; cd "$dir/.deploy"; sha256sum -c "image-$sha.sha256"; docker load -i "image-$sha.tar.gz"; test "$(docker image inspect --format "{{.Id}}" "$image")" = "$(cat "image-$sha.id")"; rm -f "image-$sha.tar.gz" "image-$sha.sha256" "image-$sha.id"'
+
       - name: Sync production compose file
         shell: bash
         env:
@@ -139,9 +178,10 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          IMAGE_REGISTRY: ${{ secrets.TCR_REGISTRY }}
-          IMAGE_NAMESPACE: ${{ secrets.TCR_NAMESPACE }}
-          IMAGE_NAME: ${{ secrets.TCR_REPOSITORY }}
+          IMAGE_REGISTRY: ${{ inputs.deploy_via_ssh_archive && 'ghcr.io' || secrets.TCR_REGISTRY }}
+          IMAGE_NAMESPACE: ${{ inputs.deploy_via_ssh_archive && github.repository_owner || secrets.TCR_NAMESPACE }}
+          IMAGE_NAME: ${{ inputs.deploy_via_ssh_archive && 'chuhaidaren-erp' || secrets.TCR_REPOSITORY }}
+          IMAGE_ARCHIVE: ${{ inputs.deploy_via_ssh_archive && 'true' || 'false' }}
           IMAGE_SHA: ${{ inputs.deploy_existing_sha || github.sha }}
           TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
           TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
@@ -152,12 +192,14 @@ jobs:
             exit 1
           fi
           IMAGE_TAG="${APP_TAG_PREFIX}-${IMAGE_SHA}"
+          if [ "$IMAGE_ARCHIVE" = true ]; then IMAGE_TAG="$IMAGE_SHA"; fi
           {
             printf '%s\n' "$DEPLOY_PATH"
             printf '%s\n' "$IMAGE_REGISTRY"
             printf '%s\n' "$IMAGE_NAMESPACE"
             printf '%s\n' "$IMAGE_NAME"
             printf '%s\n' "$IMAGE_TAG"
+            printf '%s\n' "$IMAGE_ARCHIVE"
             printf '%s\n' "$TCR_USERNAME"
             printf '%s' "$TCR_PASSWORD"
             printf '\n'
@@ -168,6 +210,7 @@ jobs:
             IMAGE_NAMESPACE=$3
             IMAGE_NAME=$4
             IMAGE_TAG=$5
+            IMAGE_ARCHIVE=$6
             # The wrapper has already used stdin lines 6-7 (TCR credentials)
             # for `docker login` on the server before exec'ing this script.
             cd "$DEPLOY_PATH"
@@ -177,6 +220,9 @@ jobs:
             export IMAGE_REGISTRY IMAGE_NAMESPACE IMAGE_NAME IMAGE_TAG
             docker compose config --quiet
 
+            if [ "$IMAGE_ARCHIVE" = true ]; then
+              docker image inspect "$IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME:$IMAGE_TAG" >/dev/null
+            else
             for attempt in 1 2 3; do
               if docker compose pull; then
                 break
@@ -186,8 +232,9 @@ jobs:
               fi
               sleep $((attempt * 20))
             done
+            fi
 
-            docker compose up -d --remove-orphans
+            docker compose up -d --remove-orphans --pull never
 
             for attempt in $(seq 1 30); do
               if curl -fsS http://127.0.0.1:8999/health >/dev/null 2>&1; then
@@ -221,7 +268,7 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=4 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r tcr_user && IFS= read -r tcr_password && printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null && exec sh -s -- "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag"'
+            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r image_archive && IFS= read -r tcr_user && IFS= read -r tcr_password && if [ "$image_archive" != true ]; then printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null; fi && exec sh -s -- "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag" "$image_archive"'
 
       - name: Initialize TikTok account-holder application
         if: ${{ inputs.deploy_existing_sha == '' }}
