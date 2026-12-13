@@ -212,11 +212,16 @@ pub struct VideoMediaQuery {
 pub async fn shop_video_media(
     State(state): State<AppState>, user: AuthUser, Query(q): Query<VideoMediaQuery>,
 ) -> ApiResult<Json<Value>> {
+    Ok(ok(reference_media_for(&state, user.tenant_id, q.shop_id, &q.video_ids).await?))
+}
+
+pub(super) async fn reference_media_for(state: &AppState, tenant: Uuid, shop: Uuid, video_ids: &str) -> ApiResult<Value> {
+    let q = VideoMediaQuery { shop_id: shop, video_ids: video_ids.to_owned() };
     let ids: Vec<&str> = q.video_ids.split(',').collect();
     if ids.len() > 16 || ids.iter().any(|id| !(15..=25).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit())) {
         return Err(ApiError::bad("视频编号无效"));
     }
-    let ctx = load_shop_ctx(&state, user.tenant_id, q.shop_id).await?;
+    let ctx = load_shop_ctx(&state, tenant, q.shop_id).await?;
     let mut query = cipher_q(&ctx);
     let until = chrono::Utc::now().date_naive();
     query.extend([
@@ -242,12 +247,12 @@ pub async fn shop_video_media(
         if let Some(id) = id.filter(|id| ids.contains(&id.as_str())) {
             media.insert(id, serde_json::json!({
                 "play_url":video["play_url"], "thumbnail_url":video["thumbnail_url"],
-                "preview_url":super::shop_video_file::issue(&state.config.jwt_secret,user.tenant_id,super::shop_video_file::MediaOwner::Shop(q.shop_id),video["play_url"].as_str(),false),
-                "poster_url":super::shop_video_file::issue(&state.config.jwt_secret,user.tenant_id,super::shop_video_file::MediaOwner::Shop(q.shop_id),video["thumbnail_url"].as_str(),true)
+                "preview_url":super::shop_video_file::issue(&state.config.jwt_secret,tenant,super::shop_video_file::MediaOwner::Shop(q.shop_id),video["play_url"].as_str(),false),
+                "poster_url":super::shop_video_file::issue(&state.config.jwt_secret,tenant,super::shop_video_file::MediaOwner::Shop(q.shop_id),video["thumbnail_url"].as_str(),true)
             }));
         }
     }
-    Ok(ok(media))
+    Ok(Value::Object(media))
 }
 
 #[derive(Deserialize)]

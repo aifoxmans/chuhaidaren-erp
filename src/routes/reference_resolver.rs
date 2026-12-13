@@ -362,16 +362,20 @@ pub async fn resolve(
     user: AuthUser,
     Json(input): Json<Resolve>,
 ) -> Output {
-    let page = tiktok_page(&input.url)
+    Ok(ok(json!({"url": resolve_for(&s, user.tenant_id, &input.url).await?})))
+}
+
+pub(super) async fn resolve_for(s: &AppState, tenant: uuid::Uuid, raw: &str) -> ApiResult<Option<String>> {
+    let page = tiktok_page(raw)
         .ok_or_else(|| ApiError::bad("请选择 TikTok 视频播放页或作品详情页"))?;
     let stored: Option<(String, String)> = sqlx::query_as(
         "SELECT mobile_enc,password_enc FROM reference_resolver_accounts WHERE tenant_id=$1",
     )
-    .bind(user.tenant_id)
+    .bind(tenant)
     .fetch_optional(&s.pool)
     .await?;
     let Some((mobile, password)) = stored else {
-        return Ok(ok(json!({"url":Value::Null})));
+        return Ok(None);
     };
     let decrypt = |enc: &str| {
         decrypt_key(&s.config.jwt_secret, enc)
@@ -385,7 +389,7 @@ pub async fn resolve(
     )
     .await
     .map_err(|_| ApiError::bad("提取参考视频原片超时"))??;
-    Ok(ok(json!({"url":url})))
+    Ok(Some(url))
 }
 
 async fn extract(

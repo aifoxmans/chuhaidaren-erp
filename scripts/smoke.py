@@ -177,4 +177,6 @@ from studio_smoke import run as run_studio_checks
 from storage_smoke import storage
 with storage(request, sql, other["user"], token):
     run_studio_checks(BASE, request, sql, tenant, token, other["token"], published)
+    from reference_jobs_smoke import run as run_reference_checks
+    run_reference_checks(BASE, request, sql, tenant, token, other["token"])
 print("PASS: SPA routes, tenant isolation, catalog, optimization, media, assets and content studio workflows")

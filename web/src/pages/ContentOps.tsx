@@ -245,7 +245,7 @@ function PublishTab(props: {
   const [statusFilter, setStatusFilter] = useState('');
   const [assignees,setAssignees] = useState<Record<string,string>>({});
   useEffect(()=>{ if(location.hash==='#tasks')document.getElementById('tasks')?.scrollIntoView(); },[]);
-  const checking = posts.some(p=>p.status==='pending_publish' && p.precheck_status==='checking');
+  const checking = posts.some(p=>p.status==='processing' || p.status==='posting' || (p.status==='pending_publish' && p.precheck_status==='checking'));
   useEffect(()=>{if(!checking)return;const timer=setInterval(()=>void reload(),15000);return ()=>clearInterval(timer);},[checking,reload]);
   async function operate(p:ContentPost,action:'precheck'|'publish') {
     const traffic=p.payload?.flow==='traffic';

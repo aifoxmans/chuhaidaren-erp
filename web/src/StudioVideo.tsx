@@ -1,5 +1,5 @@
-import { saveBoard } from './studioBoard';
-import { prepareReference, readOriginal, type ArchivedVideo } from './referenceVideo';
+import { startReference, watchReference, jobLabel, type ReferenceJob } from './referenceJobs';
+import type { ArchivedVideo } from './referenceVideo';
 import { CopyWorkLink, sourceWorkLink } from './WorkActions';
 import { useEffect, useRef, useState } from 'react';
 import { closestCenter, DndContext, KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
@@ -11,7 +11,7 @@ import { SafeImg } from './components';
 import { isHttpUrl } from './validation';
 import { useDialog } from './hooks';
 import { MaterialIcon, StudioMaterialTile } from './StudioMaterialTile';
-import { extractedOriginal, findShopOriginal, isTikTokPage, type StudioReference } from './studioReference';
+import { isTikTokPage, type StudioReference } from './studioReference';
 
 const modeNames = {reference:'参考素材生成',frames:'首尾帧生成',text:'文生视频'};
 const kindNames = {image:'图片',video:'视频',audio:'音频'};
@@ -20,7 +20,7 @@ const fileTypes = {
   video:'video/mp4,video/quicktime,video/webm',
   audio:'audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/flac,audio/aac',
 };
-type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'; lookupError?:string; revision?:string; originalUrl?:string; originalFile?:Blob; archived?:ArchivedVideo; preparedCap?:number; failedCap?:number; status?:string; storedId?:string};
+type DraftAsset = VideoAsset & {key:string;file?:File;reference?:StudioReference; lookup?:'extracted'|'fallback'; lookupError?:string; revision?:string; originalUrl?:string; originalFile?:Blob; archived?:ArchivedVideo; preparedCap?:number; failedCap?:number; status?:string; storedId?:string;job?:ReferenceJob;uploadId?:string};
 interface ReferencePlan {
   assets:DraftAsset[]|null;
   videoKey?:string;
@@ -47,23 +47,6 @@ function fits(assets: DraftAsset[], limits: Limits) {
   if(limits.editImages!==undefined && assets.some(a=>a.kind==='video') && assets.filter(a=>a.kind==='image').length>limits.editImages)return false;
   return assets.length <= limits.total && (Object.keys(kindNames) as MediaKind[]).every(kind =>
     assets.filter(a => a.kind === kind).length <= limits[kind]);
-}
-
-type OriginalVideo = {file:Blob; extracted:boolean};
-export async function loadOriginal(item:DraftAsset, url:string|undefined, signal:AbortSignal, status:(text:string)=>void):Promise<OriginalVideo> {
-  if(item.originalFile)return {file:item.originalFile,extracted:false};
-  const ref=item.reference;
-  const direct=url || (ref && !ref.embedded && ref.url);
-  if(direct)return {file:await readOriginal(direct,signal,status),extracted:false};
-  if(!ref)throw Error('缺少参考视频原片。');
-  let cause:unknown;
-  try {
-    const parsed=await extractedOriginal(ref,signal);
-    if(parsed)return {file:await readOriginal(parsed,signal,status),extracted:true};
-  } catch(e) {signal.throwIfAborted();cause=e;}
-  const shop=ref.videoId && await findShopOriginal(ref.videoId,signal,ref.shopId);
-  if(shop)return {file:typeof shop==='string'?await readOriginal(shop,signal,status):shop,extracted:false};
-  throw cause instanceof Error?cause:Error('未取得可读原片，请上传文件或填写视频直链。');
 }
 
 export function useVideoDraft(product: ProductDetail|null, defaultId: string, models: VideoProfile[], reservePerson=false) {
@@ -131,63 +114,37 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
   const needsPreparation=(a:DraftAsset)=>!!(a.reference || a.storedId) && a.preparedCap!==referenceCap;
   const pending=assets.find(needsPreparation);
   const next=assets.find(a=>needsPreparation(a) && a.failedCap!==referenceCap);
-  const originals=useRef(new Map<string,{controller:AbortController;result:Promise<OriginalVideo>}>());
-  useEffect(()=>{const sources=originals.current;return ()=>{for(const entry of sources.values())entry.controller.abort();sources.clear();};},[]);
-  const boards=useRef(new Set<string>());
   async function ensureBoard(item:DraftAsset){
-    const id=item.archived?.id;
-    if(!id)throw Error('请先准备原片');
-    if(item.reference?.boardId===id||boards.current.has(id))return id;
-    const signal=AbortSignal.timeout(90000);
-    const original=originals.current.get(item.revision||item.key);
-    const file=original?(await original.result).file:await readOriginal(item.archived!.url,signal,()=>{});
-    await saveBoard(file,id,signal);
-    boards.current.add(id);
-    return id;
+    if(!item.archived)throw Error('请先等待素材处理完成');
+    return item.archived.id;
   }
-  const prepared=useRef(new Map<string,ArchivedVideo>());
-  useEffect(()=>{
-    const active=new Set(draft?.map(a=>a.revision||a.key));
-    for(const [key,entry] of originals.current)if(!active.has(key)){entry.controller.abort();originals.current.delete(key);}
-    for(const key of prepared.current.keys())if(!active.has(key.split('/')[0]))prepared.current.delete(key);
-  },[draft]);
+  const submissions=useRef(new Map<string,Promise<ReferenceJob>>());
   useEffect(()=>{
     if(!next)return;
-    const item=next, key=item.key, sourceKey=item.revision||key, cacheKey=sourceKey+'/'+referenceCap;
+    const item=next, key=item.key, cacheKey=(item.revision||key)+'/'+referenceCap;
     const controller=new AbortController(),signal=controller.signal;
     const update=(patch:Partial<DraftAsset>)=>{
       if(!signal.aborted)setDraft(list=>list?.map(a=>a.key===key?{...a,...patch}:a) ?? null);
     };
     async function prepare(){
-      let lookup=item.lookup;
-      let archived=prepared.current.get(cacheKey), source:string|Blob|undefined=item.originalUrl;
-      if(!archived && item.storedId){
-        archived=await request<ArchivedVideo>('/api/references/video-objects/'+item.storedId,{signal});
-        if(archived.duration>referenceCap){source=archived.url;archived=undefined;}
+      update({status:item.originalFile?'正在上传原片，上传完成后转入后台处理…':'正在提交后台素材任务…',lookupError:undefined});
+      let submission=submissions.current.get(cacheKey);
+      if(!submission){
+        // Submission survives effect cleanup, so a remount attaches to the same job.
+        submission=startReference({reference:item.reference,url:item.originalUrl,objectId:item.storedId,
+          file:item.originalFile,uploadId:item.uploadId||item.revision||item.key},referenceCap,AbortSignal.timeout(300000));
+        submissions.current.set(cacheKey,submission);
       }
-      if(!archived){
-        update({status:'正在读取视频原片…',lookupError:undefined});
-        let original=originals.current.get(sourceKey);
-        if(!original){
-          const sourceController=new AbortController();
-          const progress=(status:string)=>{
-            if (!sourceController.signal.aborted) setDraft(list=>list?.map(a=>(a.revision||a.key)===sourceKey ? {...a,status} : a) ?? null);
-          };
-          original={controller:sourceController,result:loadOriginal(item,source,sourceController.signal,progress)};
-          originals.current.set(sourceKey,original);
-        }
-        let result:OriginalVideo;
-        try { result=await original.result; }
-        catch(e){if(originals.current.get(sourceKey)===original)originals.current.delete(sourceKey);throw e;}
-        signal.throwIfAborted();
-        lookup=result.extracted?'extracted':'fallback';
-        const file=result.file;
-        archived=await prepareReference(file,referenceCap,signal,status=>update({status,lookupError:undefined}));
-      }
-      signal.throwIfAborted();prepared.current.set(cacheKey,archived);
-      update({archived,url:archived.url,preparedCap:referenceCap,failedCap:undefined,status:'',lookup,lookupError:undefined});
+      let job:ReferenceJob;
+      try {job=await submission;}catch(e){submissions.current.delete(cacheKey);throw e;}
+      signal.throwIfAborted();
+      if(job.status==='failed')job=await request<ReferenceJob>('/api/references/jobs/'+job.id+'/retry',{method:'POST',signal});
+      const archived=await watchReference(job,signal,(job,connection)=>update({job,status:connection||jobLabel(job)}));
+      update({archived,url:archived.url,preparedCap:referenceCap,failedCap:undefined,status:'',lookupError:undefined});
     }
-    void prepare().catch(e=>update({failedCap:referenceCap,status:'',lookup:'fallback',lookupError:e instanceof Error?e.message:'处理失败，请重试。'}));
+    void prepare().catch(e=>{
+      if(!signal.aborted){submissions.current.delete(cacheKey);update({failedCap:referenceCap,status:'',lookup:'fallback',lookupError:e instanceof Error?e.message:'任务提交失败，请重试。'});}
+    });
     return ()=>controller.abort();
   },[next?.key,next?.revision,next?.originalUrl,next?.originalFile,next?.storedId,referenceCap]);
 
@@ -215,8 +172,12 @@ export function useVideoDraft(product: ProductDetail|null, defaultId: string, mo
       added[0].key=assets[index].key;added[0].revision=crypto.randomUUID();
       if (added[0].kind==='video' && (assets[index].reference || assets[index].storedId)) {added[0].reference=assets[index].reference || {url:'',image:'',title:'手动原片',embedded:false};added[0].originalFile=added[0].file;}
     }
+    for(const a of added)if(a.kind==='video'){
+      a.reference ||= {url:'',image:'',title:a.file?.name || '上传原片',embedded:false};
+      a.originalFile=a.file;
+    }
     next.splice(index ?? next.length,index === undefined ? 0 : 1,...added);
-    if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || (!a.originalFile && a.file!.size > 40*1024*1024))) {
+    if (added.some(a => !fileTypes[a.kind]?.split(',').includes(a.file!.type) || !a.file!.size || a.file!.size > (a.originalFile ? 100 : 40)*1024*1024)) {
       throw Error('请选择支持的素材格式，每个文件须介于 1 字节和 40 MB 之间。');
     }
     if (!fits(next,limits)) throw Error(limitMessage(id,limits));
@@ -324,6 +285,12 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
       v.setDraft(v.assets.map(a=>a.key===preview?.key ? {key:a.key,revision:crypto.randomUUID(),kind:a.kind,reference:a.reference,originalUrl:url,url:''} : a));
       setRemote('');closeDialog();return;
     }
+    if(currentKind==='video'){
+      const url=remote.trim();
+      const plan=v.planReference({url,embedded:false,title:'视频直链',image:''});
+      if(plan.notice){setError(plan.notice);return;}
+      v.setDraft(plan.assets);if(plan.mode)v.setMode(plan.mode);setRemote('');setDialog(null);return;
+    }
     add([{kind:currentKind,url:remote.trim()}]);
   }
   const title = dialog==='original'?'补充视频原片':dialog==='url'?'使用素材网址':dialog==='gallery'?'添加商品图':preview?.kind==='audio'?'音频预览':'视频预览';
@@ -376,8 +343,9 @@ export function VideoMaterials({v,productImages=true}:{v:Draft;productImages?:bo
     {pending && <div className="studio-original-required">
       <div id="studio-missing-original" role="status">
         <strong>{pending.failedCap===v.referenceCap?'参考素材处理失败':pending.status || '正在准备参考素材…'}</strong>
+        {pending.job && pending.failedCap!==v.referenceCap && <progress max={100} value={pending.job.progress} aria-label="素材处理阶段进度"/>}
         {pending.lookupError && <p>{pending.lookupError}</p>}
-        <p>{pending.lookup==='fallback'?'请上传原片或填写视频文件直链，也可移除这条参考，保留脚本中的播放地址。':'取得原片后会自动填入素材，也可以手动添加。'}</p>
+        <p>{pending.lookup==='fallback'?'请上传原片或填写视频文件直链，也可移除这条参考，保留脚本中的播放地址。':'任务提交后会在后台继续处理，完成后自动填入素材。'}</p>
       </div>
       <div className="studio-original-actions">
         {pending.failedCap===v.referenceCap && <button type="button" className="btn small" onClick={()=>v.setDraft(items=>items?.map(a=>a.key===pending.key?{...a,failedCap:undefined,lookupError:undefined}:a)??null)}>重试处理</button>}

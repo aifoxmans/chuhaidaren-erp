@@ -114,6 +114,8 @@ def run(base, request, sql, tenant, token, other_token, product):
                 else:
                     data = {'products': [{'id': str(i)} for i in range(1, 21)], 'next_page_token': showcase_token}
                 self.reply({'code': 0, 'data': data})
+            elif path.startswith('/affiliate_creator/202509/videos/') and path.endswith('/status'):
+                self.reply({'code':0,'data':{'video':{'id':path.split('/')[-2],'post_status':'SUCCESS'}}})
             elif path == '/v1/videos/ai-123/content':
                 if use_result_url.is_set():
                     return self.reply({'detail':'task not found'})
@@ -413,6 +415,11 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert request(path + '/action', 'POST', {'action': 'precheck'}, token)[0] == 200
         assert request(path + '/action', 'POST', {'action': 'publish'}, token)[0] == 200
         assert request(path + '/action', 'POST', {'action': 'publish'}, token)[0] == 400
+        refreshed=request('/api/content/posts/'+meta['request_id']+'/refresh-status','POST',{},token)
+        assert refreshed[0]==200 and refreshed[1]['data']['status']=='success', refreshed
+        stored=next(p for p in request('/api/content/posts',token=token)[1]['data'] if p['id']==meta['request_id'])
+        assert stored['status']=='success' and stored['precheck_status']=='passed'
+        assert request('/api/content/posts/'+meta['request_id']+'/refresh-status','POST',{},other_token)[0]==400
         published = [json.loads(b) for p, b in calls if p == publish]
         assert len(published) == 1 and published[0]['video_info']['is_ai_generated']
         manual = {**meta, 'request_id': str(uuid4()), 'mode': 'upload', 'creator_id': None, 'precheck': False}

@@ -657,7 +657,7 @@ pub fn spawn(state: AppState) {
             tick.tick().await;
             let pending: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 "SELECT id, tenant_id FROM content_posts
-                 WHERE status = 'processing' AND tiktok_video_id IS NOT NULL
+                 WHERE status = 'processing' AND tiktok_video_id IS NOT NULL AND creator_id IS NOT NULL AND task_deleted_at IS NULL
                  ORDER BY updated_at LIMIT 10",
             )
             .fetch_all(&s5.pool)
@@ -666,7 +666,11 @@ pub fn spawn(state: AppState) {
             for (post_id, tenant_id) in pending {
                 match crate::routes::content::sync_post_status(&s5, tenant_id, post_id).await {
                     Ok(st) => tracing::info!("content post {post_id} status -> {st}"),
-                    Err(e) => tracing::warn!("content post {post_id} status poll failed: {e}"),
+                    Err(_) => {
+                        tracing::warn!("content post {post_id} status poll failed");
+                        let _=sqlx::query("UPDATE content_posts SET updated_at=now() WHERE id=$1 AND status='processing'")
+                            .bind(post_id).execute(&s5.pool).await;
+                    },
                 }
             }
             let checks: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id,tenant_id FROM content_posts WHERE task_deleted_at IS NULL AND status='pending_publish' AND precheck_status='checking' AND precheck_task_id IS NOT NULL ORDER BY updated_at LIMIT 10")
@@ -678,6 +682,7 @@ pub fn spawn(state: AppState) {
     });
 
     crate::routes::remix::spawn(state.clone());
+    crate::routes::reference_jobs::spawn(state.clone());
 
     // AI gateway async tasks (image/video): poll until terminal.
     let s6 = state.clone();

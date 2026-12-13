@@ -400,6 +400,21 @@ pub async fn delete_task(State(s): State<AppState>, user: AuthUser, Path(id): Pa
     Ok(ok(true))
 }
 
+pub(super) fn publishing_status(v: &Value) -> &'static str {
+    let raw = v.pointer("/video/post_status").and_then(|x| x.as_str())
+        .or_else(|| v.get("post_status").and_then(|x| x.as_str()))
+        .or_else(|| v.get("status").and_then(|x| x.as_str()))
+        .or_else(|| v.get("video_status").and_then(|x| x.as_str()))
+        .or_else(|| v.get("state").and_then(|x| x.as_str()))
+        .unwrap_or_default()
+        .to_uppercase();
+    match raw.as_str() {
+        "SUCCESS" | "SUCCEEDED" | "PUBLISHED" => "success",
+        "FAIL" | "FAILED" | "FAILURE" => "failed",
+        _ => "processing",
+    }
+}
+
 /// Query the platform for one post's status and persist it. Shared by the
 /// manual refresh endpoint and the background poller.
 pub async fn sync_post_status(state: &AppState, tenant_id: Uuid, post_id: Uuid) -> Result<String, String> {
@@ -418,16 +433,7 @@ pub async fn sync_post_status(state: &AppState, tenant_id: Uuid, post_id: Uuid) 
     let v = tiktok::get_shoppable_video_status(&state.http, &ctx.app, &ctx.token, &video_id, Some(&log))
         .await
         .map_err(|e| e.to_string())?;
-    let raw = v.get("status").and_then(|x| x.as_str())
-        .or_else(|| v.get("video_status").and_then(|x| x.as_str()))
-        .or_else(|| v.get("state").and_then(|x| x.as_str()))
-        .unwrap_or_default()
-        .to_uppercase();
-    let status = match raw.as_str() {
-        "SUCCESS" | "SUCCEEDED" | "PUBLISHED" => "success",
-        "FAIL" | "FAILED" | "FAILURE" => "failed",
-        _ => "processing",
-    };
+    let status = publishing_status(&v);
     let fail_reason = v.get("fail_reason").and_then(|x| x.as_str())
         .or_else(|| v.get("failure_reason").and_then(|x| x.as_str()))
         .or_else(|| v.get("message").and_then(|x| x.as_str()))
@@ -461,21 +467,23 @@ pub async fn sync_post_status(state: &AppState, tenant_id: Uuid, post_id: Uuid) 
             }
         }
     }
-    let _ = sqlx::query(
-        "UPDATE content_posts SET status = $1, error = $2,
+    let saved:String=sqlx::query_scalar(
+        "UPDATE content_posts SET status = CASE WHEN status IN ('success','failed') AND $1='processing' THEN status ELSE $1 END,
+                error = CASE WHEN status IN ('success','failed') AND $1='processing' THEN error ELSE $2 END,
                 cover_url = COALESCE(NULLIF($4, ''), cover_url),
                 payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{status_raw}', $5),
                 updated_at = now()
-         WHERE id = $3",
+         WHERE id = $3 AND tenant_id=$6 RETURNING status",
     )
     .bind(status)
     .bind(if status == "failed" && !fail_reason.is_empty() { Some(fail_reason) } else { None })
     .bind(post_id)
     .bind(&cover)
     .bind(&v)
-    .execute(&state.pool)
-    .await;
-    Ok(status.to_string())
+    .bind(tenant_id)
+    .fetch_one(&state.pool)
+    .await.map_err(|e|e.to_string())?;
+    Ok(saved)
 }
 
 pub async fn refresh_post_status(
@@ -530,4 +538,18 @@ pub async fn creator_shop_products(
     .await
     .map_err(|e| ApiError::bad(e.to_string()))?;
     Ok(ok(v))
+}
+
+#[cfg(test)]
+mod publish_status_tests {
+    use super::*;
+    #[test]
+    fn reads_platform_video_post_status_without_treating_api_success_as_publication() {
+        assert_eq!(publishing_status(&json!({"video":{"id":"123","post_status":"SUCCESS"}})),"success");
+        assert_eq!(publishing_status(&json!({"video":{"post_status":"FAIL"}})),"failed");
+        assert_eq!(publishing_status(&json!({"status":"SUCCESS","video":{"post_status":"PROCESSING"}})),"processing");
+        assert_eq!(publishing_status(&json!({"code":0,"message":"Success"})),"processing");
+        assert_eq!(publishing_status(&json!({"status":"PUBLISHED"})),"success");
+        assert_eq!(publishing_status(&json!({"video":{"post_status":"UNKNOWN"}})),"processing");
+    }
 }

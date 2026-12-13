@@ -1,9 +1,8 @@
 import { PeopleLibrary } from '../StudioPeople';
 import { TemplateLibrary,templateClip,type Template } from '../StudioTemplates';
 import { rankedAccounts,personFor,type DailyAccounts,type Person } from '../studioCasting';
-import { loadOriginal } from '../StudioVideo';
-import { prepareReference } from '../referenceVideo';
-import { saveBoard } from '../studioBoard';
+import { startReference, watchReference, jobLabel } from '../referenceJobs';
+import { ReferenceJobs } from '../ReferenceTaskList';
 import { PotentialContent, clipFor } from '../PotentialContent';
 import { root as trendsRoot, send as trendSend, workUrl, type Work, type Adoption } from '../potential';
 import { AccountPicker, businessOption, creatorOption } from '../AccountPicker';
@@ -309,11 +308,9 @@ function Studio({library,setLibrary,setEditorBusy,product,traffic,accounts,shops
         setRemixNotice('正在提取全片分镜…');
         if(linked?.archived)source=await video.ensureBoard(linked);
         else if(remixSource.ref){
-          const signal=AbortSignal.timeout(120000);
-          const ref=remixSource.ref;
-          const {file}=await loadOriginal({key:'original',reference:ref,kind:'video',url:ref.url},undefined,signal,setRemixNotice);
-          const archived=await prepareReference(file,video.referenceCap||15,signal,setRemixNotice);
-          await saveBoard(file,archived.id,signal);
+          const signal=AbortSignal.timeout(1200000);
+          const job=await startReference({reference:remixSource.ref,objectId:remixSource.ref.boardId},video.referenceCap||15,signal);
+          const archived=await watchReference(job,signal,(task,connection)=>setRemixNotice(connection || jobLabel(task)));
           source=archived.id;
         }
       }
@@ -498,6 +495,7 @@ function Studio({library,setLibrary,setEditorBusy,product,traffic,accounts,shops
               <button type="button" className="btn small" onClick={()=>setLibrary('people')}>{person?'更换人物':'选择人物'}</button>
             </div>
             {video.mode && video.mode!=='text' && <VideoMaterials productImages={!traffic} key={video.id+video.mode} v={video}/>}
+            <ReferenceJobs disabled={locked} onRetry={id=>video.setDraft(items=>items?.map(a=>a.job?.id===id?{...a,failedCap:undefined,lookupError:undefined}:a)??null)} onUse={(result,title)=>remix({url:result.url,embedded:false,title,image:'',boardId:result.id})}/>
             <div className="studio-generation-bar">
               {catalogSource==='presets' && configured && <small className="muted">尚未取得此网关的模型目录，当前显示预设。</small>}
               {taskId && <StatusBadge status={task?.status || 'queued'}/>}
