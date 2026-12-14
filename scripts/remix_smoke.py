@@ -8,10 +8,10 @@ def run(tenant, sql):
     ids = ','.join(f"'{value}'" for value in (recent, waiting, grace, expired, scheduled))
     try:
         for task, minutes in [(recent, 10), (waiting, 119), (grace, 121), (expired, 123)]:
-            sql(f"INSERT INTO ai_tasks(id,tenant_id,kind,model,status,remix_stage,updated_at) "
-                f"VALUES('{task}','{tenant}','video','ci-only','running','smart',now()-interval '{minutes} minutes')")
-        sql(f"INSERT INTO ai_tasks(id,tenant_id,kind,model,status,remix_stage,remix_due,updated_at) "
-            f"VALUES('{scheduled}','{tenant}','video','ci-only','queued','smart',now()+interval '1 day',now()-interval '3 hours')")
+            sql(f"INSERT INTO ai_tasks(id,tenant_id,kind,model,status,remix_stage,studio_input,updated_at) "
+                f"VALUES('{task}','{tenant}','video','ci-only','running','smart','{{}}'::jsonb,now()-interval '{minutes} minutes')")
+        sql(f"INSERT INTO ai_tasks(id,tenant_id,kind,model,status,remix_stage,studio_input,remix_due,updated_at) "
+            f"VALUES('{scheduled}','{tenant}','video','ci-only','queued','smart','{{}}'::jsonb,now()+interval '1 day',now()-interval '3 hours')")
         for _ in range(40):
             if sql(f"SELECT status FROM ai_tasks WHERE id='{expired}'") == 'failed':
                 break

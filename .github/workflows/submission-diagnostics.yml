@@ -35,10 +35,11 @@ jobs:
           SELECT status,remix_stage,gateway_task_id IS NOT NULL AS has_upstream_id,
             remix_due IS NOT NULL AS scheduled,
             round(extract(epoch FROM updated_at-created_at)) AS elapsed_seconds,
-            CASE WHEN error LIKE '%???%' THEN 'submission_unconfirmed'
+            round(extract(epoch FROM now()-created_at)/60) AS age_minutes,
+            CASE WHEN error LIKE '%未确认%' THEN 'submission_unconfirmed'
               WHEN error LIKE '%504%' THEN 'gateway_504'
-              WHEN error LIKE '%????%' THEN 'request_failed'
-              WHEN error LIKE '%??%' THEN 'timeout'
+              WHEN error LIKE '%请求失败%' THEN 'request_failed'
+              WHEN error LIKE '%超时%' THEN 'timeout'
               WHEN error IS NULL THEN 'none' ELSE 'other' END AS error_kind
           FROM ai_tasks WHERE studio_input IS NOT NULL AND work_deleted_at IS NULL
             AND updated_at>now()-interval '24 hours'

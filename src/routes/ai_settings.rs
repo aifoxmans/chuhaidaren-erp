@@ -90,6 +90,7 @@ pub async fn list_tasks(State(state): State<AppState>, user: AuthUser, Query(q):
         "items": rows.iter().map(|r| json!({
             "id": r.0, "kind": r.1, "model": r.2, "gateway_task_id": r.3, "status": r.4,
             "input_ref": r.5, "result_url": r.6, "error": r.7, "created_at": r.8, "studio_input":r.9,"remix_stage":r.10,"remix_error":r.11,
+            "submission_uncertain": r.3.is_none() && r.4 == "failed" && r.7.as_deref().is_some_and(ai::submission_uncertain),
         })).collect::<Vec<_>>()
     })))
 }

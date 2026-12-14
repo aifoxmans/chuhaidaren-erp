@@ -187,7 +187,7 @@ pub async fn recover(
 }
 
 async fn next(s: &AppState) -> ApiResult<bool> {
-    let row:Option<(Uuid,Uuid,String,Value)>=sqlx::query_as("UPDATE ai_tasks SET remix_due=NULL,status='running',updated_at=now()
+    let row:Option<(Uuid,Uuid,Option<String>,Value)>=sqlx::query_as("UPDATE ai_tasks SET remix_due=NULL,status='running',updated_at=now()
         WHERE id=(SELECT id FROM ai_tasks WHERE remix_due<=now() AND status='queued' AND work_deleted_at IS NULL
         ORDER BY remix_due FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,tenant_id,remix_stage,studio_input")
         .fetch_optional(&s.pool).await?;
@@ -196,12 +196,17 @@ async fn next(s: &AppState) -> ApiResult<bool> {
     };
     let result = tokio::time::timeout(
         REMIX_TIMEOUT,
-        studio::run_remix(s, tenant, input, stage == "smart"),
+        studio::run_remix(s, tenant, input, stage.as_deref() == Some("smart")),
     )
     .await;
     let (remote, error) = match result {
         Ok(Ok(remote)) => (Some(remote), None),
-        Ok(Err(e)) => (None, Some(e.msg)),
+        Ok(Err(e)) => {
+            if stage.as_deref() == Some("original") && recover(s, id, None, &e.msg).await? {
+                return Ok(true);
+            }
+            (None, Some(e.msg))
+        },
         Err(_) => (
             None,
             Some("复刻等待超过 2 小时，提交结果未确认，请先核对上游任务".to_owned()),
@@ -214,19 +219,24 @@ async fn next(s: &AppState) -> ApiResult<bool> {
 }
 
 pub fn spawn(s: AppState) {
-    tokio::spawn(async move {
-        loop {
-            let _=sqlx::query("UPDATE ai_tasks SET status='failed',error='提交结果未确认，请先核对上游任务',updated_at=now()
-                WHERE remix_stage IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL AND updated_at<now()-make_interval(secs=>$1)")
-                .bind(REMIX_STALE_AFTER.as_secs_f64()).execute(&s.pool).await;
-            match next(&s).await {
-                Ok(true) => continue,
-                Err(e) => tracing::warn!("remix worker: {}", e.msg),
-                _ => {}
+    // Only network submission runs here; FFmpeg remains in its isolated worker.
+    // Bound concurrency so one slow acknowledgement cannot block every creator.
+    for _ in 0..2 {
+        let s = s.clone();
+        tokio::spawn(async move {
+            loop {
+                let _=sqlx::query("UPDATE ai_tasks SET status='failed',error='提交结果未确认，请先核对上游任务',updated_at=now()
+                    WHERE studio_input IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL AND updated_at<now()-make_interval(secs=>$1)")
+                    .bind(REMIX_STALE_AFTER.as_secs_f64()).execute(&s.pool).await;
+                match next(&s).await {
+                    Ok(true) => continue,
+                    Err(e) => tracing::warn!("remix worker: {}", e.msg),
+                    _ => {}
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -249,5 +259,6 @@ mod tests {
             None
         );
         assert_eq!(recovery("original", "文字违规"), None);
+        assert_eq!(recovery("original", "提交结果未确认（上游 HTTP 504），请先核对上游任务"), None);
     }
 }

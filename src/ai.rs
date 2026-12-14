@@ -301,6 +301,14 @@ pub fn extract_chat_content(v: &Value) -> Option<String> {
 
 /// Submit an async task (image via /v1/responses, video via /v1/videos).
 /// Returns the gateway task id.
+pub fn submission_uncertain(message: &str) -> bool {
+    message.contains("提交结果未确认")
+}
+
+fn unconfirmed_submission(detail: &str) -> ApiError {
+    ApiError::bad(format!("提交结果未确认（{detail}），请先核对上游任务，勿重复提交"))
+}
+
 pub async fn submit_task(
     state: &AppState,
     s: &AiSettings,
@@ -316,9 +324,17 @@ pub async fn submit_task(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| ApiError::bad(format!("AI 网关请求失败: {e}")))?;
-    let v = gateway_json(resp, &s.api_key).await?;
-    extract_task_id(&v).ok_or_else(|| ApiError::bad("AI 网关响应缺少任务 id"))
+        .map_err(|_| unconfirmed_submission("上游连接中断或未响应"))?;
+    // A proxy/server failure does not prove that the generation was rejected.
+    // Never automatically replay a request whose acknowledgement was lost.
+    if resp.status().is_server_error() || resp.status() == reqwest::StatusCode::REQUEST_TIMEOUT {
+        return Err(unconfirmed_submission(&format!("上游 HTTP {}", resp.status().as_u16())));
+    }
+    let successful = resp.status().is_success();
+    let v = gateway_json(resp, &s.api_key).await.map_err(|error| {
+        if successful { unconfirmed_submission("上游响应无法解析") } else { error }
+    })?;
+    extract_task_id(&v).ok_or_else(|| unconfirmed_submission("上游响应缺少任务 ID"))
 }
 
 pub fn extract_task_id(v: &Value) -> Option<String> {

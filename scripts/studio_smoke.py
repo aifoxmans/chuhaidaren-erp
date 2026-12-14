@@ -14,6 +14,25 @@ from uuid import uuid4
 
 
 def run(base, request, sql, tenant, token, other_token, product):
+    raw_request = request
+
+    def wait_submission(task_id):
+        for _ in range(200):
+            row = json.loads(sql(f"SELECT json_build_object('status',status,'remote',gateway_task_id,'error',error)::text FROM ai_tasks WHERE id='{task_id}'"))
+            if row['remote'] or row['status']=='failed':
+                return row
+            time.sleep(.05)
+        raise AssertionError('Submission worker did not save its outcome')
+
+    def request(path, method='GET', data=None, token=None):
+        result = raw_request(path, method, data, token)
+        if path == '/api/ai/videos' and method == 'POST' and result[0] == 200:
+            wait_submission(result[1]['data']['id'])
+        return result
+
+    submission_gate = threading.Event()
+    submission_started = threading.Event()
+    submission_gate.set()
     calls = []
     catalog_gate = threading.Event()
     catalog_gate.set()
@@ -66,6 +85,11 @@ def run(base, request, sql, tenant, token, other_token, product):
                 return self.reply({'id':'ci-copy-picture','status':'queued'})
             if path == '/v1/videos':
                 video_request = json.loads(body)
+                if video_request['prompt'].endswith('CI delayed acknowledgement'):
+                    submission_started.set()
+                    submission_gate.wait(timeout=10)
+                if video_request['prompt'].endswith('CI ambiguous 504'):
+                    return self.reply({'message':'fixture upstream timeout'},504)
                 if not all(isinstance(url, str) for url in video_request.get('images', [])):
                     return self.reply({'code': 'invalid_json', 'message': 'images must contain URL strings'}, 400)
                 if video_request['prompt'].endswith('CI gateway rejection'):
@@ -275,6 +299,34 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert profile['durations'] == list(range(5, 31))
         job = str(uuid4())
         generation = {'request_id': job, 'product_id': product, 'prompt': 'Product demo', 'ratio': '9:16', 'duration': 5, 'resolution': '720p'}
+        delayed = {**generation,'request_id':str(uuid4()),'prompt':'CI delayed acknowledgement'}
+        submission_gate.clear()
+        try:
+            started = time.monotonic()
+            accepted = raw_request('/api/ai/videos','POST',delayed,token)
+            assert accepted[0] == 200 and time.monotonic()-started < 3, accepted
+            assert submission_started.wait(5), 'Worker never claimed queued submission'
+            assert raw_request('/api/ai/videos','POST',delayed,token)[1]['data']['id'] == delayed['request_id']
+            rows = raw_request('/api/ai/tasks?studio=true',token=token)[1]['data']['items']
+            current = next(row for row in rows if row['id']==delayed['request_id'])
+            assert current['status']=='running' and not current['gateway_task_id']
+            assert not any(row['id']==delayed['request_id'] for row in raw_request('/api/ai/tasks?studio=true',token=other_token)[1]['data']['items'])
+            assert raw_request('/health')[0] == 200
+        finally:
+            submission_gate.set()
+        assert wait_submission(delayed['request_id'])['remote']=='ai-123'
+        assert len([body for path,body in calls if path=='/v1/videos' and json.loads(body)['prompt'].endswith('CI delayed acknowledgement')]) == 1
+        ambiguous = {**generation,'request_id':str(uuid4()),'prompt':'CI ambiguous 504'}
+        assert request('/api/ai/videos','POST',ambiguous,token)[0] == 200
+        assert request('/api/ai/videos','POST',ambiguous,token)[0] == 200
+        rows = request('/api/ai/tasks?studio=true',token=token)[1]['data']['items']
+        current = next(row for row in rows if row['id']==ambiguous['request_id'])
+        assert current['submission_uncertain'] and not current['gateway_task_id'] and '504' in current['error']
+        assert len([body for path,body in calls if path=='/v1/videos' and json.loads(body)['prompt'].endswith('CI ambiguous 504')]) == 1
+        # Keep subsequent catalog/history fixtures independent of these two tasks.
+        sql(f"DELETE FROM ai_tasks WHERE id IN ('{delayed['request_id']}','{ambiguous['request_id']}')")
+        calls[:] = [(path,body) for path,body in calls if path!='/v1/videos']
+        print('PASS: early submission acknowledgement, tenant isolation, eventual upstream ID and no replay after 504')
         assert request('/api/ai/videos', 'POST', generation, token)[1]['data']['id'] == job
         assert request('/api/ai/videos', 'POST', generation, token)[0] == 200
         assert len([p for p, _ in calls if p == '/v1/videos']) == 1
@@ -485,13 +537,16 @@ def run(base, request, sql, tenant, token, other_token, product):
         assert request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'duration':4},token)[0] == 400
         assert request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'duration':31},token)[0] == 400
         assert len(calls) == before, 'Invalid Muse requests reached the gateway'
-        status, error = request('/api/ai/videos','POST',{**muse,'request_id':str(uuid4()),'prompt':'CI nested Muse rejection'},token)
-        assert status == 400 and '最多支持 3 张参考图片' in error['msg'] and 'fixture-request' in error['msg'] and '{' not in error['msg'], error
+        nested = {**muse,'request_id':str(uuid4()),'prompt':'CI nested Muse rejection'}
+        assert request('/api/ai/videos','POST',nested,token)[0] == 200
+        error = wait_submission(nested['request_id'])['error']
+        assert '最多支持 3 张参考图片' in error and 'fixture-request' in error and '{' not in error, error
         rejected = {**muse, 'request_id':str(uuid4()), 'prompt':'CI gateway rejection'}
-        status, error = request('/api/ai/videos', 'POST', rejected, token)
-        assert status == 400 and 'Unsupported video parameter' in error['msg'], error
+        assert request('/api/ai/videos', 'POST', rejected, token)[0] == 200
+        error = wait_submission(rejected['request_id'])['error']
+        assert 'Unsupported video parameter' in error, error
         failed = request('/api/ai/tasks?product_id='+product+'&studio=true', token=token)[1]['data']['items']
-        assert any(row['id']==rejected['request_id'] and row['status']=='failed' and row['error']==error['msg'] for row in failed)
+        assert any(row['id']==rejected['request_id'] and row['status']=='failed' and row['error']==error and not row['submission_uncertain'] for row in failed)
         photo = bytes.fromhex('89504e470d0a1a0a') + b'ci'
         asset_job = {**custom, 'request_id':str(uuid4()), 'model':'muse-video', 'duration':5, 'assets':[{'kind':'image', 'url':'upload:0'}]}
         def with_file(meta, data):
@@ -499,6 +554,7 @@ def run(base, request, sql, tenant, token, other_token, product):
                                            '-F','file-0=@-;filename=ci.png;type=image/png',base+'/api/ai/videos/with-files'],input=data)
             return json.loads(raw)
         assert with_file(asset_job,photo)['code'] == 0
+        wait_submission(asset_job['request_id'])
         media_url = json.loads(calls[-1][1])['images'][0]
         assert subprocess.check_output(['curl','-fsS',base+urlsplit(media_url).path]) == photo
         before = len(calls)

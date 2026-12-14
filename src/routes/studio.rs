@@ -321,7 +321,7 @@ async fn generate_task(
     let mut tx = state.pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO ai_tasks (id,tenant_id,kind,model,input_ref,status,studio_input,remix_stage,remix_due)
-        VALUES ($1,$2,'video',$3,$4,'queued',$5,$6,CASE WHEN $6='smart' THEN now() END) ON CONFLICT(id) DO NOTHING",
+        VALUES ($1,$2,'video',$3,$4,'queued',$5,$6,now()) ON CONFLICT(id) DO NOTHING",
     )
     .bind(id)
     .bind(user.tenant_id)
@@ -353,31 +353,8 @@ async fn generate_task(
         .await?;
     }
     tx.commit().await?;
-    if stage == Some("smart") {
-        return Ok(ok(json!({"id":id})));
-    }
-    match ai::submit_task(state, &settings, "video", payload).await {
-        Ok(remote) => {
-            sqlx::query("UPDATE ai_tasks SET gateway_task_id=$2, updated_at=now() WHERE id=$1")
-                .bind(id)
-                .bind(remote)
-                .execute(&state.pool)
-                .await?;
-        }
-        Err(e) => {
-            if stage == Some("original") && super::remix::recover(state, id, None, &e.msg).await? {
-                return Ok(ok(json!({"id":id})));
-            }
-            sqlx::query(
-                "UPDATE ai_tasks SET status='failed',error=$2,updated_at=now() WHERE id=$1",
-            )
-            .bind(id)
-            .bind(&e.msg)
-            .execute(&state.pool)
-            .await?;
-            return Err(e);
-        }
-    }
+    // The committed queue owns submission. Browser/proxy disconnects cannot
+    // cancel upstream acknowledgement or cause a second submission.
     Ok(ok(json!({"id":id})))
 }
 

@@ -726,6 +726,7 @@ export interface OptimizeRecord {
 }
 
 export interface AiTask {
+  submission_uncertain?: boolean;
   remix_stage?:'original'|'smart'|'retry';
   remix_error?:string;
   studio_input?: VideoGeneration | null;

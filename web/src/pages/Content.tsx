@@ -297,6 +297,7 @@ function Studio({library,setLibrary,setEditorBusy,product,traffic,accounts,shops
     setRemixNotice('');
   }
   async function generate() {
+    if(task?.submission_uncertain){setMaterialError('上次提交结果尚未确认，请先核对上游任务，勿重复提交。');return;}
     if((!traffic && !product) || !prompt.trim()){setMaterialError(traffic?'请填写视频脚本。':'请先选择商品并填写视频脚本。');return;}
     if(!video.profile || !video.mode){setMaterialError('请选择可用的视频模型。');return;}
     if(pendingSource || missingEdit || !!video.missingMinimum || needsMaterial || prompt.length>4000)return;
@@ -319,12 +320,14 @@ function Studio({library,setLibrary,setEditorBusy,product,traffic,accounts,shops
       const input = {person_id:person?.id,remix,...(trendIds.length?{trend_refs:trendIds}:{}),flow:traffic?'traffic' as const:'shoppable' as const,product_id:product?.id,prompt:prompt.trim(),model:video.upstream,mode:video.mode,ratio:video.ratio,resolution:video.resolution,duration:video.duration,
         assets:delivery.map((a,i)=>({kind:a.kind,url:a.archived?'studio-object:'+a.archived.id:a.file?'upload:'+i:a.url}))};
       const signature=JSON.stringify([input,delivery.map(a=>a.url)]);
-      const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed');
+      const lastAttemptFailed = tasks.some(t => t.id === genKey.current.id && t.status === 'failed' && !t.submission_uncertain);
       if(genKey.current.payload!==signature || lastAttemptFailed) genKey.current={payload:signature,id:crypto.randomUUID()};
       const metadata={...input,request_id:genKey.current.id};
       const form=new FormData();
       delivery.forEach((a,i)=>{if(a.file)form.append('file-'+i,a.file);});
       form.append('metadata',JSON.stringify(metadata));
+      // Keep the durable request ID selected even if the HTTP acknowledgement is lost.
+      setTaskId(metadata.request_id);
       const r=delivery.some(a=>a.file) ? await api.generateVideoWithFiles(form) : await api.generateVideo(metadata);
       setTaskId(r.id);await refresh();
       genKey.current.payload='';
@@ -498,17 +501,20 @@ function Studio({library,setLibrary,setEditorBusy,product,traffic,accounts,shops
             <ReferenceJobs disabled={locked} onRetry={id=>video.setDraft(items=>items?.map(a=>a.job?.id===id?{...a,failedCap:undefined,lookupError:undefined}:a)??null)} onUse={(result,title)=>remix({url:result.url,embedded:false,title,image:'',boardId:result.id})}/>
             <div className="studio-generation-bar">
               {catalogSource==='presets' && configured && <small className="muted">尚未取得此网关的模型目录，当前显示预设。</small>}
-              {taskId && <StatusBadge status={task?.status || 'queued'}/>}
+              {task?.submission_uncertain ? <small role="status">提交待核对</small> : taskId && <StatusBadge status={task?.status || 'queued'}/>}
               {task?.remix_stage&&<small>{task.remix_stage==='smart'?(task.remix_error?'原片失败，已转智能复刻':'智能复刻'):task.remix_stage==='retry'?'上游暂不可用，延迟重试':'原片复刻'}</small>}
               {missingEdit && <small id="studio-edit-images" role="status">请添加参考图后生成视频。</small>}
               {video.missingMinimum && <small id="studio-minimum-materials" role="status">请补充参考素材（{video.missingMinimum}）。</small>}
               {needsMaterial && !video.missingMinimum && <small id="studio-empty-materials" className="muted" role="status">请先添加{video.mode==='frames'?'首帧图片':'参考素材'}，再生成视频。</small>}
-              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || (!traffic && !product) || !prompt.trim() || prompt.length>4000 || generating || !!pendingSource || missingEdit || !!video.missingMinimum || needsMaterial}
+              <button className="btn teal" disabled={catalogSource==='presets' || !configured || !video.profile || (!traffic && !product) || !prompt.trim() || prompt.length>4000 || generating || task?.submission_uncertain || !!pendingSource || missingEdit || !!video.missingMinimum || needsMaterial}
                 aria-describedby={video.pending ? 'studio-missing-original' : video.missingEditImage ? 'studio-edit-images' : video.missingMinimum ? 'studio-minimum-materials' : needsMaterial ? 'studio-empty-materials' : undefined}
                 onClick={() => void generate()}>{busy === 'generate' ? '正在创建…' : '生成视频'}</button>
             </div>
             {!configured && <p className="studio-notice">请在 AI 设置中配置网关和 API Key。</p>}
             {task?.error && <ErrorBox message={task.error}/>}
+            {task?.submission_uncertain && <div className="studio-notice">确认上游没有创建任务后，可重新创建。
+              <button type="button" className="btn small" onClick={()=>{genKey.current={payload:'',id:crypto.randomUUID()};setTaskId('');setMaterialError('');}}>已核对，重新创建</button>
+            </div>}
             {task && finishedVideo(task) && <VideoPlayer post={archive} task={task}/>}
           </>}
 
