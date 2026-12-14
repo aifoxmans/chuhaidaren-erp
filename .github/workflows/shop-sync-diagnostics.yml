@@ -29,10 +29,14 @@ jobs:
           set -eu
           cd "$1"
           docker inspect --format 'running={{.State.Running}} oom={{.State.OOMKilled}} image={{.Config.Image}}' chuhaidaren-erp
+          docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' chuhaidaren-erp | grep -E '^SYNC_(ORDERS|PRODUCTS)_INTERVAL_MIN=' || true
           docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' postgres psql -U erp -d erp -v ON_ERROR_STOP=1 <<'SQL'
           SELECT status,count(*),count(*) FILTER(WHERE last_order_sync_at>now()-interval '30 minutes') AS recent_order_sync,
             count(*) FILTER(WHERE last_product_sync_at>now()-interval '2 hours') AS recent_product_sync
             FROM shops GROUP BY status;
+          SELECT count(*) AS eligible_shops FROM eligible_app_shops;
+          SELECT kind,status,count(*),min(created_at) AS oldest_created,min(started_at) AS oldest_started
+            FROM sync_jobs WHERE status IN ('pending','running') GROUP BY 1,2;
           SELECT to_jsonb(s)->>'webhook_status' AS subscriptions,count(*),
             count(*) FILTER(WHERE to_jsonb(s)->>'webhook_checked_at' IS NOT NULL) AS checked FROM shops s GROUP BY 1;
           SELECT event_type,signature_valid,processed,count(*) FROM webhook_events
