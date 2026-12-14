@@ -682,7 +682,6 @@ pub fn spawn(state: AppState) {
     });
 
     crate::routes::remix::spawn(state.clone());
-    crate::routes::reference_jobs::spawn(state.clone());
 
     // AI gateway async tasks (image/video): poll until terminal.
     let s6 = state.clone();

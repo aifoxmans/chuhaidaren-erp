@@ -19,6 +19,20 @@ use uuid::Uuid;
 const MAX_SOURCE: usize = 100 * 1024 * 1024;
 const MAX_RESULT: usize = 40 * 1024 * 1024;
 
+pub fn enabled() -> bool {
+    std::env::var("REFERENCE_PROCESSING_ENABLED").as_deref() == Ok("true")
+}
+fn require_enabled() -> ApiResult<()> {
+    if !enabled() {
+        return Err(ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "参考素材处理已暂停，已有任务与素材已保留，请稍后重试"));
+    }
+    Ok(())
+}
+fn availability(row: &mut Value) {
+    row["processing_paused"] = json!(!enabled() && row["status"] != "succeeded");
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Input {
     pub cap: f64,
@@ -51,6 +65,7 @@ pub async fn create(
     u: AuthUser,
     Json(input): Json<Input>,
 ) -> ApiResult<Json<Value>> {
+    require_enabled()?;
     input.validate()?;
     if input.object_id.is_none()
         && input.url.is_none()
@@ -96,6 +111,7 @@ pub async fn upload(
     Query(q): Query<Upload>,
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
+    require_enabled()?;
     if bytes.is_empty() || bytes.len() > MAX_SOURCE {
         return Err(ApiError::bad("原片大小须在 100 MiB 以内"));
     }
@@ -155,10 +171,11 @@ async fn owned(s: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<()> {
 const FIELDS: &str = "id,status,stage,progress,downloaded,total_bytes,error,input->>'title' AS title,input->'cap' AS cap,result_object,created_at,updated_at";
 pub async fn list(State(s): State<AppState>, u: AuthUser) -> ApiResult<Json<Value>> {
     let query=format!("SELECT to_jsonb(t) FROM (SELECT {FIELDS} FROM reference_jobs WHERE tenant_id=$1 ORDER BY updated_at DESC LIMIT 20) t");
-    let rows: Vec<Value> = sqlx::query_scalar(&query)
+    let mut rows: Vec<Value> = sqlx::query_scalar(&query)
         .bind(u.tenant_id)
         .fetch_all(&s.pool)
         .await?;
+    rows.iter_mut().for_each(availability);
     Ok(ok(rows))
 }
 pub async fn get(
@@ -179,6 +196,7 @@ pub async fn get(
         let result = super::reference_media::metadata(State(s), u, Path(object)).await?;
         row["result"] = result.0["data"].clone();
     }
+    availability(&mut row);
     Ok(ok(row))
 }
 pub async fn retry(
@@ -186,6 +204,7 @@ pub async fn retry(
     u: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    require_enabled()?;
     sqlx::query("UPDATE reference_jobs SET status='queued',stage='queued',progress=0,error=NULL,attempts=0,updated_at=now()
         WHERE tenant_id=$1 AND id=$2 AND status='failed'")
         .bind(u.tenant_id).bind(id).execute(&s.pool).await?;
@@ -227,12 +246,23 @@ fn io_error(_: std::io::Error) -> ApiError {
     ApiError::internal("素材处理临时文件读写失败")
 }
 async fn command(program: &str, args: &[String]) -> ApiResult<Vec<u8>> {
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    // These options precede -i, bounding the decoder as well as the encoder.
+    command.args(["-threads", "1", "-max_alloc", "67108864"]);
+    if program == "ffmpeg" {
+        command.args(["-filter_threads", "1", "-filter_complex_threads", "1"]);
+    }
+    let child = command
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
-        .output()
+        .spawn()
+        .map_err(|_| ApiError::internal("视频处理程序不可用，请检查服务镜像"))?;
+    let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output())
         .await
+        .map_err(|_| ApiError::bad("视频处理超时，任务已停止，请缩短原片后重试"))?
         .map_err(|_| ApiError::internal("视频处理程序不可用，请检查服务镜像"))?;
     if !output.status.success() {
         return Err(ApiError::bad(
@@ -265,6 +295,9 @@ fn video_info(value: &Value) -> ApiResult<Info> {
     if !duration.is_finite() || duration <= 0. || width <= 0 || height <= 0 {
         return Err(ApiError::bad("视频时长或画面无效"));
     }
+    if duration > 600. || width > 4096 || height > 4096 || i64::from(width) * i64::from(height) > 3840 * 2160 {
+        return Err(ApiError::bad("原片须在 10 分钟、4K 画面以内，请先压缩原片"));
+    }
     Ok(Info {
         duration,
         width,
@@ -280,8 +313,8 @@ async fn probe(path: &std::path::Path) -> ApiResult<Info> {
             "error",
             "-protocol_whitelist",
             "file,pipe",
-            "-show_streams",
-            "-show_format",
+            "-show_entries",
+            "format=duration:stream=codec_type,width,height",
             "-of",
             "json",
         ]
@@ -478,7 +511,7 @@ async fn process(s: &AppState, j: &Job) -> ApiResult<Uuid> {
             "-i".into(),
             original.to_string_lossy().into_owned(),
         ];
-        args.extend(["-t",&seconds.max(0.04).to_string(),"-map","0:v:0","-map","0:a:0?","-vf","scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2","-r","30","-c:v","libx264","-preset","fast","-threads","2","-pix_fmt","yuv420p","-b:v",&format!("{rate}k"),"-maxrate",&format!("{rate}k"),"-bufsize",&format!("{}k",rate*2),"-c:a","aac","-b:a","96k","-movflags","+faststart"].map(str::to_owned));
+        args.extend(["-t",&seconds.max(0.04).to_string(),"-map","0:v:0","-map","0:a:0?","-vf","scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2","-r","30","-c:v","libx264","-preset","fast","-threads","1","-pix_fmt","yuv420p","-b:v",&format!("{rate}k"),"-maxrate",&format!("{rate}k"),"-bufsize",&format!("{}k",rate*2),"-c:a","aac","-b:a","96k","-movflags","+faststart"].map(str::to_owned));
         args.push(output.to_string_lossy().into_owned());
         // Container and audio timestamps can exceed -t by a few frames.
         // Measure the actual result and compensate before submitting upstream.
@@ -523,7 +556,7 @@ async fn process(s: &AppState, j: &Job) -> ApiResult<Uuid> {
         "-frames:v",
         "1",
         "-threads",
-        "2",
+        "1",
         "-q:v",
         "3",
         sheet.to_str().unwrap(),
@@ -588,18 +621,15 @@ async fn next(s: &AppState) -> ApiResult<bool> {
     }
     Ok(true)
 }
-pub fn spawn(s: AppState) {
-    for _ in 0..2 {
-        let s = s.clone();
-        tokio::spawn(async move {
-            loop {
-                let _=sqlx::query("UPDATE reference_jobs SET status=CASE WHEN attempts<3 THEN 'queued' ELSE 'failed' END,error=CASE WHEN attempts<3 THEN NULL ELSE '服务中断次数过多，请重试' END,stage='queued',lease=NULL,lease_until=NULL,updated_at=now() WHERE status='running' AND lease_until<now()")
-                .execute(&s.pool).await;
-                if !matches!(next(&s).await, Ok(true)) {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-            }
-        });
+pub async fn run_worker(s: AppState) -> ApiResult<()> {
+    require_enabled()?;
+    loop {
+        // A crashed/OOM-killed attempt must never create a restart/retry loop.
+        sqlx::query("UPDATE reference_jobs SET status='failed',error='处理服务中断，任务已停止，请手动重试',lease=NULL,lease_until=NULL,updated_at=now() WHERE status='running' AND lease_until<now()")
+            .execute(&s.pool).await?;
+        if !matches!(next(&s).await, Ok(true)) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
 }
 
@@ -616,5 +646,11 @@ mod tests {
         let v=video_info(&json!({"streams":[{"codec_type":"video","width":1080,"height":1920},{"codec_type":"audio"}],"format":{"duration":"20.4"}})).unwrap();
         assert_eq!(v.duration, 20.4);
         assert!(v.audio);
+    }
+    #[test]
+    fn reject_unbounded_decoding_work() {
+        for (width, height, duration) in [(7680, 4320, "5"), (1920, 1080, "601")] {
+            assert!(video_info(&json!({"streams":[{"codec_type":"video","width":width,"height":height}],"format":{"duration":duration}})).is_err());
+        }
     }
 }

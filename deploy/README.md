@@ -10,6 +10,21 @@ Run #3 因此超时失败），所以部署走 TCR 中转，tag 形如
 
 Postgres 镜像使用阿里云深圳镜像 `registry.cn-shenzhen.aliyuncs.com/epur_tools/postgres:16`。
 
+## 素材处理暂停与资源保护
+
+素材处理默认暂停（`REFERENCE_PROCESSING_ENABLED=false`）。业务 API 不再执行视频任务；
+已有任务和已完成素材保留，暂停期间拒绝新增/重试处理。API 容器限制为 1 CPU、768 MiB 内存、128 个进程，禁用容器 swap。
+
+视频处理使用独立的 `--reference-worker` 进程和 Compose `reference-processing` profile：
+单任务、0.5 CPU、512 MiB 内存、32 个进程、192 MiB 临时空间，无自动重启。
+输入解码、滤镜、输出编码均单线程；单次媒体命令最多运行 180 秒，原片不超过 10 分钟、4K。
+中断的任务在租约到期后失败，必须手动重试，不会自动重跑。
+
+事故恢复时保持该 profile 关闭、处理开关为 false。需在 CI 完成隔离与资源验证，
+并检查主机剩余资源后再单独启用；不要仅修改开关便恢复排队任务。
+`production-docker.yml` 的 `build_only=true` 仅在 runner 构建并发布镜像，不连接生产服务器。
+紧急停服可运行 `emergency-stop.yml`，它只停止 ERP 容器并关闭自动重启，保留数据库。
+
 ## 1. 服务器初始化（root 跑一次）
 
 ```bash

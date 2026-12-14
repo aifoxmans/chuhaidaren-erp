@@ -14,12 +14,14 @@ export interface ReferenceJob {
   cap: number;
   result?: ArchivedVideo;
   result_object?: string;
+  processing_paused?: boolean;
 }
 export const referenceStages: Record<string, string> = {
   queued: '等待处理', download: '获取原片', inspect: '检查视频', source_store: '保存原片',
   transcode: '裁剪与压缩', frames: '提取全片分镜', store: '保存素材', done: '处理完成',
 };
 export function jobLabel(job: ReferenceJob) {
+  if (job.processing_paused) return '处理已暂停，任务已保留';
   const stage = referenceStages[job.stage] || '处理素材';
   if (job.status === 'failed') return stage + '失败';
   if (job.stage === 'download' && job.downloaded) {
@@ -57,6 +59,7 @@ export async function watchReference(job: ReferenceJob, signal: AbortSignal, upd
   for (;;) {
     signal.throwIfAborted();
     update(job);
+    if (job.processing_paused) throw Error('参考素材处理已暂停，已有任务与素材已保留，请稍后重试。');
     if (job.status === 'failed') throw Error(jobLabel(job) + '。' + (job.error || '请重试。'));
     if (job.status === 'succeeded' && job.result) return job.result;
     await pause(signal);

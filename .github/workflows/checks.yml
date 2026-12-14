@@ -33,10 +33,13 @@ jobs:
       JWT_SECRET: isolated-ci-test-secret-never-used-in-production
       BIND_ADDR: 127.0.0.1:8080
       ERP_BUSINESS_SMOKE: '1'
+      REFERENCE_PROCESSING_ENABLED: 'true'
       TIKTOK_BUSINESS_PROXY_URL: ''
       TZ: Asia/Taipei
     steps:
       - uses: actions/checkout@v4
+      - name: Production resource isolation regressions
+        run: python3 scripts/reference_resources_test.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

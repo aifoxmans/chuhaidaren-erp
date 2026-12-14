@@ -3,11 +3,32 @@ import json
 import time
 import urllib.request
 import urllib.error
+import os
+import subprocess
 from pathlib import Path
 from uuid import uuid4
 
 
 def run(base, request, sql, tenant, token, other_token):
+    # The API must leave jobs queued until a separate worker process starts.
+    status, created = request('/api/references/jobs', 'POST', dict(cap=3, url='https://127.0.0.1/private', title='Worker isolation'), token)
+    assert status == 200, (status, created)
+    job = created['data']['id']
+    time.sleep(3)
+    assert sql(f"SELECT status FROM reference_jobs WHERE id='{job}'") == 'queued', 'API must not execute video jobs'
+    binary = os.environ.get('ERP_TEST_BINARY', 'target/debug/chuhaidaren-erp')
+    paused = subprocess.run([binary, '--reference-worker'], env={**os.environ, 'REFERENCE_PROCESSING_ENABLED': 'false'}, capture_output=True, timeout=10)
+    assert paused.returncode != 0 and b'processing is paused' in paused.stderr, 'Paused worker must exit without claiming jobs'
+    with open('/tmp/erp-reference-worker.log', 'w') as log:
+        worker = subprocess.Popen([binary, '--reference-worker'], stdout=log, stderr=log)
+        try:
+            run_checks(base, request, sql, tenant, token, other_token)
+        finally:
+            worker.terminate()
+            worker.wait(timeout=10)
+
+
+def run_checks(base, request, sql, tenant, token, other_token):
     def api(path, data=None, method=None, auth=token):
         status, result = request('/api/references/jobs' + path, method or ('POST' if data is not None else 'GET'), data, auth)
         assert status == 200, (status, result)
@@ -52,8 +73,13 @@ def run(base, request, sql, tenant, token, other_token):
         time.sleep(.2)
     assert row['status'] == 'failed' and row['stage'] == 'download'
     assert '127.0.0.1' not in row['error']
-    # Emulate a worker lost after claim. The expired lease must become runnable again.
+    # A crashed attempt must fail, never automatically repeat a resource spike.
     sql(f"UPDATE reference_jobs SET status='running',lease='{uuid4()}',lease_until=now()-interval '1 second',attempts=1,result_object=NULL WHERE id='{job['id']}'")
-    recovered = wait(job)
+    for _ in range(30):
+        interrupted = api('/' + job['id'])
+        if interrupted['status'] == 'failed': break
+        time.sleep(.2)
+    assert interrupted['status'] == 'failed', interrupted
+    recovered = wait(api('/' + job['id'] + '/retry', {}))
     assert recovered['result']['has_audio']
     print('PASS: reference upload, real FFmpeg, full storyboard, durable recovery, reuse and tenant isolation', flush=True)

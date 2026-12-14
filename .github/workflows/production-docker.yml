@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      build_only:
+        description: "Build and publish on the runner without touching production"
+        type: boolean
+        default: false
       deploy_existing_sha:
         description: "Deploy an already-mirrored TCR image by full commit SHA; leave empty to build"
         required: false
@@ -45,6 +49,13 @@ jobs:
         env:
           IMAGE_SHA: ${{ inputs.deploy_existing_sha }}
         run: '[[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+
+      - name: Reject incompatible build-only input
+        if: ${{ inputs.build_only }}
+        env:
+          EXISTING_SHA: ${{ inputs.deploy_existing_sha }}
+          ARCHIVE: ${{ inputs.deploy_via_ssh_archive }}
+        run: 'test -z "$EXISTING_SHA" && test "$ARCHIVE" != true'
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -104,7 +115,7 @@ jobs:
       # pushing the manifest to ccr.ccs.tencentyun.com (Run #5, 2026-11-23),
       # so the TCR copy is a separate, timeout-bounded step.
       - name: Mirror image to TCR
-        if: ${{ inputs.deploy_existing_sha == '' }}
+        if: ${{ inputs.deploy_existing_sha == '' && !inputs.build_only }}
         shell: bash
         env:
           TCR_IMAGE: ${{ secrets.TCR_REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/${{ secrets.TCR_REPOSITORY }}
@@ -117,6 +128,7 @@ jobs:
           timeout 40m docker push "${TCR_IMAGE}:${APP_TAG_PREFIX}-latest"
 
       - name: Configure SSH
+        if: ${{ !inputs.build_only }}
         shell: bash
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -179,6 +191,7 @@ jobs:
             'set -eu; IFS= read -r IMAGE_STAGE; IFS= read -r IMAGE_SHA; IFS= read -r IMAGE_ARTIFACT; IFS= read -r IMAGE_DIGEST; IFS= read -r IMAGE_TOKEN; export IMAGE_STAGE IMAGE_SHA IMAGE_ARTIFACT IMAGE_DIGEST IMAGE_TOKEN; exec python3 -'
 
       - name: Sync production compose file
+        if: ${{ !inputs.build_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -193,6 +206,7 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/docker-compose.yml"
 
       - name: Deploy via SSH
+        if: ${{ !inputs.build_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -292,7 +306,7 @@ jobs:
             'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r image_archive && IFS= read -r tcr_user && IFS= read -r tcr_password && if [ "$image_archive" != true ]; then printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null; fi && exec sh -s -- "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag" "$image_archive"'
 
       - name: Initialize TikTok account-holder application
-        if: ${{ inputs.deploy_existing_sha == '' }}
+        if: ${{ inputs.deploy_existing_sha == '' && !inputs.build_only }}
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}

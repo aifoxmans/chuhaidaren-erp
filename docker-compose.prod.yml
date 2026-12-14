@@ -23,11 +23,22 @@ services:
     image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-aifoxmans}/${IMAGE_NAME:-chuhaidaren-erp}:${IMAGE_TAG:-latest}
     container_name: chuhaidaren-erp
     restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       postgres:
         condition: service_healthy
-    environment:
+    environment: &api-environment
       DATABASE_URL: postgres://erp:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/erp
+      REFERENCE_PROCESSING_ENABLED: ${REFERENCE_PROCESSING_ENABLED:-false}
+      TOKIO_WORKER_THREADS: "2"
       BIND_ADDR: 0.0.0.0:8080
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       TIKTOK_APP_KEY: ${TIKTOK_APP_KEY:-6m09f6t09j5n3}
@@ -49,6 +60,33 @@ services:
       - "erp-egress:host-gateway"
     ports:
       - "127.0.0.1:8999:8080"
+
+  reference-worker:
+    profiles: ["reference-processing"]
+    image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-aifoxmans}/${IMAGE_NAME:-chuhaidaren-erp}:${IMAGE_TAG:-latest}
+    command: ["/app/chuhaidaren-erp", "--reference-worker"]
+    restart: "no"
+    init: true
+    cpus: "0.5"
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 32
+    tmpfs:
+      - /tmp:size=192m,noexec,nosuid,nodev
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      <<: *api-environment
+      TOKIO_WORKER_THREADS: "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "erp-egress:host-gateway"
 
 volumes:
   pgdata:

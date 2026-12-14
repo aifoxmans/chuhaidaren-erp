@@ -40,9 +40,13 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let config = Config::from_env();
+    let reference_worker = std::env::args().nth(1).as_deref() == Some("--reference-worker");
+    if reference_worker && !routes::reference_jobs::enabled() {
+        anyhow::bail!("Reference processing is paused; worker was not started");
+    }
     let business_http = routes::business::http_client(&routes::business::deployment_proxy_url())?;
     let pool = PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(if reference_worker { 3 } else { 10 })
         .connect(&config.database_url)
         .await?;
     let state = AppState {
@@ -53,6 +57,11 @@ async fn main() -> anyhow::Result<()> {
         business_http,
         business_proxy_cache: Default::default(),
     };
+    if reference_worker {
+        // Dedicated process: no HTTP listener, migrations or other business jobs.
+        return routes::reference_jobs::run_worker(state).await
+            .map_err(|error| anyhow::anyhow!("{}", error.msg));
+    }
     if std::env::args().nth(1).as_deref() == Some("--check-business-egress") {
         let client = if std::env::args().nth(2).as_deref() == Some("--deployment-default") {
             state.business_http.clone()
