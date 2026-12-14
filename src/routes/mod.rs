@@ -2,6 +2,7 @@ pub mod admin;
 pub mod business;
 pub mod reference_media;
 pub mod reference_jobs;
+mod reference_download;
 pub mod reference_resolver;
 pub mod reference_sources;
 pub mod potential;

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Stdio, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::process::Command;
 use uuid::Uuid;
 
 const MAX_SOURCE: usize = 100 * 1024 * 1024;
@@ -328,67 +328,11 @@ async fn probe(path: &std::path::Path) -> ApiResult<Info> {
 }
 
 async fn download(s: &AppState, j: &Job, raw: &str, path: &std::path::Path) -> ApiResult<()> {
-    let mut url = reqwest::Url::parse(raw).map_err(|_| ApiError::bad("视频链接无效"))?;
-    for _ in 0..5 {
-        // DNS and every redirect are checked before making a request.
-        let mut response = tokio::time::timeout(
-            Duration::from_secs(30),
-            studio::public_media_request(url.clone()).await?.send(),
-        )
-        .await
-        .map_err(|_| ApiError::bad("视频来源连接超时"))?
-        .map_err(|_| ApiError::bad("无法连接视频来源"))?;
-        if response.status().is_redirection() {
-            url = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| url.join(v).ok())
-                .ok_or_else(|| ApiError::bad("视频来源跳转无效"))?;
-            continue;
-        }
-        if !response.status().is_success() {
-            return Err(ApiError::bad(format!(
-                "视频来源返回 HTTP {}，请重试或更新原片",
-                response.status().as_u16()
-            )));
-        }
-        let total = response.content_length();
-        if total.is_some_and(|n| n > MAX_SOURCE as u64) {
-            return Err(ApiError::bad("原片超过 100 MiB"));
-        }
-        let mut file = tokio::fs::File::create(path).await.map_err(io_error)?;
-        let mut size = 0usize;
-        let mut reported = std::time::Instant::now();
-        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(45), response.chunk())
-            .await
-            .map_err(|_| ApiError::bad("下载原片长时间无新数据，请重试"))?
-            .map_err(|_| ApiError::bad("下载原片连接中断，请重试"))?
-        {
-            size += chunk.len();
-            if size > MAX_SOURCE {
-                return Err(ApiError::bad("原片超过 100 MiB"));
-            }
-            file.write_all(&chunk).await.map_err(io_error)?;
-            if reported.elapsed() >= Duration::from_secs(1) {
-                j.progress(
-                    s,
-                    "download",
-                    total
-                        .filter(|n| *n > 0)
-                        .map(|n| 10 + (size as u64 * 30 / n).min(30) as i32)
-                        .unwrap_or(10),
-                    size as i64,
-                    total.map(|n| n as i64),
-                )
-                .await?;
-                reported = std::time::Instant::now();
-            }
-        }
-        file.flush().await.map_err(io_error)?;
-        return Ok(());
-    }
-    Err(ApiError::bad("视频来源跳转次数过多"))
+    super::reference_download::download(raw, path, MAX_SOURCE as u64, studio::public_media_request, |p| async move {
+        j.progress(s, if p.reconnecting { "download_retry" } else { "download" },
+            p.total.filter(|n| *n > 0).map(|n| 10 + (p.downloaded * 30 / n).min(30) as i32).unwrap_or(10),
+            p.downloaded as i64, p.total.map(|n| n as i64)).await
+    }).await
 }
 
 async fn source(s: &AppState, j: &Job, path: &std::path::Path) -> ApiResult<()> {

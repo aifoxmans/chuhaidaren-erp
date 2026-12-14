@@ -17,14 +17,14 @@ export interface ReferenceJob {
   processing_paused?: boolean;
 }
 export const referenceStages: Record<string, string> = {
-  queued: '等待处理', download: '获取原片', inspect: '检查视频', source_store: '保存原片',
+  queued: '等待处理', download: '获取原片', download_retry: '重新连接原片', inspect: '检查视频', source_store: '保存原片',
   transcode: '裁剪与压缩', frames: '提取全片分镜', store: '保存素材', done: '处理完成',
 };
 export function jobLabel(job: ReferenceJob) {
   if (job.processing_paused) return '处理已暂停，任务已保留';
   const stage = referenceStages[job.stage] || '处理素材';
   if (job.status === 'failed') return stage + '失败';
-  if (job.stage === 'download' && job.downloaded) {
+  if ((job.stage === 'download' || job.stage === 'download_retry') && job.downloaded) {
     return stage + ' · ' + (job.downloaded / 1048576).toFixed(1) +
       (job.total_bytes ? ' / ' + (job.total_bytes / 1048576).toFixed(1) : '') + ' MiB';
   }

@@ -41,9 +41,11 @@ jobs:
             round(extract(epoch FROM updated_at-created_at)) AS elapsed_seconds,
             error
           FROM reference_jobs
-          WHERE status='failed' AND stage='download' AND input->>'cap'='120'
+          WHERE status='failed' AND stage IN ('download','download_retry') AND (input->>'cap')::numeric=120
             AND updated_at > now()-interval '24 hours'
           ORDER BY updated_at DESC LIMIT 3;
+          SELECT count(*) AS active_reference_tasks FROM reference_jobs
+            WHERE status='running' AND lease_until>now();
           COMMIT;
           SQL
           REMOTE
