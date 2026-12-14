@@ -1,0 +1,51 @@
+name: Emergency stop ERP workload
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-docker
+  cancel-in-progress: true
+
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 4
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/erp_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
+      - name: Stop only ERP API and video processes
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -euo pipefail
+          timeout 90s ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -o ConnectionAttempts=2 \
+            -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          timeout 10s docker update --restart=no chuhaidaren-erp
+          timeout 10s docker update --cpus=0.5 --pids-limit=128 chuhaidaren-erp || true
+          timeout 20s docker stop -t 3 chuhaidaren-erp || timeout 10s docker kill chuhaidaren-erp
+          echo 'ERP workload stopped; database and other services preserved'
+          uptime
+          free -m
+          df -h /
+          docker inspect --format 'running={{.State.Running}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}} restart={{.HostConfig.RestartPolicy.Name}}' chuhaidaren-erp
+          timeout 10s sh -c 'dmesg | tail -n 60' || true
+          REMOTE
