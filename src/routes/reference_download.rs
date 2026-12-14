@@ -362,6 +362,13 @@ mod tests {
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
             for response in responses {
+                let response = if response.to_ascii_lowercase().contains("\r\nconnection:") {
+                    response
+                } else {
+                    // This fixture closes every socket; advertise that rather
+                    // than racing reqwest's keep-alive connection pool.
+                    response.replacen("\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)
+                };
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut bytes = Vec::new();
                 while !bytes.ends_with(b"\r\n\r\n") {
@@ -492,7 +499,11 @@ mod tests {
             Some("NEW-CONTENT"),
         )
         .await;
-        assert!(requests[2].starts_with("get /new "));
+        assert!(
+            requests[2].starts_with("get /new "),
+            "{}",
+            requests[2].lines().next().unwrap()
+        );
         assert!(!requests[2].contains("range:"));
     }
 

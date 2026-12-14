@@ -39,7 +39,10 @@ jobs:
             input->>'cap' AS cap_seconds,
             CASE WHEN input->>'url' IS NOT NULL THEN 'direct' WHEN source_object IS NOT NULL THEN 'stored' ELSE 'resolved' END AS source_kind,
             round(extract(epoch FROM updated_at-created_at)) AS elapsed_seconds,
-            error
+            CASE WHEN error LIKE '%连接中断%' THEN 'connection_interrupted'
+              WHEN error LIKE '%超时%' THEN 'timeout'
+              WHEN error LIKE '%HTTP%' THEN 'upstream_http_error'
+              ELSE 'other' END AS error_kind
           FROM reference_jobs
           WHERE status='failed' AND stage IN ('download','download_retry') AND (input->>'cap')::numeric=120
             AND updated_at > now()-interval '24 hours'
