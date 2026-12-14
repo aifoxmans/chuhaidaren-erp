@@ -17,6 +17,6 @@ assert worker['command'][-1] == '--reference-worker'
 assert worker['profiles'] == ['reference-processing'] and not worker.get('ports')
 assert worker['restart'] == 'no'
 for service, memory, cpus, pids in [(api, 768 * 1024**2, 1, 128), (worker, 512 * 1024**2, .5, 32)]:
-    assert service['mem_limit'] == memory and service['memswap_limit'] == memory
+    assert int(service['mem_limit']) == memory and int(service['memswap_limit']) == memory
     assert float(service['cpus']) == cpus and service['pids_limit'] == pids
 print('PASS: paused defaults, isolated worker, CPU/memory/swap/PID limits')
