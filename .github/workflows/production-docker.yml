@@ -23,6 +23,10 @@ on:
         description: "Transfer a prebuilt GHCR image through SSH when registry mirroring is slow (requires existing SHA)"
         type: boolean
         default: false
+      restart_unconfirmed_submissions:
+        description: "Explicitly authorized restart: retain unconfirmed submissions without replaying them"
+        type: boolean
+        default: false
       existing_artifact_id:
         description: "Resume a previously exported image artifact (requires its digest)"
         type: string
@@ -240,6 +244,7 @@ jobs:
           IMAGE_NAMESPACE: ${{ inputs.deploy_via_ssh_archive && github.repository_owner || secrets.TCR_NAMESPACE }}
           IMAGE_NAME: ${{ inputs.deploy_via_ssh_archive && 'chuhaidaren-erp' || secrets.TCR_REPOSITORY }}
           IMAGE_ARCHIVE: ${{ inputs.deploy_via_ssh_archive && 'true' || 'false' }}
+          RESTART_UNCONFIRMED: ${{ inputs.restart_unconfirmed_submissions && 'true' || 'false' }}
           IMAGE_SHA: ${{ inputs.deploy_existing_sha || github.sha }}
           TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
           TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
@@ -258,6 +263,7 @@ jobs:
             printf '%s\n' "$IMAGE_NAME"
             printf '%s\n' "$IMAGE_TAG"
             printf '%s\n' "$IMAGE_ARCHIVE"
+            printf '%s\n' "$RESTART_UNCONFIRMED"
             printf '%s\n' "$TCR_USERNAME"
             printf '%s' "$TCR_PASSWORD"
             printf '\n'
@@ -269,7 +275,8 @@ jobs:
             IMAGE_NAME=$4
             IMAGE_TAG=$5
             IMAGE_ARCHIVE=$6
-            # The wrapper has already used stdin lines 7-8 (TCR credentials)
+            RESTART_UNCONFIRMED=$7
+            # The wrapper has already used stdin lines 8-9 (TCR credentials)
             # for `docker login` on the server before exec'ing this script.
             cd "$DEPLOY_PATH"
             test -f docker-compose.yml
@@ -304,8 +311,14 @@ jobs:
             active_remix=$(docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=3000' postgres \
               psql -X -At -v ON_ERROR_STOP=1 -U erp -d erp -c "SELECT count(*) FROM ai_tasks WHERE studio_input IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL AND updated_at>=now()-interval '122 minutes'" </dev/null)
             if [ "$active_remix" != 0 ]; then
-              echo 'Remix submissions are active; deployment deferred before container changes'
-              exit 1
+              if [ "$RESTART_UNCONFIRMED" != true ]; then
+                echo 'Remix submissions are active; deployment deferred before container changes'
+                exit 1
+              fi
+              echo 'Authorized restart: retaining unconfirmed submissions without replay'
+              docker compose stop api
+              docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U erp -d erp \
+                -c "UPDATE ai_tasks SET status='failed',error='服务重启，提交结果未确认，请先核对上游任务，勿重复提交',updated_at=now() WHERE studio_input IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL" </dev/null
             fi
             docker compose up -d --remove-orphans --pull never
 
@@ -349,7 +362,7 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=4 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r image_archive && IFS= read -r tcr_user && IFS= read -r tcr_password && if [ "$image_archive" != true ]; then printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null; fi && remote_script=$(mktemp) && cat > "$remote_script" && sh "$remote_script" "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag" "$image_archive" </dev/null; result=$?; if [ -n "${remote_script:-}" ]; then rm -f -- "$remote_script"; fi; exit "$result"'
+            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r image_archive && IFS= read -r restart_unconfirmed && IFS= read -r tcr_user && IFS= read -r tcr_password && if [ "$image_archive" != true ]; then printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null; fi && remote_script=$(mktemp) && cat > "$remote_script" && sh "$remote_script" "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag" "$image_archive" "$restart_unconfirmed" </dev/null; result=$?; if [ -n "${remote_script:-}" ]; then rm -f -- "$remote_script"; fi; exit "$result"'
 
       - name: Initialize TikTok account-holder application
         if: ${{ inputs.deploy_existing_sha == '' && !inputs.build_only }}
