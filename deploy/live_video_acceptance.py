@@ -101,8 +101,8 @@ def main():
     payload = copy.deepcopy(source['studio_input'])
     if payload.get('remix', {}).get('smart') is not False:
         fail('source_is_not_original_replication')
-    if not payload.get('product_id') or not payload.get('person_id'):
-        fail('source_product_or_person_missing')
+    # Missing optional bindings are part of the source input too. Preserve them
+    # rather than inventing a product/person for the user's existing content.
 
     if state is None:
         catalog = api('/api/ai/video-models?cached_only=true')
@@ -131,7 +131,9 @@ def main():
 
     save()
     print(json.dumps(dict(test_id=task_id, model=source['model'], duration=state['duration'],
-                         same_source=True, same_product=True, same_person=True)), flush=True)
+                         same_source=True, same_product=True, same_person=True,
+                         product_bound=bool(payload.get('product_id')),
+                         person_bound=bool(payload.get('person_id')))), flush=True)
 
     def status():
         raw = sql(f"SELECT json_build_object('status',status,'has_upstream_id',gateway_task_id IS NOT NULL,'remix_stage',remix_stage,'result_available',result_url IS NOT NULL,'has_error',error IS NOT NULL,'unconfirmed',coalesce(position(chr(26410)||chr(30830)||chr(35748) in error)>0,false)) FROM ai_tasks WHERE id='{task_id}' AND tenant_id='{tenant}'")

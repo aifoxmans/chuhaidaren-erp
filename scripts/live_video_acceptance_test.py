@@ -88,6 +88,12 @@ class AcceptanceTest(unittest.TestCase):
             self.run_mode('submit')
         self.assertEqual(self.posts, 1)
 
+    def test_optional_person_binding_is_preserved_without_invention(self):
+        self.source['studio_input']['person_id'] = None
+        self.run_mode('inspect')
+        self.run_mode('submit')
+        self.assertEqual(self.posts, 1)
+
 
 if __name__ == '__main__':
     unittest.main()
