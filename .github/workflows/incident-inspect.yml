@@ -39,6 +39,17 @@ jobs:
           docker logs --tail 30 chuhaidaren-erp 2>&1 | grep -Eo 'migration [0-9]+ was previously applied but is missing in the resolved migrations|out of memory|memory allocation[^[:cntrl:]]*' || true
           timeout 10s docker compose exec -T postgres psql -U erp -d erp -c 'SELECT status,stage,count(*) FROM reference_jobs GROUP BY status,stage ORDER BY status,stage;' || true
           timeout 10s sh -c 'sudo -n journalctl -k -b -1 --no-pager 2>/dev/null | grep -Ei "out of memory|oom-kill|killed process|soft lockup|blocked for more than|nf_conntrack" | tail -n 25' || true
+          # Read only bounded tails of kernel logs; never install tools on the host.
+          image=$(docker inspect --format '{{.Config.Image}}' chuhaidaren-erp)
+          timeout 20s docker run --rm --pull never --network none --read-only \
+            --memory=64m --memory-swap=64m --cpus=0.2 --pids-limit=16 \
+            --entrypoint sh --mount type=bind,src=/var/log,dst=/host-logs,readonly "$image" -c '
+            for log in /host-logs/messages /host-logs/kern.log /host-logs/syslog; do
+              if [ -f "$log" ]; then
+                echo "Bounded kernel evidence: $log"
+                tail -c 5242880 "$log" | grep -Ei "out of memory|oom-kill|killed process|soft lockup|blocked for more than" | tail -n 20
+              fi
+            done' || true
           REMOTE
           } | timeout 80s ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
