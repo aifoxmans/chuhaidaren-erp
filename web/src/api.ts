@@ -65,6 +65,9 @@ export interface Shop {
   status: string;
   authorized_at: string | null;
   token_expires_at: string | null;
+  webhook_status?: string;
+  webhook_error?: string | null;
+  webhook_checked_at?: string | null;
 }
 
 export interface Creator {
@@ -357,6 +360,10 @@ export interface WebhookEvent {
   shop_id_external: string | null;
   signature_valid: boolean;
   processed: boolean;
+  sync_status: string | null;
+  attempts: number;
+  error: string | null;
+  next_attempt_at: string | null;
   payload: unknown;
   created_at: string;
 }

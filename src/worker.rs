@@ -59,7 +59,7 @@ pub async fn refresh_shop(state: &AppState, tenant_id: Uuid, shop_id: Uuid) -> R
     Ok(())
 }
 
-async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp, String, String, Uuid, Uuid)> {
+pub(crate) async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp, String, String, Uuid, Uuid)> {
     let row: Option<(Option<Uuid>, Uuid)> = sqlx::query_as("SELECT platform_app_id, tenant_id FROM shops WHERE id = $1")
         .bind(shop_id)
         .fetch_optional(&state.pool)
@@ -71,7 +71,7 @@ async fn shop_ctx(state: &AppState, shop_id: Uuid) -> Result<(tiktok::TikTokApp,
     Ok((app, access_token, cipher, tenant_id, app_id))
 }
 
-fn log_ctx(state: &AppState, tenant_id: Uuid, shop_id: Uuid, app_id: Uuid, trigger: &str) -> tiktok::ApiLogCtx {
+pub(crate) fn log_ctx(state: &AppState, tenant_id: Uuid, shop_id: Uuid, app_id: Uuid, trigger: &str) -> tiktok::ApiLogCtx {
     let trigger: &'static str = match trigger {
         "scheduled" => "scheduled",
         "webhook" => "webhook",
@@ -129,190 +129,11 @@ async fn sync_products(state: &AppState, _job_id: Uuid, shop_id: Uuid, trigger: 
             if pid.is_empty() {
                 continue;
             }
-            let title = p.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            // The search payload carries no usable images / sales attributes
-            // for this shop (verified in production: main_image_url stored
-            // empty). Enrich from the product detail endpoint, best-effort.
-            let full: Value = match tiktok::get_product_detail(&state.http, &app, &token, &cipher, &pid, Some(&log)).await {
-                Ok(d) => {
-                    let obj = d.get("product").cloned().unwrap_or(d);
-                    if obj.get("id").and_then(|v| v.as_str()) == Some(pid.as_str()) { obj } else { p.clone() }
-                }
-                Err(e) => {
-                    tracing::warn!("product detail {pid} failed: {e:#}");
-                    p.clone()
-                }
-            };
-            fn img_url(im: &Value) -> String {
-                img_from(im)
-            }
-            let mut images: Vec<String> = Vec::new();
-            for key in ["main_images", "images"] {
-                if let Some(imgs) = full.get(key).and_then(|v| v.as_array()) {
-                    for im in imgs {
-                        let u = img_url(im);
-                        if !u.is_empty() {
-                            images.push(u);
-                        }
-                    }
-                }
-                if !images.is_empty() {
-                    break;
-                }
-            }
-            if images.is_empty() {
-                // Single-object image fields (main_image / product_image
-                // object / main_image_url string) — same class of miss as
-                // the 2026-11-24 Queens Realm empty-images incident.
-                for key in ["main_image", "product_image", "image", "main_image_url"] {
-                    if let Some(im) = full.get(key) {
-                        let u = img_url(im);
-                        if u.starts_with("http") {
-                            images.push(u);
-                            break;
-                        }
-                    }
-                }
-            }
-            // Product video (B2): the products.video_url column existed but
-            // nothing ever wrote it. Extract defensively from the detail
-            // payload's videos[] / video shapes.
-            let mut video_url = String::new();
-            if let Some(vids) = full.get("videos").and_then(|v| v.as_array()) {
-                for v in vids {
-                    let u = v
-                        .get("url")
-                        .and_then(|x| x.as_str())
-                        .or_else(|| v.as_str())
-                        .unwrap_or_default();
-                    if !u.is_empty() {
-                        video_url = u.to_string();
-                        break;
-                    }
-                }
-            }
-            if video_url.is_empty() {
-                if let Some(v) = full.get("video") {
-                    video_url = v
-                        .get("url")
-                        .and_then(|x| x.as_str())
-                        .or_else(|| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                }
-            }
-            let mut skus = full.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            if skus.is_empty() {
-                skus = p.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            }
-            let mut stock: i64 = 0;
-            let mut prices: Vec<f64> = Vec::new();
-            for sk in &skus {
-                if let Some(inv) = sk.get("inventory").and_then(|v| v.as_array()) {
-                    for iv in inv {
-                        stock += iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0);
-                    }
-                }
-                if let Some(pr) = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()) {
-                    if let Ok(x) = pr.parse::<f64>() {
-                        prices.push(x);
-                    }
-                }
-            }
-            let mut raw_promo: Option<f64> = None;
-            for sk in &skus {
-                if let Some(pr) = sk.get("price") {
-                    let sale = pr.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
-                    let list = pr.get("tax_exclusive_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
-                    if let (Some(sale), Some(list)) = (sale, list) {
-                        if sale < list {
-                            raw_promo = Some(raw_promo.map_or(sale, |a: f64| a.min(sale)));
-                        }
-                    }
-                }
-            }
-            let currency = skus
-                .first()
-                .and_then(|sk| sk.get("price"))
-                .and_then(|pr| pr.get("currency"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("USD")
-                .to_string();
-            let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO products (tenant_id, shop_id, source, status, tiktok_product_id, title, currency,
-                                       price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price, video_url, description, desc_html)
-                 VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE($14,''),COALESCE($14,''))
-                 ON CONFLICT (shop_id, tiktok_product_id) WHERE tiktok_product_id IS NOT NULL
-                 DO UPDATE SET title = EXCLUDED.title, price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max,
-                               stock_total = EXCLUDED.stock_total, main_image_url = EXCLUDED.main_image_url,
-                               images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload,
-                               description = COALESCE($14, products.description), desc_html = COALESCE($14, products.desc_html),
-                               video_url = COALESCE(NULLIF(EXCLUDED.video_url, ''), products.video_url),
-                               promo_price = COALESCE(EXCLUDED.promo_price, products.promo_price), updated_at = now()
-                 RETURNING id",
-            )
-            .bind(tenant_id)
-            .bind(shop_id)
-            .bind(&pid)
-            .bind(&title)
-            .bind(&currency)
-            .bind(prices.iter().cloned().fold(f64::INFINITY, f64::min).is_finite().then(|| prices.iter().cloned().fold(f64::INFINITY, f64::min)))
-            .bind(prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max).is_finite().then(|| prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max)))
-            .bind(stock)
-            .bind(images.first().cloned().unwrap_or_default())
-            .bind(json!(images))
-            .bind(&full)
-            .bind(raw_promo)
-            .bind(&video_url)
-            .bind(full.get("description").and_then(Value::as_str))
-            .fetch_one(&state.pool)
-            .await?;
-            sqlx::query("DELETE FROM product_skus WHERE product_id = $1").bind(id).execute(&state.pool).await?;
-            for sk in &skus {
-                let q: i64 = sk
-                    .get("inventory")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().map(|iv| iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0)).sum())
-                    .unwrap_or(0);
-                let price = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
-                // Sales attributes (color/size/...) + per-SKU image, shown in
-                // the expandable SKU rows of the official-style product list.
-                let mut attr_vals: Vec<Value> = Vec::new();
-                let mut sku_img = String::new();
-                if let Some(attrs) = sk.get("sales_attributes").and_then(|v| v.as_array()) {
-                    for at in attrs {
-                        attr_vals.push(json!({
-                            "attrName": at.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
-                            "attrVal": at.get("value_name").and_then(|v| v.as_str()).unwrap_or_default(),
-                        }));
-                        if sku_img.is_empty() {
-                            if let Some(si) = at.get("sku_img") {
-                                sku_img = img_url(si);
-                            }
-                        }
-                    }
-                }
-                if sku_img.is_empty() {
-                    if let Some(si) = sk.get("image").or_else(|| sk.get("sku_image")) {
-                        sku_img = img_url(si);
-                    }
-                }
-                sqlx::query(
-                    "INSERT INTO product_skus (product_id, sku_code, tiktok_sku_id, attr_vals, image_url, currency, price_sale, stock)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-                )
-                .bind(id)
-                .bind(sk.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
-                .bind(sk.get("id").and_then(|v| v.as_str()).unwrap_or_default())
-                .bind(json!(attr_vals))
-                .bind(&sku_img)
-                .bind(&currency)
-                .bind(price)
-                .bind(q)
-                .execute(&state.pool)
-                .await?;
-            }
-            upserted += 1;
+            let fetched_at = chrono::Utc::now();
+            let detail = tiktok::get_product_detail(&state.http, &app, &token, &cipher, &pid, Some(&log)).await?;
+            let full = detail.get("product").cloned().unwrap_or(detail);
+            validate_snapshot(&full, &pid)?;
+            upserted += upsert_product(state, tenant_id, shop_id, &full, fetched_at).await?;
         }
         page_token = data.get("next_page_token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         if page_token.is_empty() || items.is_empty() {
@@ -449,18 +270,19 @@ async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &st
     let _ = job_id;
     let (app, token, cipher, tenant_id, app_id) = shop_ctx(state, shop_id).await?;
     let log = log_ctx(state, tenant_id, shop_id, app_id, trigger);
-    // incremental from last synced platform_update_time, else 90 days back
+    // A successful full scan is the cursor; targeted updates must not advance it.
     let from: i64 = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
-        "SELECT MAX(platform_update_time) FROM orders WHERE shop_id = $1",
+        "SELECT last_order_sync_at FROM shops WHERE id = $1",
     )
     .bind(shop_id)
     .fetch_one(&state.pool)
     .await?
-    .map(|t| t.timestamp())
+    .map(|t| (t - chrono::Duration::minutes(10)).timestamp())
     .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).timestamp());
     let mut page_token = String::new();
     let (mut fetched, mut upserted) = (0i64, 0i64);
     loop {
+        let fetched_at = chrono::Utc::now();
         let data = tiktok::search_orders(&state.http, &app, &token, &cipher, from, &page_token, Some(&log)).await?;
         let items = data.get("orders").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         for o in &items {
@@ -469,74 +291,7 @@ async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &st
             if oid.is_empty() {
                 continue;
             }
-            let payment = o.get("payment").cloned().unwrap_or(json!({}));
-            let total = payment.get("total_amount").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
-            let currency = payment.get("currency").and_then(|v| v.as_str()).unwrap_or("USD").to_string();
-            let buyer = ["buyer_nickname", "buyer_username", "user_name", "buyer_name"]
-                .iter()
-                .filter_map(|k| o.get(*k).and_then(|v| v.as_str()))
-                .find(|v| !v.is_empty())
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| {
-                    o.get("recipient_address")
-                        .and_then(|v| v.get("name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string()
-                });
-            let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO orders (tenant_id, shop_id, tiktok_order_id, status, fulfillment_type, currency,
-                                     total_amount, payment_amount, buyer_uid, buyer_name,
-                                     platform_create_time, platform_update_time, raw_payload, synced_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12, now())
-                 ON CONFLICT (shop_id, tiktok_order_id) DO UPDATE SET
-                   status = EXCLUDED.status, total_amount = EXCLUDED.total_amount,
-                   platform_update_time = EXCLUDED.platform_update_time,
-                   raw_payload = EXCLUDED.raw_payload, synced_at = now()
-                 RETURNING id",
-            )
-            .bind(tenant_id)
-            .bind(shop_id)
-            .bind(&oid)
-            .bind(o.get("status").and_then(|v| v.as_str()).unwrap_or_default())
-            .bind(o.get("fulfillment_type").and_then(|v| v.as_str()).unwrap_or_default())
-            .bind(&currency)
-            .bind(total)
-            .bind(o.get("user_id").and_then(|v| v.as_str()).unwrap_or_default())
-            .bind(&buyer)
-            .bind(ts(o, "create_time"))
-            .bind(ts(o, "update_time"))
-            .bind(o)
-            .fetch_one(&state.pool)
-            .await?;
-            sqlx::query("DELETE FROM order_items WHERE order_id = $1").bind(id).execute(&state.pool).await?;
-            if let Some(lines) = o.get("line_items").and_then(|v| v.as_array()) {
-                for li in lines {
-                    sqlx::query(
-                        "INSERT INTO order_items (order_id, tiktok_product_id, tiktok_sku_id, seller_sku, product_name, image_url, quantity, price, currency)
-                         VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8)",
-                    )
-                    .bind(id)
-                    .bind(li.get("product_id").and_then(|v| v.as_str()).unwrap_or_default())
-                    .bind(li.get("sku_id").and_then(|v| v.as_str()).unwrap_or_default())
-                    .bind(li.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
-                    .bind(li.get("product_name").and_then(|v| v.as_str()).unwrap_or_default())
-                    .bind({
-                        // sku_image may be a nested image object, or the
-                        // image may live under product_image instead.
-                        let mut u = li.get("sku_image").map(img_from).unwrap_or_default();
-                        if u.is_empty() {
-                            u = li.get("product_image").map(img_from).unwrap_or_default();
-                        }
-                        u
-                    })
-                    .bind(li.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok()))
-                    .bind(&currency)
-                    .execute(&state.pool)
-                    .await?;
-                }
-            }
-            upserted += 1;
+            upserted += upsert_order(state, tenant_id, shop_id, o, fetched_at).await?;
         }
         page_token = data.get("next_page_token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         if page_token.is_empty() || items.is_empty() {
@@ -546,11 +301,306 @@ async fn sync_orders(state: &AppState, job_id: Uuid, shop_id: Uuid, trigger: &st
     Ok((fetched, upserted))
 }
 
+
+pub(crate) fn validate_snapshot(value: &Value, expected_id: &str) -> Result<()> {
+    if expected_id.is_empty() || value.get("id").and_then(Value::as_str) != Some(expected_id)
+        || value.get("status").and_then(Value::as_str).unwrap_or_default().is_empty() {
+        return Err(anyhow!("upstream detail missing expected resource/status"));
+    }
+    Ok(())
+}
+
+/// Transaction-level lock serializes writes of one resource, including its
+/// children. Fetch-start times fence overlapping requests with missing/equal
+/// upstream versions. An older platform version can never overwrite a newer one.
+async fn snapshot_transaction<'a>(
+    state: &'a AppState, shop: Uuid, kind: &str, id: &str,
+    version: Option<chrono::DateTime<chrono::Utc>>, fetched: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<sqlx::Transaction<'a, sqlx::Postgres>>> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("{shop}:{kind}:{id}")).execute(&mut *tx).await?;
+    let query = match kind {
+        "products" => "SELECT platform_update_time,platform_fetched_at FROM products WHERE shop_id=$1 AND tiktok_product_id=$2",
+        _ => "SELECT platform_update_time,platform_fetched_at FROM orders WHERE shop_id=$1 AND tiktok_order_id=$2",
+    };
+    let current: Option<(Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as(query).bind(shop).bind(id).fetch_optional(&mut *tx).await?;
+    if let Some((old_version, old_fetch)) = current {
+        if old_fetch.is_some_and(|old| old > fetched)
+            || matches!((old_version,version),(Some(old),Some(new)) if old > new) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(tx))
+}
+
+pub(crate) async fn upsert_product(state: &AppState, tenant_id: Uuid, shop_id: Uuid,
+    full: &Value, fetched_at: chrono::DateTime<chrono::Utc>) -> Result<i64> {
+    let pid = full.get("id").and_then(Value::as_str).unwrap_or_default();
+    validate_snapshot(full, pid)?;
+    let Some(mut tx) = snapshot_transaction(state, shop_id, "products", pid, ts(full,"update_time"), fetched_at).await? else { return Ok(0) };
+    let title = full.get("title").and_then(Value::as_str).unwrap_or_default();
+    fn img_url(im: &Value) -> String {
+        img_from(im)
+    }
+    let mut images: Vec<String> = Vec::new();
+    for key in ["main_images", "images"] {
+        if let Some(imgs) = full.get(key).and_then(|v| v.as_array()) {
+            for im in imgs {
+                let u = img_url(im);
+                if !u.is_empty() {
+                    images.push(u);
+                }
+            }
+        }
+        if !images.is_empty() {
+            break;
+        }
+    }
+    if images.is_empty() {
+        // Single-object image fields (main_image / product_image
+        // object / main_image_url string) — same class of miss as
+        // the 2026-11-24 Queens Realm empty-images incident.
+        for key in ["main_image", "product_image", "image", "main_image_url"] {
+            if let Some(im) = full.get(key) {
+                let u = img_url(im);
+                if u.starts_with("http") {
+                    images.push(u);
+                    break;
+                }
+            }
+        }
+    }
+    // Product video (B2): the products.video_url column existed but
+    // nothing ever wrote it. Extract defensively from the detail
+    // payload's videos[] / video shapes.
+    let mut video_url = String::new();
+    if let Some(vids) = full.get("videos").and_then(|v| v.as_array()) {
+        for v in vids {
+            let u = v
+                .get("url")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.as_str())
+                .unwrap_or_default();
+            if !u.is_empty() {
+                video_url = u.to_string();
+                break;
+            }
+        }
+    }
+    if video_url.is_empty() {
+        if let Some(v) = full.get("video") {
+            video_url = v
+                .get("url")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+        }
+    }
+    let skus = full.get("skus").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut stock: i64 = 0;
+    let mut prices: Vec<f64> = Vec::new();
+    for sk in &skus {
+        if let Some(inv) = sk.get("inventory").and_then(|v| v.as_array()) {
+            for iv in inv {
+                stock += iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0);
+            }
+        }
+        if let Some(pr) = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()) {
+            if let Ok(x) = pr.parse::<f64>() {
+                prices.push(x);
+            }
+        }
+    }
+    let mut raw_promo: Option<f64> = None;
+    for sk in &skus {
+        if let Some(pr) = sk.get("price") {
+            let sale = pr.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+            let list = pr.get("tax_exclusive_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+            if let (Some(sale), Some(list)) = (sale, list) {
+                if sale < list {
+                    raw_promo = Some(raw_promo.map_or(sale, |a: f64| a.min(sale)));
+                }
+            }
+        }
+    }
+    let currency = skus
+        .first()
+        .and_then(|sk| sk.get("price"))
+        .and_then(|pr| pr.get("currency"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("USD")
+        .to_string();
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO products (tenant_id, shop_id, source, status, tiktok_product_id, title, currency,
+                               price_min, price_max, stock_total, main_image_url, images, raw_payload, promo_price, video_url, description, desc_html, platform_update_time, platform_fetched_at)
+         VALUES ($1,$2,'tiktok_sync','site_product',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE($14,''),COALESCE($14,''),$15,$16)
+         ON CONFLICT (shop_id, tiktok_product_id) WHERE tiktok_product_id IS NOT NULL
+         DO UPDATE SET title = EXCLUDED.title, currency = EXCLUDED.currency,
+                       platform_update_time = COALESCE(EXCLUDED.platform_update_time, products.platform_update_time),
+                       platform_fetched_at = EXCLUDED.platform_fetched_at, price_min = EXCLUDED.price_min, price_max = EXCLUDED.price_max,
+                       stock_total = EXCLUDED.stock_total, main_image_url = EXCLUDED.main_image_url,
+                       images = EXCLUDED.images, raw_payload = EXCLUDED.raw_payload,
+                       description = COALESCE($14, products.description), desc_html = COALESCE($14, products.desc_html),
+                       video_url = COALESCE(NULLIF(EXCLUDED.video_url, ''), products.video_url),
+                       promo_price = COALESCE(EXCLUDED.promo_price, products.promo_price), updated_at = now()
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(shop_id)
+    .bind(&pid)
+    .bind(&title)
+    .bind(&currency)
+    .bind(prices.iter().cloned().fold(f64::INFINITY, f64::min).is_finite().then(|| prices.iter().cloned().fold(f64::INFINITY, f64::min)))
+    .bind(prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max).is_finite().then(|| prices.iter().cloned().fold(f64::NEG_INFINITY, f64::max)))
+    .bind(stock)
+    .bind(images.first().cloned().unwrap_or_default())
+    .bind(json!(images))
+    .bind(full)
+    .bind(raw_promo)
+    .bind(&video_url)
+    .bind(full.get("description").and_then(Value::as_str))
+    .bind(ts(full, "update_time"))
+    .bind(fetched_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM product_skus WHERE product_id = $1").bind(id).execute(&mut *tx).await?;
+    for sk in &skus {
+        let q: i64 = sk
+            .get("inventory")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().map(|iv| iv.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0)).sum())
+            .unwrap_or(0);
+        let price = sk.get("price").and_then(|v| v.get("tax_exclusive_price")).and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+        // Sales attributes (color/size/...) + per-SKU image, shown in
+        // the expandable SKU rows of the official-style product list.
+        let mut attr_vals: Vec<Value> = Vec::new();
+        let mut sku_img = String::new();
+        if let Some(attrs) = sk.get("sales_attributes").and_then(|v| v.as_array()) {
+            for at in attrs {
+                attr_vals.push(json!({
+                    "attrName": at.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
+                    "attrVal": at.get("value_name").and_then(|v| v.as_str()).unwrap_or_default(),
+                }));
+                if sku_img.is_empty() {
+                    if let Some(si) = at.get("sku_img") {
+                        sku_img = img_url(si);
+                    }
+                }
+            }
+        }
+        if sku_img.is_empty() {
+            if let Some(si) = sk.get("image").or_else(|| sk.get("sku_image")) {
+                sku_img = img_url(si);
+            }
+        }
+        sqlx::query(
+            "INSERT INTO product_skus (product_id, sku_code, tiktok_sku_id, attr_vals, image_url, currency, price_sale, stock)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(id)
+        .bind(sk.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
+        .bind(sk.get("id").and_then(|v| v.as_str()).unwrap_or_default())
+        .bind(json!(attr_vals))
+        .bind(&sku_img)
+        .bind(&currency)
+        .bind(price)
+        .bind(q)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(1)
+}
+
+pub(crate) async fn upsert_order(state: &AppState, tenant_id: Uuid, shop_id: Uuid,
+    o: &Value, fetched_at: chrono::DateTime<chrono::Utc>) -> Result<i64> {
+    let oid = o.get("id").and_then(Value::as_str).unwrap_or_default();
+    validate_snapshot(o, oid)?;
+    let Some(mut tx) = snapshot_transaction(state, shop_id, "orders", oid, ts(o,"update_time"), fetched_at).await? else { return Ok(0) };
+    let payment = o.get("payment").cloned().unwrap_or(json!({}));
+    let total = payment.get("total_amount").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok());
+    let currency = payment.get("currency").and_then(|v| v.as_str()).unwrap_or("USD").to_string();
+    let buyer = ["buyer_nickname", "buyer_username", "user_name", "buyer_name"]
+        .iter()
+        .filter_map(|k| o.get(*k).and_then(|v| v.as_str()))
+        .find(|v| !v.is_empty())
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| {
+            o.get("recipient_address")
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        });
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO orders (tenant_id, shop_id, tiktok_order_id, status, fulfillment_type, currency,
+                             total_amount, payment_amount, buyer_uid, buyer_name,
+                             platform_create_time, platform_update_time, raw_payload, synced_at, platform_fetched_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12, now(),$13)
+         ON CONFLICT (shop_id, tiktok_order_id) DO UPDATE SET
+           status = EXCLUDED.status, total_amount = EXCLUDED.total_amount,
+           payment_amount = EXCLUDED.payment_amount, currency = EXCLUDED.currency,
+           fulfillment_type = EXCLUDED.fulfillment_type, buyer_uid = EXCLUDED.buyer_uid, buyer_name = EXCLUDED.buyer_name,
+           platform_fetched_at = EXCLUDED.platform_fetched_at,
+           platform_update_time = COALESCE(EXCLUDED.platform_update_time, orders.platform_update_time),
+           raw_payload = EXCLUDED.raw_payload, synced_at = now()
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(shop_id)
+    .bind(&oid)
+    .bind(o.get("status").and_then(|v| v.as_str()).unwrap_or_default())
+    .bind(o.get("fulfillment_type").and_then(|v| v.as_str()).unwrap_or_default())
+    .bind(&currency)
+    .bind(total)
+    .bind(o.get("user_id").and_then(|v| v.as_str()).unwrap_or_default())
+    .bind(&buyer)
+    .bind(ts(o, "create_time"))
+    .bind(ts(o, "update_time"))
+    .bind(o)
+    .bind(fetched_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM order_items WHERE order_id = $1").bind(id).execute(&mut *tx).await?;
+    if let Some(lines) = o.get("line_items").and_then(|v| v.as_array()) {
+        for li in lines {
+            sqlx::query(
+                "INSERT INTO order_items (order_id, tiktok_product_id, tiktok_sku_id, seller_sku, product_name, image_url, quantity, price, currency)
+                 VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8)",
+            )
+            .bind(id)
+            .bind(li.get("product_id").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(li.get("sku_id").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(li.get("seller_sku").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind(li.get("product_name").and_then(|v| v.as_str()).unwrap_or_default())
+            .bind({
+                // sku_image may be a nested image object, or the
+                // image may live under product_image instead.
+                let mut u = li.get("sku_image").map(img_from).unwrap_or_default();
+                if u.is_empty() {
+                    u = li.get("product_image").map(img_from).unwrap_or_default();
+                }
+                u
+            })
+            .bind(li.get("sale_price").and_then(|v| v.as_str()).and_then(|x| x.parse::<f64>().ok()))
+            .bind(&currency)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(1)
+}
+
 pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) -> Result<()> {
-    sqlx::query("UPDATE sync_jobs SET status = 'running', started_at = now() WHERE id = $1")
+    let claimed = sqlx::query("UPDATE sync_jobs SET status = 'running', started_at = now() WHERE id = $1 AND status='pending' AND target_id IS NULL")
         .bind(job_id)
         .execute(&state.pool)
-        .await?;
+        .await?.rows_affected();
+    if claimed == 0 { return Ok(()); }
     let trigger: String = sqlx::query_scalar("SELECT trigger_source FROM sync_jobs WHERE id = $1")
         .bind(job_id)
         .fetch_one(&state.pool)
@@ -575,8 +625,9 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
                 _ => "",
             };
             if !col.is_empty() {
-                let _ = sqlx::query(&format!("UPDATE shops SET {col} = now(), updated_at = now() WHERE id = $1"))
+                let _ = sqlx::query(&format!("UPDATE shops SET {col} = (SELECT started_at FROM sync_jobs WHERE id=$2), updated_at = now() WHERE id = $1"))
                     .bind(shop_id)
+                    .bind(job_id)
                     .execute(&state.pool)
                     .await;
             }
@@ -596,6 +647,7 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
 /// Background loops: pending sync jobs every 15s; token refresh scan every hour;
 /// scheduled incremental sync enqueue every minute.
 pub fn spawn(state: AppState) {
+    crate::shop_events::spawn(state.clone());
     let business=state.clone();
     tokio::spawn(async move{
         let mut tick=tokio::time::interval(std::time::Duration::from_secs(60));
@@ -608,7 +660,7 @@ pub fn spawn(state: AppState) {
         loop {
             tick.tick().await;
             let job: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
-                "SELECT id, shop_id, kind FROM sync_jobs WHERE status = 'pending' ORDER BY created_at LIMIT 1",
+                "SELECT id, shop_id, kind FROM sync_jobs WHERE status = 'pending' AND target_id IS NULL ORDER BY created_at LIMIT 1",
             )
             .fetch_optional(&s1.pool)
             .await
@@ -758,7 +810,7 @@ pub fn spawn(state: AppState) {
                     "SELECT s.id, s.tenant_id FROM eligible_app_shops s
                      WHERE s.status = 'authorized'
                        AND (s.{col} IS NULL OR s.{col} < now() - make_interval(mins => $1))
-                       AND NOT EXISTS (SELECT 1 FROM sync_jobs j WHERE j.shop_id = s.id AND j.kind = $2 AND j.status IN ('pending','running'))"
+                       AND NOT EXISTS (SELECT 1 FROM sync_jobs j WHERE j.shop_id = s.id AND j.kind = $2 AND j.target_id IS NULL AND j.status IN ('pending','running'))"
                 );
                 let due: Vec<(Uuid, Uuid)> = sqlx::query_as(&sql)
                     .bind(interval_min as i32)

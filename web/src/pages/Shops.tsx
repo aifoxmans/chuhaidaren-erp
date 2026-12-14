@@ -128,6 +128,7 @@ export default function Shops() {
               <th>平台</th>
               <th>区域</th>
               <th>状态</th>
+              <th>实时同步</th>
               <th>授权时间</th>
               <th>Token 到期</th>
               <th>操作</th>
@@ -136,7 +137,7 @@ export default function Shops() {
           <tbody>
             {shops.length === 0 && (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={8}>
                   <div className="empty">暂无店铺，先完成上方授权</div>
                 </td>
               </tr>
@@ -151,6 +152,12 @@ export default function Shops() {
                 <td>{s.region}</td>
                 <td>
                   <StatusBadge status={s.status} />
+                </td>
+                <td style={{ maxWidth: 250 }}>
+                  <span className={s.webhook_status === 'ready' ? 'badge green' : s.webhook_status === 'failed' || s.webhook_status === 'conflict' ? 'badge red' : 'badge gray'}>
+                    {s.webhook_status === 'ready' ? '订阅已就绪' : s.webhook_status === 'conflict' ? '回调待核对' : s.webhook_status === 'failed' ? '订阅异常' : '等待检查'}
+                  </span>
+                  {s.webhook_error && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{s.webhook_error}</div>}
                 </td>
                 <td>{formatTime(s.authorized_at)}</td>
                 <td>{formatTime(s.token_expires_at)}</td>

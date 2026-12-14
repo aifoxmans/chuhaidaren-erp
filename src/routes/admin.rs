@@ -201,12 +201,13 @@ pub(super) type WebhookRow = (
     bool,
     Value,
     chrono::DateTime<chrono::Utc>,
+    Option<String>, i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>,
 );
 
 pub(super) fn webhook_json(r: &WebhookRow, with_tenant: bool) -> Value {
     let mut v = json!({
         "id": r.0, "event_type": r.2, "shop_id_external": r.3,
-        "signature_valid": r.4, "processed": r.5, "payload": r.6, "created_at": r.7
+        "signature_valid": r.4, "processed": r.5, "payload": r.6, "created_at": r.7, "sync_status": r.8, "attempts": r.9, "error": r.10, "next_attempt_at": r.11
     });
     if with_tenant {
         v["tenant_name"] = json!(r.1);
@@ -217,8 +218,8 @@ pub(super) fn webhook_json(r: &WebhookRow, with_tenant: bool) -> Value {
 pub async fn webhook_events(State(state): State<AppState>, user: AuthUser, q: Q) -> ApiResult<Json<Value>> {
     user.require_platform_admin()?;
     let rows: Vec<WebhookRow> = sqlx::query_as(
-        "SELECT w.id, t.name, w.event_type, w.shop_id_external, w.signature_valid, w.processed, w.payload, w.created_at
-         FROM webhook_events w LEFT JOIN tenants t ON t.id = w.tenant_id
+        "SELECT w.id, t.name, w.event_type, w.shop_id_external, w.signature_valid, w.processed, w.payload, w.created_at, j.status, COALESCE(j.attempts,0), COALESCE(w.processing_error,j.error), j.next_attempt_at
+         FROM webhook_events w LEFT JOIN tenants t ON t.id = w.tenant_id LEFT JOIN sync_jobs j ON j.id=w.sync_job_id
          ORDER BY w.created_at DESC LIMIT $1",
     )
     .bind(limit(&q))

@@ -319,9 +319,9 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
 // ---------- shops ----------
 
 pub async fn list_shops(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, String, String, String, String, String, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)> =
+    let rows: Vec<(Uuid, String, String, String, String, String, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, String, Option<String>, Option<chrono::DateTime<chrono::Utc>>)> =
         sqlx::query_as(
-            "SELECT s.id, p.code, s.shop_id_external, s.shop_name, s.region, s.status, s.authorized_at, t.access_token_expires_at
+            "SELECT s.id, p.code, s.shop_id_external, s.shop_name, s.region, s.status, s.authorized_at, t.access_token_expires_at, s.webhook_status, s.webhook_error, s.webhook_checked_at
              FROM shops s JOIN platforms p ON p.id = s.platform_id
              LEFT JOIN shop_tokens t ON t.shop_id = s.id
              WHERE s.tenant_id = $1 ORDER BY s.created_at",
@@ -333,7 +333,7 @@ pub async fn list_shops(State(state): State<AppState>, user: AuthUser) -> ApiRes
         .iter()
         .map(|r| json!({
             "id": r.0, "platform_code": r.1, "shop_id_external": r.2, "shop_name": r.3,
-            "region": r.4, "status": r.5, "authorized_at": r.6, "token_expires_at": r.7
+            "region": r.4, "status": r.5, "authorized_at": r.6, "token_expires_at": r.7, "webhook_status": r.8, "webhook_error": r.9, "webhook_checked_at": r.10
         }))
         .collect::<Vec<_>>()))
 }
