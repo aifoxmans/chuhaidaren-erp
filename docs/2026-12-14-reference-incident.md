@@ -24,4 +24,6 @@
 
 验证：[CI](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49207762520)、[保护版本部署](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49209118922)、[线上检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49209442851)。
 
-素材处理保持暂停。重新开启前需补充原故障视频在独立容器中的资源验证，并继续排查可取得的内核/主机监控证据；不可仅打开开关并自动恢复旧任务。
+事故恢复时素材处理保持暂停。12:32，用户明确要求启用后，已通过 [独立 worker 启用流程](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49212913286) 恢复自动处理：在 CI 使用当前线上镜像、0.5 CPU / 512 MiB / 32 PID 完成 4K 解码、转码和 64 帧分镜验证，再持久化线上开关与 profile，并核验真实容器限额及健康状态。应用镜像未变。
+
+原中断任务不自动重跑，需要手动重试；原故障视频尚未复测，事故的内核/主机根因仍待更多证据。紧急停服流程已覆盖独立 worker。
