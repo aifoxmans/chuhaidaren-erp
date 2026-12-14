@@ -18,6 +18,12 @@ on:
         description: "Transfer a prebuilt GHCR image through SSH when registry mirroring is slow (requires existing SHA)"
         type: boolean
         default: false
+      existing_artifact_id:
+        description: "Resume a previously exported image artifact (requires its digest)"
+        type: string
+      existing_artifact_digest:
+        description: "SHA256 of the previously exported artifact ZIP"
+        type: string
 
 permissions:
   contents: read
@@ -48,7 +54,13 @@ jobs:
         if: ${{ inputs.deploy_via_ssh_archive }}
         env:
           IMAGE_SHA: ${{ inputs.deploy_existing_sha }}
-        run: '[[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+          ARTIFACT_ID: ${{ inputs.existing_artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.existing_artifact_digest }}
+        run: |
+          [[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [ -n "$ARTIFACT_ID$ARTIFACT_DIGEST" ]; then
+            [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          fi
 
       - name: Reject incompatible build-only input
         if: ${{ inputs.build_only }}
@@ -142,7 +154,7 @@ jobs:
           ssh-keygen -y -f "$HOME/.ssh/erp_deploy" >/dev/null
 
       - name: Export verified prebuilt image
-        if: ${{ inputs.deploy_via_ssh_archive }}
+        if: ${{ inputs.deploy_via_ssh_archive && inputs.existing_artifact_id == '' }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -159,7 +171,7 @@ jobs:
           docker save "$IMAGE" | gzip -1 > "image-${IMAGE_SHA}.tar.gz"
           sha256sum "image-${IMAGE_SHA}.tar.gz" > "image-${IMAGE_SHA}.sha256"
       - name: Upload prebuilt deployment artifact
-        if: ${{ inputs.deploy_via_ssh_archive }}
+        if: ${{ inputs.deploy_via_ssh_archive && inputs.existing_artifact_id == '' }}
         id: image_archive
         uses: actions/upload-artifact@v4
         with:
@@ -177,8 +189,8 @@ jobs:
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           IMAGE_SHA: ${{ inputs.deploy_existing_sha }}
-          IMAGE_ARTIFACT: ${{ steps.image_archive.outputs.artifact-id }}
-          IMAGE_DIGEST: ${{ steps.image_archive.outputs.artifact-digest }}
+          IMAGE_ARTIFACT: ${{ inputs.existing_artifact_id || steps.image_archive.outputs.artifact-id }}
+          IMAGE_DIGEST: ${{ inputs.existing_artifact_digest || steps.image_archive.outputs.artifact-digest }}
           IMAGE_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

@@ -70,23 +70,29 @@ for name, proxy in routes:
 
 archive = directory / ('artifact-' + sha + '-' + artifact + '.zip')
 complete = False
-for _, name, proxy in sorted(measured, key=lambda row: row[0], reverse=True):
+ordered = sorted(measured, key=lambda row: row[0], reverse=True)
+for _, name, proxy in ordered + ordered[:1]:
     try:
         url = signed_url(proxy)
         offset = archive.stat().st_size if archive.exists() else 0
+        print(f'{name} starting at {offset / 1048576:.1f} MiB', flush=True)
         req = urllib.request.Request(url, headers={'Range': f'bytes={offset}-'} if offset else {})
         start = time.monotonic()
         with client(proxy).open(req, timeout=20) as response:
             if offset and (response.status != 206 or not response.headers.get('Content-Range', '').startswith(f'bytes {offset}-')):
                 offset = 0
             received = 0
+            reported = 0
             with archive.open('ab' if offset else 'wb') as target:
                 while True:
-                    chunk = response.read(1024 * 1024)
+                    chunk = response.read1(64 * 1024)
                     if not chunk:
                         break
                     target.write(chunk)
                     received += len(chunk)
+                    if received - reported >= 10 * 1024 * 1024:
+                        print(f'{name} downloaded {(offset + received) / 1048576:.1f} MiB', flush=True)
+                        reported = received
                     elapsed = time.monotonic() - start
                     if offset + received > 2 * 1024**3 or elapsed > 180 or (elapsed > 30 and received / elapsed < 64 * 1024):
                         raise RuntimeError('Transfer limit reached')
@@ -100,8 +106,8 @@ for _, name, proxy in sorted(measured, key=lambda row: row[0], reverse=True):
         print(f'{name} transfer and artifact checksum verified', flush=True)
         complete = True
         break
-    except Exception:
-        print(f'{name} transfer incomplete; trying the next route', flush=True)
+    except Exception as error:
+        print(f'{name} transfer incomplete ({type(error).__name__}); trying the next route', flush=True)
 if not complete:
     raise SystemExit('Both artifact download routes failed')
 
