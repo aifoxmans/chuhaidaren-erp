@@ -32,7 +32,7 @@ jobs:
           worker=$(docker compose --profile reference-processing ps -q reference-worker)
           test -n "$worker"
           docker inspect --format 'worker_running={{.State.Running}} oom={{.State.OOMKilled}} memory={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}}' "$worker"
-          docker exec "$worker" sh -c 'for file in /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak /sys/fs/cgroup/pids.events; do if [ -r "$file" ]; then echo "$file"; cat "$file"; fi; done; df -k /tmp' </dev/null
+          docker exec "$worker" sh -c 'for file in /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak /sys/fs/cgroup/pids.events /sys/fs/cgroup/memory/memory.oom_control /sys/fs/cgroup/memory/memory.max_usage_in_bytes /sys/fs/cgroup/memory/memory.failcnt; do if [ -r "$file" ]; then echo "$file"; cat "$file"; fi; done; df -k /tmp' </dev/null
           docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U erp -d erp <<'SQL'
           BEGIN READ ONLY;
           SET LOCAL statement_timeout='3s';
@@ -44,6 +44,8 @@ jobs:
               WHEN error LIKE '%超时%' THEN 'timeout'
               WHEN error LIKE '%HTTP%' THEN 'upstream_http_error'
               WHEN error LIKE '%视频解码或处理失败%' THEN 'media_process_failed'
+              WHEN error LIKE '%资源不足%' OR error LIKE '%资源暂时不足%' THEN 'resource_limit'
+              WHEN error LIKE '%临时空间不足%' THEN 'scratch_full'
               ELSE 'other' END AS error_kind
           FROM reference_jobs
           WHERE status='failed' AND stage IN ('download','download_retry','inspect','transcode','frames')
