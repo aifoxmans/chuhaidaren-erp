@@ -37,3 +37,11 @@
 13:51 已实际部署 `1ac996074180d804c634912bf6280a3716b51811`。[CI](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49221667830) 通过 60 个 Rust 测试、13 个前端测试及实际 FFmpeg/S3 流程；[部署](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49222154464) 比较直连与现有代理后使用更快的代理下载，校验 artifact、镜像包与镜像身份后启动。线上 `/health` 返回 200，前端新资源包含 `download_retry`，worker 镜像与资源限额匹配，现有业务代理 TLS 连通检查通过。
 
 13:52 [只读核验](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49222625899) 显示 worker 正常、无容器 OOM、活动任务为 0；原 120 秒规格失败记录保持不变。该原片经新下载链路的实际成功情况仍需手动重试验证，未自动重放用户任务。
+
+19:03 用户报告裁剪压缩失败后，[只读诊断](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49271379114) 发现 15 秒和 120 秒规格任务都停在 transcode，worker 仍运行但 Docker 记录 OOM。原代码丢弃 FFmpeg stderr，将所有非零退出统一解释为格式问题；现有记录无法还原每次退出细节。这是本轮容器内存不足的证据，不用于推断早先整机失联的根因。
+
+19:18 已部署 `3e68fa22de5c95738a58b6da7ecd08010f32c02b`：编码关闭预读和 B 帧、仅保留一个参考帧，使用 veryfast，输出适配横屏 1920×1080／竖屏 1080×1920；分镜结束后再读取完整成片。FFmpeg 输出持续排空但仅保留有界尾部，日志和界面只记录固定错误类别，不暴露原始 stderr 或素材地址。CPU、512 MiB 内存、PID 和临时空间限制保持不变。
+
+[常规检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49272197192) 通过 62 个 Rust 测试、13 个前端测试及实际素材处理流程。[镜像检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49272195250) 在生产同等 CPU／内存／PID 限制下，额外保留 176 MiB 模拟应用及文件占用，完成横竖屏 4K 裁剪、音轨和分镜测试，OOM 计数为 0。测试和运行代码共用编码参数文件。
+
+[部署](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49273372593) 完成镜像校验、实际版本及限额核验；[上线检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49274090904) 显示新 worker 正常、OOM／内存失败计数为 0、无活动任务，公网健康检查返回 200。旧失败任务及原片保留，未自动重跑；用户原片仍需手动重试验证。
