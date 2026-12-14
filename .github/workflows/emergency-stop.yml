@@ -40,6 +40,12 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST" 'sh -s' <<'REMOTE'
           set -eu
           timeout 10s docker update --restart=no chuhaidaren-erp
+          project=$(timeout 5s docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' chuhaidaren-erp)
+          test -n "$project"
+          for worker in $(timeout 5s docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=reference-worker); do
+            timeout 10s docker update --restart=no "$worker"
+            timeout 20s docker stop -t 3 "$worker" || timeout 10s docker kill "$worker"
+          done
           timeout 10s docker update --cpus=0.5 --pids-limit=128 chuhaidaren-erp || true
           timeout 20s docker stop -t 3 chuhaidaren-erp || timeout 10s docker kill chuhaidaren-erp
           echo 'ERP workload stopped; database and other services preserved'

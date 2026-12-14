@@ -33,7 +33,7 @@ jobs:
           docker inspect --format 'running={{.State.Running}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}} image={{.Config.Image}}' chuhaidaren-erp
           docker inspect --format 'memory={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}}' chuhaidaren-erp
           docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' chuhaidaren-erp | grep '^REFERENCE_PROCESSING_ENABLED=' || true
-          docker top chuhaidaren-erp -eo comm || true
+          docker top chuhaidaren-erp -eo pid,comm || true
           timeout 10s docker stats --no-stream --format '{{.Name}} CPU={{.CPUPerc}} RAM={{.MemUsage}}' chuhaidaren-erp || true
           docker ps --filter 'label=com.docker.compose.service=reference-worker' --filter "label=com.docker.compose.project.working_dir=$1" --format 'Reference worker running: {{.Names}}'
           docker logs --tail 30 chuhaidaren-erp 2>&1 | grep -Eo 'migration [0-9]+ was previously applied but is missing in the resolved migrations|out of memory|memory allocation[^[:cntrl:]]*' || true

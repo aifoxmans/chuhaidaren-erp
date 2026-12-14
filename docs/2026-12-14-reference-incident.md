@@ -1,0 +1,27 @@
+# 2026-12-14 素材处理事故记录
+
+用户报告执行后台素材任务后主机失联。公网 HTTP 连接超时，CI SSH 在 banner exchange 阶段超时，首次紧急停服未执行。用户通过云控制台重启主机后，11:42（Asia/Taipei）成功停止 ERP 容器并关闭自动重启，数据库保留。
+
+已确认的事实：
+
+- 主机约 3.6 GiB 内存，无 swap；重启后的磁盘使用率 36%。
+- 数据库保留 1 个停在 transcode 阶段的任务、2 个成功任务。
+- 原实现将 2 个素材 worker 放在 API 容器中，容器没有 CPU/内存/PID 硬限制；FFmpeg 仅限制输出编码线程，未限制输入解码和滤镜线程。
+- 控制台截图出现 `nf_conntrack_mptcp: Unable to register mptcp extension`，之后出现虚拟键盘未知按键日志。这些截图不是 OOM 证据。可访问的持久日志未提供明确的重启前 OOM 记录，根因尚未完整确认。
+- 尝试缓存的 fe2e08d 版本恢复失败，因其不包含已应用的 migration 36；未修改或删除数据库迁移记录来强制降级。
+
+保护版本 d84a6d57e3e825d9c863ed7850113afa4485ee38：
+
+- API 不再启动视频 worker，默认 `REFERENCE_PROCESSING_ENABLED=false`，拒绝新增/重试处理，界面显示暂停并保留记录。
+- API 限制 1 CPU、768 MiB、128 PID，禁止额外 swap；日志轮转。
+- 独立 reference-worker 使用显式 profile，默认不启动；单任务，0.5 CPU、512 MiB、32 PID、192 MiB 临时空间，无自动重启。
+- 解码/滤镜/编码单线程，单次命令 180 秒超时；输入限制 10 分钟与 4K。中断租约失效后标记失败，必须手动重试。
+- CI 通过 45 个 Rust 测试、13 个前端测试、实际 FFmpeg 与 S3 测试，以及 API 不执行视频任务、worker 暂停退出、资源限额检查。
+
+12:02 线上核验：公网健康检查正常，业务容器 running=true；内存限额 805306368 字节、NanoCpus=1000000000、PID=128，处理开关 false，独立 worker 未运行。观测业务 CPU 0.08%，主机负载 0.42。已有素材和数据库保留。
+
+构建和镜像发布全部在 GitHub Actions runner 完成。下载链路中断后复用同一 Actions artifact 断点续传，完成 ZIP、镜像包与镜像身份校验。生产服务器没有构建或安装依赖。
+
+验证：[CI](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49207762520)、[保护版本部署](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49209118922)、[线上检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49209442851)。
+
+素材处理保持暂停。重新开启前需补充原故障视频在独立容器中的资源验证，并继续排查可取得的内核/主机监控证据；不可仅打开开关并自动恢复旧任务。
