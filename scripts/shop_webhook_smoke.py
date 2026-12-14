@@ -151,6 +151,11 @@ def run(first, other, request, sql):
         wait_for(lambda: sql(f"SELECT webhook_status FROM shops WHERE id='{shop}'") == 'conflict', seconds=70)
         assert next(s for s in state['subscriptions'] if s['event_type']=='RETURN_STATUS_CHANGE')['address']=='https://existing.example.test/hook'
         assert any(s['event_type']=='PRODUCT_STATUS_CHANGE' for s in state['subscriptions'])
+        # Production incident: abandoned full scans blocked the scheduler for weeks.
+        abandoned = [str(uuid4()), str(uuid4())]
+        for job, kind in zip(abandoned, ('products', 'orders')):
+            sql(f"INSERT INTO sync_jobs(id,tenant_id,shop_id,kind,status,started_at) VALUES('{job}','{tenant}','{shop}','{kind}','running',now()-interval '2 days')")
+        wait_for(lambda: all(sql(f"SELECT status FROM sync_jobs WHERE id='{job}'") == 'failed' for job in abandoned), seconds=25)
         result = request(f'/api/shops/{shop}/sync/orders', 'POST', {}, first['token'])
         assert result[0] == 200
         full_job = result[1]['data']['job_id']
