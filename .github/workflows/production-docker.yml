@@ -6,6 +6,11 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      reference_processing:
+        description: "Change only the isolated reference worker using the deployed image"
+        type: choice
+        default: keep
+        options: [keep, enable, disable]
       build_only:
         description: "Build and publish on the runner without touching production"
         type: boolean
@@ -41,6 +46,7 @@ env:
 
 jobs:
   build-and-deploy:
+    if: ${{ inputs.reference_processing == '' || inputs.reference_processing == 'keep' }}
     name: Build, Push, and Deploy
     runs-on: ubuntu-latest
     environment: production
@@ -332,3 +338,72 @@ jobs:
             ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
               -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
               'set -eu; IFS= read -r dir; cid=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$dir" --filter label=com.docker.compose.service=api); test -n "$cid"; docker exec -i "$cid" /app/chuhaidaren-erp --seed-business-app'
+
+  configure-references:
+    name: Configure isolated reference worker
+    if: ${{ inputs.reference_processing == 'enable' || inputs.reference_processing == 'disable' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify configuration switching
+        run: |
+          python3 -B -m unittest discover -s scripts -p reference_toggle_test.py
+          python3 scripts/reference_resources_test.py
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/erp_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
+      - name: Read currently deployed immutable image
+        id: deployed
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -euo pipefail
+          image=$(timeout 30s ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'docker inspect --format "{{.Config.Image}}" chuhaidaren-erp')
+          sha=${image##*:}
+          sha=${sha#chuhaidaren-erp-}
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'image=%s\nsha=%s\n' "$image" "$sha" >> "$GITHUB_OUTPUT"
+      - name: Log in to GHCR for runner validation
+        if: ${{ inputs.reference_processing == 'enable' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate media processing inside resource limits on runner
+        if: ${{ inputs.reference_processing == 'enable' }}
+        timeout-minutes: 6
+        env:
+          DEPLOYED_SHA: ${{ steps.deployed.outputs.sha }}
+        run: bash scripts/reference_container_smoke.sh "${GHCR_IMAGE}:${DEPLOYED_SHA}"
+      - name: Apply switch and verify existing production containers
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          REFERENCE_ACTION: ${{ inputs.reference_processing }}
+          REFERENCE_EXPECTED_IMAGE: ${{ steps.deployed.outputs.image }}
+        run: |
+          set -euo pipefail
+          {
+            printf '%s\n' "$DEPLOY_PATH" "$REFERENCE_ACTION" "$REFERENCE_EXPECTED_IMAGE"
+            cat deploy/reference_processing.py
+          } | timeout 4m ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            'set -eu; IFS= read -r REFERENCE_DEPLOY_PATH; IFS= read -r REFERENCE_ACTION; IFS= read -r REFERENCE_EXPECTED_IMAGE; export REFERENCE_DEPLOY_PATH REFERENCE_ACTION REFERENCE_EXPECTED_IMAGE; exec python3 -'

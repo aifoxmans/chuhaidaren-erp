@@ -25,6 +25,12 @@ Postgres 镜像使用阿里云深圳镜像 `registry.cn-shenzhen.aliyuncs.com/ep
 `production-docker.yml` 的 `build_only=true` 仅在 runner 构建并发布镜像，不连接生产服务器。
 紧急停服可运行 `emergency-stop.yml`，它只停止 ERP 容器并关闭自动重启，保留数据库。
 
+启用/停用独立 worker：手动运行 `production-docker.yml`，设置 `reference_processing=enable` 或 `disable`。
+该模式沿用当前已部署的不可变镜像，不触发应用构建或生产下载。启用前在 CI runner 中以
+0.5 CPU、512 MiB、32 PID 验证 4K 解码、转码和 64 帧分镜。线上只备份并修改 `.env` 的
+`REFERENCE_PROCESSING_ENABLED` 与 `COMPOSE_PROFILES`，保留其他配置；启动前核验实际容器限额，
+失败时恢复原配置与业务 API。既有失败任务不会自动重试。
+
 ## 1. 服务器初始化（root 跑一次）
 
 ```bash
