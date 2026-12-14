@@ -72,6 +72,9 @@ def sql(statement):
 from remix_smoke import run as run_remix_checks
 run_remix_checks(tenant, sql)
 
+from shop_webhook_smoke import run as run_shop_webhook_checks
+run_shop_webhook_checks(first, other, request, sql)
+
 
 sql(f"INSERT INTO products (id, tenant_id, title) VALUES ('{product}', '{tenant}', 'CI product');"
     f"INSERT INTO product_skus (id, product_id, price_sale, stock) VALUES ('{sku}', '{product}', 10, 5);")

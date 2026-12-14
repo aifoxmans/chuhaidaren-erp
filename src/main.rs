@@ -6,6 +6,7 @@ mod media_store;
 mod routes;
 mod tiktok;
 mod worker;
+mod shop_events;
 
 use axum::{
     routing::{delete, get, patch, post, put},

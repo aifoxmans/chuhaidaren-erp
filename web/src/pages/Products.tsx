@@ -151,9 +151,9 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
   const [filterError, setFilterError] = useState('');
   const drawerRef = useDialog(drawerOpen, () => setDrawerOpen(false));
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     const isCurrent = beginRequest();
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
       const res = await api.productsOfficial({
         tab,
@@ -184,6 +184,17 @@ function SiteProducts({ shops }: { shops: Shop[] }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (loading || !!busy || !!menu || drawerOpen || expanded.size > 0 || selected.size > 0 || temporary) return;
+    let active = false;
+    const timer = window.setInterval(async () => {
+      if (document.hidden || active) return;
+      active = true;
+      try { await load(true); } finally { active = false; }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [load, loading, busy, menu, drawerOpen, expanded.size, selected.size, temporary]);
 
   // 菜单外部点击关闭
   useEffect(() => {

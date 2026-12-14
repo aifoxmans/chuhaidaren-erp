@@ -249,8 +249,8 @@ pub async fn list_webhook_events(
 ) -> ApiResult<Json<Value>> {
     user.require_platform_admin()?;
     let rows: Vec<admin::WebhookRow> = sqlx::query_as(
-        "SELECT w.id, NULL::text, w.event_type, w.shop_id_external, w.signature_valid, w.processed, w.payload, w.created_at
-         FROM webhook_events w WHERE w.tenant_id = $1 ORDER BY w.created_at DESC LIMIT 200",
+        "SELECT w.id, NULL::text, w.event_type, w.shop_id_external, w.signature_valid, w.processed, w.payload, w.created_at, j.status, COALESCE(j.attempts,0), COALESCE(w.processing_error,j.error), j.next_attempt_at
+         FROM webhook_events w LEFT JOIN sync_jobs j ON j.id=w.sync_job_id WHERE w.tenant_id = $1 ORDER BY w.created_at DESC LIMIT 200",
     )
     .bind(user.tenant_id)
     .fetch_all(&state.pool)

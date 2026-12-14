@@ -404,10 +404,9 @@ pub async fn search_orders(
     if !page_token.is_empty() {
         q.push(("page_token".to_string(), page_token.to_string()));
     }
-    let body = json!({
-        "create_time_from": update_time_from,
-        "sort_order": "ASC"
-    });
+    q.push(("sort_field".into(), "update_time".into()));
+    q.push(("sort_order".into(), "ASC".into()));
+    let body = json!({ "update_time_ge": update_time_from });
     api_call(http, app, access_token, "POST", "/order/202309/orders/search", &q, Some(body), log).await
 }
 
@@ -549,8 +548,8 @@ pub async fn get_order_detail(
         app,
         access_token,
         "GET",
-        &format!("/order/202309/orders/{order_id}"),
-        &[("shop_cipher".to_string(), shop_cipher.to_string())],
+        "/order/202309/orders",
+        &[("shop_cipher".to_string(), shop_cipher.to_string()), ("ids".into(), order_id.into())],
         None,
         log,
     )

@@ -54,7 +54,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install video processing runtime
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+        timeout-minutes: 3
+        run: |
+          if ! command -v ffmpeg >/dev/null || [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y ffmpeg fonts-dejavu-core
+          fi
       - name: Rust regression tests and build
         run: |
           cargo test --locked
@@ -69,4 +74,22 @@ jobs:
         with:
           name: erp-web-${{ github.sha }}
           path: web/dist
+          retention-days: 7
+      - name: Verify webhook status UI in browser
+        run: |
+          npm --prefix web run preview -- --host 127.0.0.1 --port 5173 > /tmp/erp-preview.log 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          npx --yes --package @playwright/cli playwright-cli install-browser chrome
+          npx --yes --package @playwright/cli playwright-cli -s=shop-webhook-ui open about:blank --browser chrome
+          npx --yes --package @playwright/cli playwright-cli -s=shop-webhook-ui run-code --filename=web/scripts/shop-webhooks.pw.js > /tmp/shop-ui-result.txt
+          cat /tmp/shop-ui-result.txt
+          grep -q 'Shop webhook browser checks passed' /tmp/shop-ui-result.txt
+          npx --yes --package @playwright/cli playwright-cli -s=shop-webhook-ui close
+      - name: Upload webhook UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shop-webhook-ui-${{ github.sha }}
+          path: shop-webhook-*.png
           retention-days: 7

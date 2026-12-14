@@ -107,9 +107,9 @@ export default function Orders() {
     }
   }
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     const isCurrent = beginListRequest();
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
       const res = await api.ordersOfficial({
         tab,
@@ -134,6 +134,17 @@ export default function Orders() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (loading || detailOpen || !!opsBusy) return;
+    let active = false;
+    const timer = window.setInterval(async () => {
+      if (document.hidden || active) return;
+      active = true;
+      try { await load(true); } finally { active = false; }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [load, loading, detailOpen, opsBusy]);
 
   useEffect(() => {
     api

@@ -10,8 +10,8 @@ export default function WebhookEvents({ admin = false }: { admin?: boolean }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       const res = admin ? await api.adminWebhookEvents() : await api.webhookEvents();
       setItems(res.items as Row[]);
@@ -25,12 +25,14 @@ export default function WebhookEvents({ admin = false }: { admin?: boolean }) {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 5000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   return (
     <div>
       <h1 className="page-title">{admin ? 'Webhook 事件（平台）' : 'Webhook 事件'}</h1>
-      <p className="page-desc">平台推送的 Webhook 事件记录，含验签与处理状态。</p>
+      <p className="page-desc">商品与订单变更会在后台拉取上游最新详情。每 5 秒刷新处理状态，失败自动有限重试。</p>
       <ErrorBox message={error} />
       <div className="toolbar">
         <button className="btn" onClick={() => void load()}>
@@ -49,7 +51,7 @@ export default function WebhookEvents({ admin = false }: { admin?: boolean }) {
                 <th>事件类型</th>
                 <th>店铺外部 ID</th>
                 <th>验签</th>
-                <th>已处理</th>
+                <th>同步状态</th>
                 <th>Payload</th>
               </tr>
             </thead>
@@ -73,9 +75,12 @@ export default function WebhookEvents({ admin = false }: { admin?: boolean }) {
                     </span>
                   </td>
                   <td>
-                    <span className={ev.processed ? 'badge green' : 'badge gray'}>
-                      {ev.processed ? '已处理' : '未处理'}
+                    <span className={ev.processed ? 'badge green' : ev.sync_status === 'failed' ? 'badge red' : 'badge gray'}>
+                      {ev.processed ? '已同步' : ev.sync_status === 'running' ? '同步中' : ev.sync_status === 'pending' ? (ev.attempts > 0 ? '等待重试' : '排队中') : ev.sync_status === 'failed' ? '同步失败' : '未同步'}
                     </span>
+                    {ev.attempts > 0 && <div className="muted">已尝试 {ev.attempts} 次</div>}
+                    {ev.sync_status === 'pending' && ev.attempts > 0 && <div className="muted">下次 {formatTime(ev.next_attempt_at)}</div>}
+                    {ev.error && !ev.processed && <div className="muted" style={{ maxWidth: 280, fontSize: 12 }}>{ev.error}</div>}
                   </td>
                   <td>
                     <PayloadView payload={ev.payload} />
