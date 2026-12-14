@@ -1,0 +1,51 @@
+name: One authorized video acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: "Fixed UUID for the single authorized test; reuse for all polls"
+        required: true
+        type: string
+      mode:
+        type: choice
+        default: inspect
+        options: [inspect, submit, poll]
+permissions:
+  contents: read
+concurrency:
+  group: video-acceptance-${{ inputs.request_id }}
+  cancel-in-progress: false
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check single-submission and redaction safeguards on the runner
+        run: python3 scripts/live_video_acceptance_test.py
+      - name: Use normal login and task API; keep credentials and inputs private
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          ACCEPTANCE_ID: ${{ inputs.request_id }}
+          ACCEPTANCE_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import os, uuid; uuid.UUID(os.environ["ACCEPTANCE_ID"]); assert os.environ["ACCEPTANCE_MODE"] in ("inspect","submit","poll")'
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/erp_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
+          {
+            printf '%s\n' "$DEPLOY_PATH" "$ACCEPTANCE_ID" "$ACCEPTANCE_MODE"
+            cat deploy/live_video_acceptance.py
+          } | timeout 150s ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            'IFS= read -r ACCEPTANCE_ROOT && IFS= read -r ACCEPTANCE_ID && IFS= read -r ACCEPTANCE_MODE && export ACCEPTANCE_ROOT ACCEPTANCE_ID ACCEPTANCE_MODE && exec python3 -'
