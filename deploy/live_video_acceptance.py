@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -77,6 +78,7 @@ def main():
         return result['data']
 
     login = api('/api/auth/login', {'email': email, 'password': password})
+    print('Normal application login succeeded', flush=True)
     del email, password, credentials
     headers['Authorization'] = 'Bearer '+login['token']
 
@@ -169,6 +171,8 @@ if __name__ == '__main__':
     except RuntimeError as error:
         print('Acceptance stopped: '+str(error), flush=True)
         sys.exit(1)
-    except Exception:
-        print('Acceptance stopped: unexpected_transport_or_metadata_error', flush=True)
+    except Exception as error:
+        # Class and source line are safe; exception text may contain private data.
+        line = traceback.extract_tb(error.__traceback__)[-1].lineno
+        print(f'Acceptance stopped: {type(error).__name__} at helper line {line}', flush=True)
         sys.exit(1)
