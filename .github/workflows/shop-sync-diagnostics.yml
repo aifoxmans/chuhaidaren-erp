@@ -1,0 +1,53 @@
+name: Inspect shop synchronization (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 3
+    steps:
+      - name: Read bounded shop and webhook health summaries
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/erp_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
+          {
+            printf '%s\n' "$DEPLOY_PATH"
+            cat <<'REMOTE'
+          set -eu
+          cd "$1"
+          docker inspect --format 'running={{.State.Running}} oom={{.State.OOMKilled}} image={{.Config.Image}}' chuhaidaren-erp
+          docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' postgres psql -U erp -d erp -v ON_ERROR_STOP=1 <<'SQL'
+          SELECT status,count(*),count(*) FILTER(WHERE last_order_sync_at>now()-interval '30 minutes') AS recent_order_sync,
+            count(*) FILTER(WHERE last_product_sync_at>now()-interval '2 hours') AS recent_product_sync
+            FROM shops GROUP BY status;
+          SELECT to_jsonb(s)->>'webhook_status' AS subscriptions,count(*),
+            count(*) FILTER(WHERE to_jsonb(s)->>'webhook_checked_at' IS NOT NULL) AS checked FROM shops s GROUP BY 1;
+          SELECT event_type,signature_valid,processed,count(*) FROM webhook_events
+            WHERE created_at>now()-interval '48 hours' GROUP BY 1,2,3 ORDER BY count(*) DESC LIMIT 20;
+          SELECT kind,trigger_source,status,count(*) FROM sync_jobs WHERE created_at>now()-interval '24 hours'
+            GROUP BY 1,2,3 ORDER BY 1,2,3;
+          SELECT endpoint,platform_code,http_status,success,count(*) FROM platform_api_logs
+            WHERE created_at>now()-interval '2 hours' AND (endpoint='/event/202309/webhooks' OR endpoint='/order/202309/orders/search')
+            GROUP BY 1,2,3,4 ORDER BY 1,2;
+          SELECT count(*) AS running_reference_jobs FROM reference_jobs WHERE status='running';
+          SELECT count(*) AS unconfirmed_inflight FROM ai_tasks WHERE gateway_task_id IS NULL AND remix_due IS NULL
+            AND studio_input IS NOT NULL AND status IN ('queued','running');
+          SQL
+          REMOTE
+          } | timeout 60s ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'IFS= read -r directory && exec sh -s -- "$directory"'
