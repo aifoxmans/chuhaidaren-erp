@@ -3,6 +3,25 @@ use reqwest::{header, RequestBuilder, StatusCode, Url};
 use std::{future::Future, path::Path, time::Duration};
 use tokio::{fs::OpenOptions, io::AsyncWriteExt};
 
+pub(super) struct TransportGuard(pub tokio::task::JoinHandle<()>);
+impl Drop for TransportGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+pub(super) struct Prepared {
+    pub builder: RequestBuilder,
+    pub guard: Option<TransportGuard>,
+}
+impl From<RequestBuilder> for Prepared {
+    fn from(builder: RequestBuilder) -> Self {
+        Self {
+            builder,
+            guard: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Progress {
     pub downloaded: u64,
@@ -66,9 +85,9 @@ fn strong_etag(headers: &header::HeaderMap) -> Option<header::HeaderValue> {
 }
 
 // The request factory is injected for local transport tests. Production always
-// supplies studio::public_media_request: each attempt and redirect repeats its
-// public-address/DNS pinning checks, with no proxy or credentials added here.
-pub(super) async fn download<R, RF, P, PF>(
+// supplies reference_egress::request: each attempt and redirect repeats its
+// public-address/DNS pinning checks; transport credentials stay in the proxy.
+pub(super) async fn download<R, RF, P, PF, B>(
     raw: &str,
     path: &Path,
     max: u64,
@@ -77,14 +96,15 @@ pub(super) async fn download<R, RF, P, PF>(
 ) -> ApiResult<()>
 where
     R: FnMut(Url) -> RF,
-    RF: Future<Output = ApiResult<RequestBuilder>>,
+    RF: Future<Output = ApiResult<B>>,
+    B: Into<Prepared>,
     P: FnMut(Progress) -> PF,
     PF: Future<Output = ApiResult<()>>,
 {
     bounded(raw, path, max, POLICY, request, progress).await
 }
 
-async fn bounded<R, RF, P, PF>(
+async fn bounded<R, RF, P, PF, B>(
     raw: &str,
     path: &Path,
     max: u64,
@@ -94,7 +114,8 @@ async fn bounded<R, RF, P, PF>(
 ) -> ApiResult<()>
 where
     R: FnMut(Url) -> RF,
-    RF: Future<Output = ApiResult<RequestBuilder>>,
+    RF: Future<Output = ApiResult<B>>,
+    B: Into<Prepared>,
     P: FnMut(Progress) -> PF,
     PF: Future<Output = ApiResult<()>>,
 {
@@ -143,7 +164,7 @@ where
     .map_err(|_| ApiError::bad("原片下载超过 6 分钟，任务已停止，请重试或上传原片"))?
 }
 
-async fn attempt<R, RF, P, PF>(
+async fn attempt<R, RF, P, PF, B>(
     initial: &Url,
     path: &Path,
     max: u64,
@@ -154,7 +175,8 @@ async fn attempt<R, RF, P, PF>(
 ) -> ApiResult<Attempt>
 where
     R: FnMut(Url) -> RF,
-    RF: Future<Output = ApiResult<RequestBuilder>>,
+    RF: Future<Output = ApiResult<B>>,
+    B: Into<Prepared>,
     P: FnMut(Progress) -> PF,
     PF: Future<Output = ApiResult<()>>,
 {
@@ -163,23 +185,22 @@ where
         let resume =
             partial.bytes > 0 && partial.etag.is_some() && partial.resource.as_ref() == Some(&url);
         let response = tokio::time::timeout(policy.connect, async {
-            let mut builder = request(url.clone())
-                .await?
-                .header(header::ACCEPT_ENCODING, "identity");
+            let Prepared { builder, guard } = request(url.clone()).await?.into();
+            let mut builder = builder.header(header::ACCEPT_ENCODING, "identity");
             if resume {
                 builder = builder
                     .header(header::RANGE, format!("bytes={}-", partial.bytes))
                     .header(header::IF_RANGE, partial.etag.clone().unwrap());
             }
             // Keep policy errors separate from retryable transport failures.
-            Ok::<_, ApiError>(builder.send().await)
+            Ok::<_, ApiError>((builder.send().await, guard))
         })
         .await;
-        let mut response = match response {
+        let (mut response, _transport_guard) = match response {
             Err(_) => return Ok(retry("连接原片来源超时")),
             Ok(result) => match result? {
-                Err(_) => return Ok(retry("连接原片来源失败")),
-                Ok(response) => response,
+                (Err(_), _) => return Ok(retry("连接原片来源失败")),
+                (Ok(response), guard) => (response, guard),
             },
         };
         let status = response.status();

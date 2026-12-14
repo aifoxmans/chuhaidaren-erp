@@ -722,6 +722,19 @@ async fn result_video(state: &AppState, gateway: &str, raw: &str) -> ApiResult<V
 }
 
 pub(super) async fn public_media_request(url: reqwest::Url) -> ApiResult<reqwest::RequestBuilder> {
+    let addrs = public_media_addresses(&url).await?;
+    let host = url.host_str().unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addrs)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| ApiError::bad("无法初始化原片连接"))?;
+    Ok(client.get(url))
+}
+
+pub(super) async fn public_media_addresses(url: &reqwest::Url) -> ApiResult<Vec<std::net::SocketAddr>> {
     let invalid = || ApiError::bad("请使用可公开读取的 HTTPS 素材链接");
     if !url.username().is_empty() || url.password().is_some() {return Err(invalid());}
     let host = url
@@ -739,16 +752,7 @@ pub(super) async fn public_media_request(url: reqwest::Url) -> ApiResult<reqwest
     if addrs.is_empty() || addrs.iter().any(|s| !public_address(s.ip())) {
         return Err(invalid());
     }
-    // Bind this request to the checked public addresses. Never send gateway
-    // credentials, system proxy credentials, or follow a redirect to another host.
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &addrs)
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|_| invalid())?;
-    Ok(client.get(url))
+    Ok(addrs)
 }
 
 pub(super) async fn gateway_video_request(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<reqwest::RequestBuilder> {

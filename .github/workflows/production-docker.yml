@@ -290,7 +290,7 @@ jobs:
             active_worker=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$DEPLOY_PATH" --filter label=com.docker.compose.service=reference-worker)
             if [ -n "$active_worker" ]; then
               active_jobs=$(docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=3000' postgres \
-                psql -X -At -v ON_ERROR_STOP=1 -U erp -d erp -c "SELECT count(*) FROM reference_jobs WHERE status='running' AND lease_until>now()")
+                psql -X -At -v ON_ERROR_STOP=1 -U erp -d erp -c "SELECT count(*) FROM reference_jobs WHERE status='running' AND lease_until>now()" </dev/null)
               if [ "$active_jobs" != 0 ]; then
                 echo 'Reference tasks are active; deployment deferred before container changes'
                 exit 1
@@ -338,7 +338,7 @@ jobs:
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=4 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r image_archive && IFS= read -r tcr_user && IFS= read -r tcr_password && if [ "$image_archive" != true ]; then printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null; fi && exec sh -s -- "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag" "$image_archive"'
+            'IFS= read -r deploy_path && IFS= read -r image_registry && IFS= read -r image_namespace && IFS= read -r image_name && IFS= read -r image_tag && IFS= read -r image_archive && IFS= read -r tcr_user && IFS= read -r tcr_password && if [ "$image_archive" != true ]; then printf "%s" "$tcr_password" | docker login "$image_registry" -u "$tcr_user" --password-stdin >/dev/null; fi && remote_script=$(mktemp) && cat > "$remote_script" && sh "$remote_script" "$deploy_path" "$image_registry" "$image_namespace" "$image_name" "$image_tag" "$image_archive" </dev/null; result=$?; if [ -n "${remote_script:-}" ]; then rm -f -- "$remote_script"; fi; exit "$result"'
 
       - name: Initialize TikTok account-holder application
         if: ${{ inputs.deploy_existing_sha == '' && !inputs.build_only }}

@@ -3,6 +3,7 @@ pub mod business;
 pub mod reference_media;
 pub mod reference_jobs;
 mod reference_download;
+mod reference_egress;
 pub mod reference_resolver;
 pub mod reference_sources;
 pub mod potential;

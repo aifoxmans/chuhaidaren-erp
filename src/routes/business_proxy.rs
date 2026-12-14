@@ -55,6 +55,15 @@ pub async fn active_client(s: &AppState) -> ApiResult<Client> {
     client_for(s, stored(s).await?.as_deref())
 }
 
+// Reference downloads reuse an existing configured proxy without changing the
+// Business API's route. The caller must not log this credential-bearing value.
+pub(super) async fn reference_proxy_url(s: &AppState) -> ApiResult<String> {
+    match stored(s).await?.filter(|key| !key.is_empty()) {
+        Some(key) => decode(s, &key),
+        None => Ok(deployment_proxy_url()),
+    }
+}
+
 pub(super) fn proxy_url(input: &str) -> ApiResult<Url> {
     let invalid =
         || ApiError::bad("请输入完整的 HTTP 或 HTTPS 代理地址，仅支持主机、端口和可选的认证信息");

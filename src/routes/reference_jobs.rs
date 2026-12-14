@@ -328,7 +328,7 @@ async fn probe(path: &std::path::Path) -> ApiResult<Info> {
 }
 
 async fn download(s: &AppState, j: &Job, raw: &str, path: &std::path::Path) -> ApiResult<()> {
-    super::reference_download::download(raw, path, MAX_SOURCE as u64, studio::public_media_request, |p| async move {
+    super::reference_download::download(raw, path, MAX_SOURCE as u64, |url| super::reference_egress::request(s, url), |p| async move {
         j.progress(s, if p.reconnecting { "download_retry" } else { "download" },
             p.total.filter(|n| *n > 0).map(|n| 10 + (p.downloaded * 30 / n).min(30) as i32).unwrap_or(10),
             p.downloaded as i64, p.total.map(|n| n as i64)).await
