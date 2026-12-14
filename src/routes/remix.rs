@@ -16,6 +16,10 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
 
+const REMIX_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+// Allow the submitting worker to save its outcome before stale-work recovery.
+const REMIX_STALE_AFTER: Duration = REMIX_TIMEOUT.saturating_add(Duration::from_secs(120));
+
 #[derive(Serialize, Deserialize)]
 pub struct Remix {
     pub source_id: Uuid,
@@ -191,7 +195,7 @@ async fn next(s: &AppState) -> ApiResult<bool> {
         return Ok(false);
     };
     let result = tokio::time::timeout(
-        Duration::from_secs(240),
+        REMIX_TIMEOUT,
         studio::run_remix(s, tenant, input, stage == "smart"),
     )
     .await;
@@ -200,7 +204,7 @@ async fn next(s: &AppState) -> ApiResult<bool> {
         Ok(Err(e)) => (None, Some(e.msg)),
         Err(_) => (
             None,
-            Some("复刻超时，提交结果未确认，请先核对上游任务".to_owned()),
+            Some("复刻等待超过 2 小时，提交结果未确认，请先核对上游任务".to_owned()),
         ),
     };
     sqlx::query("UPDATE ai_tasks SET gateway_task_id=$2,error=$3,status=CASE WHEN $3::text IS NULL THEN 'queued' ELSE 'failed' END,updated_at=now()
@@ -213,8 +217,8 @@ pub fn spawn(s: AppState) {
     tokio::spawn(async move {
         loop {
             let _=sqlx::query("UPDATE ai_tasks SET status='failed',error='提交结果未确认，请先核对上游任务',updated_at=now()
-                WHERE remix_stage IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL AND updated_at<now()-interval '6 minutes'")
-                .execute(&s.pool).await;
+                WHERE remix_stage IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL AND updated_at<now()-make_interval(secs=>$1)")
+                .bind(REMIX_STALE_AFTER.as_secs_f64()).execute(&s.pool).await;
             match next(&s).await {
                 Ok(true) => continue,
                 Err(e) => tracing::warn!("remix worker: {}", e.msg),

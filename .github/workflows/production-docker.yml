@@ -296,6 +296,12 @@ jobs:
                 exit 1
               fi
             fi
+            active_remix=$(docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=3000' postgres \
+              psql -X -At -v ON_ERROR_STOP=1 -U erp -d erp -c "SELECT count(*) FROM ai_tasks WHERE remix_stage IS NOT NULL AND status IN ('queued','running') AND gateway_task_id IS NULL AND remix_due IS NULL AND updated_at>=now()-interval '122 minutes'" </dev/null)
+            if [ "$active_remix" != 0 ]; then
+              echo 'Remix submissions are active; deployment deferred before container changes'
+              exit 1
+            fi
             docker compose up -d --remove-orphans --pull never
 
             for attempt in $(seq 1 30); do
