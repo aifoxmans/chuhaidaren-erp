@@ -28,7 +28,7 @@ def sql(query):
         ['docker', 'compose', 'exec', '-T', '-e',
          'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=3000',
          'postgres', 'psql', '-X', '-At', '-v', 'ON_ERROR_STOP=1', '-U', 'erp', '-d', 'erp', '-c', query],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
     )
     if result.returncode:
         fail('metadata_read_failed')
@@ -53,7 +53,7 @@ def main():
     credentials = subprocess.run(
         ['docker', 'compose', 'exec', '-T', 'api', 'sh', '-c',
          'printf "%s\\000%s" "$PLATFORM_ADMIN_EMAIL" "$PLATFORM_ADMIN_PASSWORD"'],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
     )
     if credentials.returncode or credentials.stdout.count(b'\0') != 1:
         fail('configured_login_unavailable')
