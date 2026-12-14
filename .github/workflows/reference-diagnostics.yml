@@ -1,0 +1,53 @@
+name: Read reference download diagnostics
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 3
+    steps:
+      - name: Read only recent failure metadata and worker state
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/erp_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/erp_deploy" "$HOME/.ssh/known_hosts"
+          {
+            printf '%s\n' "$DEPLOY_PATH"
+            cat <<'REMOTE'
+          set -eu
+          cd "$1"
+          curl -fsS --max-time 3 http://127.0.0.1:8999/health
+          worker=$(docker compose --profile reference-processing ps -q reference-worker)
+          test -n "$worker"
+          docker inspect --format 'worker_running={{.State.Running}} oom={{.State.OOMKilled}} memory={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}}' "$worker"
+          docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U erp -d erp <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout='3s';
+          SELECT status,stage,progress,downloaded,total_bytes,attempts,
+            input->>'cap' AS cap_seconds,
+            CASE WHEN input->>'url' IS NOT NULL THEN 'direct' WHEN source_object IS NOT NULL THEN 'stored' ELSE 'resolved' END AS source_kind,
+            round(extract(epoch FROM updated_at-created_at)) AS elapsed_seconds,
+            error
+          FROM reference_jobs
+          WHERE status='failed' AND stage='download' AND input->>'cap'='120'
+            AND updated_at > now()-interval '24 hours'
+          ORDER BY updated_at DESC LIMIT 3;
+          COMMIT;
+          SQL
+          REMOTE
+          } | timeout 45s ssh -i "$HOME/.ssh/erp_deploy" -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'IFS= read -r directory && exec sh -s -- "$directory"'
