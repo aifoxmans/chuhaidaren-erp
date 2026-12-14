@@ -31,6 +31,11 @@ Postgres 镜像使用阿里云深圳镜像 `registry.cn-shenzhen.aliyuncs.com/ep
 `REFERENCE_PROCESSING_ENABLED` 与 `COMPOSE_PROFILES`，保留其他配置；启动前核验实际容器限额，
 失败时恢复原配置与业务 API。既有失败任务不会自动重试。
 
+原片下载断流时，在同一任务内最多自动重试 3 次，下载总时限 6 分钟。
+续传要求同一 URL、相同强 ETag、匹配的 Content-Range 与文件长度；源文件变化或源站忽略 Range 时重新下载。
+每次请求和重定向继续执行公开 HTTPS 地址校验与 DNS 固定，不自动加入代理或转发凭据。
+401/403 等访问拒绝不会反复重试。部署发现有效租约内仍有素材任务时，会在更换容器前退出。
+
 ## 1. 服务器初始化（root 跑一次）
 
 ```bash

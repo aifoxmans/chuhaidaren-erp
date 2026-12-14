@@ -287,11 +287,28 @@ jobs:
             done
             fi
 
+            active_worker=$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$DEPLOY_PATH" --filter label=com.docker.compose.service=reference-worker)
+            if [ -n "$active_worker" ]; then
+              active_jobs=$(docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=3000' postgres \
+                psql -X -At -v ON_ERROR_STOP=1 -U erp -d erp -c "SELECT count(*) FROM reference_jobs WHERE status='running' AND lease_until>now()")
+              if [ "$active_jobs" != 0 ]; then
+                echo 'Reference tasks are active; deployment deferred before container changes'
+                exit 1
+              fi
+            fi
             docker compose up -d --remove-orphans --pull never
 
             for attempt in $(seq 1 30); do
               if curl -fsS http://127.0.0.1:8999/health >/dev/null 2>&1; then
                 echo "chuhaidaren-erp is healthy (image: $IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME:$IMAGE_TAG)"
+                if docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' chuhaidaren-erp | grep -q '^REFERENCE_PROCESSING_ENABLED=true$'; then
+                  worker=$(docker compose ps -q reference-worker)
+                  test -n "$worker"
+                  test "$(docker inspect --format '{{.State.Running}}' "$worker")" = true
+                  test "$(docker inspect --format '{{.Config.Image}}' "$worker")" = "$IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME:$IMAGE_TAG"
+                  test "$(docker inspect --format '{{.HostConfig.Memory}}:{{.HostConfig.NanoCpus}}:{{.HostConfig.PidsLimit}}' "$worker")" = '536870912:500000000:32'
+                  echo 'Isolated reference worker healthy; resource limits verified'
+                fi
                 docker compose ps
                 if ! docker compose exec -T api /app/chuhaidaren-erp --check-business-egress; then
                   echo "::warning::TikTok Business API could not be reached on the saved platform route"
