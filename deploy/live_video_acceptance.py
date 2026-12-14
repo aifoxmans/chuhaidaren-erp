@@ -136,7 +136,7 @@ def main():
                          person_bound=bool(payload.get('person_id')))), flush=True)
 
     def status():
-        raw = sql(f"SELECT json_build_object('status',status,'has_upstream_id',gateway_task_id IS NOT NULL,'remix_stage',remix_stage,'result_available',result_url IS NOT NULL,'has_error',error IS NOT NULL,'unconfirmed',coalesce(position(chr(26410)||chr(30830)||chr(35748) in error)>0,false)) FROM ai_tasks WHERE id='{task_id}' AND tenant_id='{tenant}'")
+        raw = sql(f"SELECT json_build_object('status',status,'has_upstream_id',gateway_task_id IS NOT NULL,'remix_stage',remix_stage,'result_available',result_url IS NOT NULL,'has_error',error IS NOT NULL,'elapsed_seconds',round(extract(epoch FROM updated_at-created_at)),'upstream_http_code',substring(error from 'HTTP ([0-9]{{3}})'),'unconfirmed',coalesce(position(chr(26410)||chr(30830)||chr(35748) in error)>0,false)) FROM ai_tasks WHERE id='{task_id}' AND tenant_id='{tenant}'")
         return json.loads(raw) if raw else None
 
     current = status()
