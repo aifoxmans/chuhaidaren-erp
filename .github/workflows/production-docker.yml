@@ -128,6 +128,11 @@ jobs:
           provenance: false
           sbom: false
 
+      - name: Verify reference processing within production limits
+        if: ${{ inputs.deploy_existing_sha == '' }}
+        timeout-minutes: 12
+        run: bash scripts/reference_container_smoke.sh "${GHCR_IMAGE}:${{ github.sha }}"
+
       # Mirror GHCR -> TCR with plain docker pull/tag/push (same pattern as
       # litellm-gateway). buildx multi-registry export hung silently while
       # pushing the manifest to ccr.ccs.tencentyun.com (Run #5, 2026-11-23),

@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
 const MAX_SOURCE: usize = 100 * 1024 * 1024;
@@ -248,28 +249,66 @@ fn io_error(_: std::io::Error) -> ApiError {
 async fn command(program: &str, args: &[String]) -> ApiResult<Vec<u8>> {
     let mut command = Command::new(program);
     // These options precede -i, bounding the decoder as well as the encoder.
-    command.args(["-threads", "1", "-max_alloc", "67108864"]);
+    command.args(["-hide_banner", "-threads", "1", "-max_alloc", "67108864"]);
     if program == "ffmpeg" {
         command.args(["-filter_threads", "1", "-filter_complex_threads", "1"]);
     }
-    let child = command
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| ApiError::internal("视频处理程序不可用，请检查服务镜像"))?;
-    let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output())
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (status, stdout, stderr) = tokio::time::timeout(Duration::from_secs(180), async {
+        tokio::try_join!(child.wait(), output_tail(stdout, 65536), output_tail(stderr, 16384))
+    })
         .await
         .map_err(|_| ApiError::bad("视频处理超时，任务已停止，请缩短原片后重试"))?
         .map_err(|_| ApiError::internal("视频处理程序不可用，请检查服务镜像"))?;
-    if !output.status.success() {
-        return Err(ApiError::bad(
-            "视频解码或处理失败，请使用有效的 MP4、MOV 或 WebM 原片",
-        ));
+    if !status.success() {
+        #[cfg(unix)]
+        let killed = {
+            use std::os::unix::process::ExitStatusExt;
+            status.signal() == Some(9)
+        };
+        #[cfg(not(unix))]
+        let killed = false;
+        let (reason, message) = processing_failure(killed, &stderr);
+        // Do not log raw FFmpeg output: it can contain paths and source metadata.
+        tracing::warn!(program, code=status.code(), reason, "reference media process failed");
+        return Err(ApiError::bad(message));
     }
-    Ok(output.stdout)
+    Ok(stdout)
+}
+
+async fn output_tail(mut stream: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut tail = Vec::with_capacity(limit + 4096);
+    let mut buffer = [0; 4096];
+    loop {
+        let count = stream.read(&mut buffer).await?;
+        if count == 0 { return Ok(tail); }
+        tail.extend_from_slice(&buffer[..count]);
+        if tail.len() > limit { tail.drain(..tail.len() - limit); }
+    }
+}
+
+fn processing_failure(killed: bool, stderr: &[u8]) -> (&'static str, &'static str) {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if killed || text.contains("cannot allocate memory") || text.contains("out of memory") {
+        ("resource_limit", "视频处理进程因资源不足或被系统终止而停止，请重试或使用较低分辨率原片")
+    } else if text.contains("no space left on device") {
+        ("scratch_full", "视频处理临时空间不足，请使用体积较小的原片")
+    } else if text.contains("pthread_create") || text.contains("resource temporarily unavailable") {
+        ("process_limit", "视频处理资源暂时不足，请稍后重试")
+    } else if text.contains("invalid data found") || text.contains("moov atom not found") {
+        ("invalid_media", "视频内容损坏或不完整，请重新上传有效的 MP4、MOV 或 WebM 原片")
+    } else {
+        ("processing_failed", "视频裁剪或压缩未完成，请重试；若仍失败，请更换原片并联系管理员检查处理服务")
+    }
 }
 #[derive(Debug)]
 struct Info {
@@ -455,7 +494,9 @@ async fn process(s: &AppState, j: &Job) -> ApiResult<Uuid> {
             "-i".into(),
             original.to_string_lossy().into_owned(),
         ];
-        args.extend(["-t",&seconds.max(0.04).to_string(),"-map","0:v:0","-map","0:a:0?","-vf","scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2","-r","30","-c:v","libx264","-preset","fast","-threads","1","-pix_fmt","yuv420p","-b:v",&format!("{rate}k"),"-maxrate",&format!("{rate}k"),"-bufsize",&format!("{}k",rate*2),"-c:a","aac","-b:a","96k","-movflags","+faststart"].map(str::to_owned));
+        args.extend(["-t",&seconds.max(0.04).to_string(),"-map","0:v:0","-map","0:a:0?"].map(str::to_owned));
+        args.extend(serde_json::from_str::<Vec<String>>(include_str!("reference_transcode.json")).expect("embedded transcode options"));
+        args.extend(["-b:v",&format!("{rate}k"),"-maxrate",&format!("{rate}k"),"-bufsize",&format!("{}k",rate*2),"-c:a","aac","-b:a","96k","-movflags","+faststart"].map(str::to_owned));
         args.push(output.to_string_lossy().into_owned());
         // Container and audio timestamps can exceed -t by a few frames.
         // Measure the actual result and compensate before submitting upstream.
@@ -471,14 +512,13 @@ async fn process(s: &AppState, j: &Job) -> ApiResult<Uuid> {
         result = output;
     }
     let final_info = probe(&result).await?;
-    let bytes = tokio::fs::read(&result).await.map_err(io_error)?;
-    if bytes.len() > MAX_RESULT
+    let result_size = tokio::fs::metadata(&result).await.map_err(io_error)?.len();
+    if result_size > MAX_RESULT as u64
         || final_info.duration > j.input.cap
         || (info.audio && !final_info.audio)
     {
         return Err(ApiError::bad("处理结果未满足模型时长、大小或音轨要求"));
     }
-    let mime = studio::video_type(&bytes)?;
     j.progress(s, "frames", 75, 0, None).await?;
     let count = ((info.duration * 3.).ceil() as usize).clamp(4, 64);
     let cols = (count as f64).sqrt().ceil() as usize;
@@ -508,6 +548,9 @@ async fn process(s: &AppState, j: &Job) -> ApiResult<Uuid> {
     .map(str::to_owned);
     command("ffmpeg", &args).await?;
     j.progress(s, "store", 90, 0, None).await?;
+    // Avoid retaining the whole compressed video while decoding the storyboard.
+    let bytes = tokio::fs::read(&result).await.map_err(io_error)?;
+    let mime = studio::video_type(&bytes)?;
     let object = media_store::store(s, j.tenant, mime, bytes.into()).await?;
     sqlx::query("INSERT INTO studio_reference_videos(object_id,duration_seconds,width,height,has_audio) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
         .bind(object).bind(final_info.duration).bind(final_info.width).bind(final_info.height).bind(final_info.audio).execute(&s.pool).await?;
@@ -580,6 +623,24 @@ pub async fn run_worker(s: AppState) -> ApiResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn process_output_is_drained_with_bounded_memory() {
+        let input = vec![b'x'; 100_000];
+        let mut input = &input[..];
+        assert_eq!(output_tail(&mut input, 16384).await.unwrap().len(), 16384);
+        assert_eq!(output_tail(&b"first final"[..], 5).await.unwrap(), b"final");
+    }
+    #[test]
+    fn resource_failures_are_not_reported_as_bad_video_formats() {
+        for text in ["Cannot allocate memory", "Out of memory"] {
+            assert_eq!(processing_failure(false, text.as_bytes()).0, "resource_limit");
+        }
+        assert_eq!(processing_failure(true, b"").0, "resource_limit");
+        assert_eq!(processing_failure(false, b"No space left on device").0, "scratch_full");
+        assert_eq!(processing_failure(false, b"moov atom not found").0, "invalid_media");
+        let (_, message) = processing_failure(false, b"failed at /private/path?token=secret");
+        assert!(!message.contains("private") && !message.contains("secret"));
+    }
     #[test]
     fn reject_missing_video_and_invalid_duration() {
         assert!(
