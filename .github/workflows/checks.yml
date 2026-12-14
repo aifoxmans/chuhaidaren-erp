@@ -70,3 +70,20 @@ jobs:
           name: erp-web-${{ github.sha }}
           path: web/dist
           retention-days: 7
+      - name: Verify webhook status UI in browser
+        run: |
+          npm --prefix web run preview -- --host 127.0.0.1 --port 5173 > /tmp/erp-preview.log 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          npx --yes --package @playwright/cli playwright-cli install-browser chrome
+          npx --yes --package @playwright/cli playwright-cli -s=shop-webhook-ui open about:blank --browser chrome
+          npx --yes --package @playwright/cli playwright-cli -s=shop-webhook-ui run-code --filename=web/scripts/shop-webhooks.pw.js > /tmp/shop-ui-result.txt
+          cat /tmp/shop-ui-result.txt
+          grep -q 'Shop webhook browser checks passed' /tmp/shop-ui-result.txt
+          npx --yes --package @playwright/cli playwright-cli -s=shop-webhook-ui close
+      - name: Upload webhook UI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: shop-webhook-ui-${{ github.sha }}
+          path: shop-webhook-*.png
+          retention-days: 7

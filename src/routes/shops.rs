@@ -265,6 +265,7 @@ pub async fn process_oauth_callback(state: &AppState, cb_id: Uuid) -> Result<(),
                    platform_app_id = EXCLUDED.platform_app_id, shop_cipher = EXCLUDED.shop_cipher, shop_name = EXCLUDED.shop_name,
                    shop_code = EXCLUDED.shop_code, region = EXCLUDED.region,
                    seller_type = EXCLUDED.seller_type, status = 'authorized',
+                   webhook_checked_at = NULL, webhook_status = 'pending', webhook_error = NULL,
                    authorized_at = now(), updated_at = now()
                  RETURNING id",
             )

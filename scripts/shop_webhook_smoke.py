@@ -127,6 +127,19 @@ def run(first, other, request, sql):
         wait_for(lambda: job_status(5) == 'succeeded')
         assert sql(f"SELECT status FROM orders WHERE shop_id='{shop}'") == 'CANCELLED'
         assert sql("SELECT processed FROM webhook_events WHERE delivery_key='notification:5'") == 't'
+        # Exhaustion is visible and does not spin forever.
+        state['fail'] = True
+        assert send(7) == 200
+        wait_for(lambda: sql("SELECT j.attempts FROM sync_jobs j JOIN webhook_events w ON w.sync_job_id=j.id WHERE w.delivery_key='notification:7'") == '1')
+        wait_for(lambda: job_status(7) == 'pending')
+        sql("UPDATE sync_jobs SET attempts=4,next_attempt_at=now() WHERE id=(SELECT sync_job_id FROM webhook_events WHERE delivery_key='notification:7')")
+        wait_for(lambda: job_status(7) == 'failed')
+        assert sql("SELECT processed FROM webhook_events WHERE delivery_key='notification:7'") == 'f'
+        state['fail'] = False
+        # Simulate a worker restart while a GET was in progress: lease is reclaimed.
+        assert send(8) == 200
+        sql("UPDATE sync_jobs SET status='running',started_at=now()-interval '4 minutes',attempts=1 WHERE id=(SELECT sync_job_id FROM webhook_events WHERE delivery_key='notification:8')")
+        wait_for(lambda: job_status(8) == 'succeeded')
         # Queue persistence failure must reject the delivery; redelivery then works.
         sql("CREATE FUNCTION ci_reject_webhook() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture queue unavailable'; END $$; CREATE TRIGGER ci_reject_webhook BEFORE INSERT ON sync_jobs FOR EACH ROW EXECUTE FUNCTION ci_reject_webhook();")
         try: assert send(6) == 500
@@ -143,7 +156,7 @@ def run(first, other, request, sql):
         full_job = result[1]['data']['job_id']
         wait_for(lambda: sql(f"SELECT status FROM sync_jobs WHERE id='{full_job}'") == 'succeeded', seconds=25)
         assert any(c[1].endswith('/orders/search') for c in state['calls'])
-        print('Shop webhook checks passed: targeted detail, signature, duplicate, tenant, stale snapshot, retry, durable ACK, subscriptions, incremental cursor')
+        print('Shop webhook checks passed: targeted detail, signature, duplicate, tenant, stale snapshot, retry/exhaustion, restart, durable ACK, subscriptions, incremental cursor')
     finally:
         sql(f"UPDATE platform_apps SET status='disabled' WHERE id='{app}'")
         server.shutdown()

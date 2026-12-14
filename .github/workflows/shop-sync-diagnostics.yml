@@ -43,7 +43,7 @@ jobs:
             WHERE created_at>now()-interval '2 hours' AND (endpoint='/event/202309/webhooks' OR endpoint='/order/202309/orders/search')
             GROUP BY 1,2,3,4 ORDER BY 1,2;
           SELECT count(*) AS running_reference_jobs FROM reference_jobs WHERE status='running';
-          SELECT count(*) AS unconfirmed_inflight FROM ai_tasks WHERE gateway_task_id IS NULL AND remix_due_at IS NULL
+          SELECT count(*) AS unconfirmed_inflight FROM ai_tasks WHERE gateway_task_id IS NULL AND remix_due IS NULL
             AND studio_input IS NOT NULL AND status IN ('queued','running');
           SQL
           REMOTE

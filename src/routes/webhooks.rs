@@ -29,7 +29,7 @@ fn signature_valid(key: &str, secret: &str, body: &[u8], provided: &str) -> bool
 }
 
 fn delivery_key(payload: &Value) -> String {
-    if let Some(id) = payload.get("tts_notification_id").and_then(identifier) {
+    if let Some(id) = payload.get("tts_notification_id").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len()<=256) {
         return format!("notification:{id}");
     }
     format!("payload:{}", hex::encode(Sha256::digest(payload.to_string().as_bytes())))

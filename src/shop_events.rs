@@ -107,6 +107,7 @@ async fn subscriptions(state: &AppState, shop: Uuid) -> Result<bool> {
     let data = tiktok::api_call(&state.http,&app,&token,"GET","/event/202309/webhooks",&query,None,Some(&log)).await?;
     let existing = data.get("webhooks").and_then(Value::as_array).ok_or_else(||anyhow!("invalid subscription response"))?;
     let mut conflict = false;
+    let mut failed = false;
     for topic in TOPICS {
         let configured: Vec<&Value> = existing.iter().filter(|v|v.get("event_type").and_then(Value::as_str)==Some(*topic)).collect();
         if !configured.is_empty() {
@@ -114,9 +115,12 @@ async fn subscriptions(state: &AppState, shop: Uuid) -> Result<bool> {
             if configured.iter().any(|v|v.get("address").and_then(Value::as_str)!=Some(address.as_str())) { conflict=true; }
             continue;
         }
-        tiktok::api_call(&state.http,&app,&token,"PUT","/event/202309/webhooks",&query,
-            Some(json!({"event_type":topic,"address":address})),Some(&log)).await?;
+        if tiktok::api_call(&state.http,&app,&token,"PUT","/event/202309/webhooks",&query,
+            Some(json!({"event_type":topic,"address":address})),Some(&log)).await.is_err() {
+            failed = true;
+        }
     }
+    if failed { return Err(anyhow!("one or more webhook topics could not be configured")); }
     Ok(conflict)
 }
 
