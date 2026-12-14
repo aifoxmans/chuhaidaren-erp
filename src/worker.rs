@@ -606,11 +606,11 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
         .fetch_one(&state.pool)
         .await
         .unwrap_or_else(|_| "manual".to_string());
-    let result = match kind {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(900), async { match kind {
         "products" => sync_products(state, job_id, shop_id, &trigger).await,
         "orders" => sync_orders(state, job_id, shop_id, &trigger).await,
         other => Err(anyhow!("unknown job kind {other}")),
-    };
+    }}).await.unwrap_or_else(|_| Err(anyhow!("shop sync timed out; incremental cursor retained")));
     match result {
         Ok((fetched, upserted)) => {
             sqlx::query("UPDATE sync_jobs SET status = 'succeeded', fetched_count = $1, upserted_count = $2, finished_at = now() WHERE id = $3")
@@ -657,8 +657,12 @@ pub fn spawn(state: AppState) {
     let s1 = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            let _ = sqlx::query("UPDATE sync_jobs SET status='failed',error='同步进程中断，等待定时补偿',finished_at=now()
+                WHERE target_id IS NULL AND status='running' AND started_at<now()-interval '20 minutes'")
+                .execute(&s1.pool).await;
             let job: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
                 "SELECT id, shop_id, kind FROM sync_jobs WHERE status = 'pending' AND target_id IS NULL ORDER BY created_at LIMIT 1",
             )
