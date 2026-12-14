@@ -154,7 +154,9 @@ def run(first, other, request, sql):
         result = request(f'/api/shops/{shop}/sync/orders', 'POST', {}, first['token'])
         assert result[0] == 200
         full_job = result[1]['data']['job_id']
+        sql(f"INSERT INTO webhook_events(platform_app_id,tenant_id,shop_id,sync_job_id,payload,signature_valid) VALUES('{app}','{tenant}','{shop}','{full_job}','{{}}',true)")
         wait_for(lambda: sql(f"SELECT status FROM sync_jobs WHERE id='{full_job}'") == 'succeeded', seconds=25)
+        assert sql(f"SELECT processed FROM webhook_events WHERE sync_job_id='{full_job}'") == 't'
         assert any(c[1].endswith('/orders/search') for c in state['calls'])
         print('Shop webhook checks passed: targeted detail, signature, duplicate, tenant, stale snapshot, retry/exhaustion, restart, durable ACK, subscriptions, incremental cursor')
     finally:

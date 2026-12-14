@@ -35,5 +35,5 @@ async page => {
   if (await page.getByText('等待重试', { exact: true }).count()) throw Error('Completed webhook still shows pending');
   await page.screenshot({ path: 'shop-webhook-events.png', fullPage: true });
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error('Page overflow');
-  console.log('Shop webhook browser checks passed');
+  return 'Shop webhook browser checks passed';
 }

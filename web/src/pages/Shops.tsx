@@ -23,6 +23,19 @@ export default function Shops() {
   }, []);
 
   useEffect(() => {
+    if (busyId || loading || refreshing) return;
+    let active = false;
+    const timer = window.setInterval(async () => {
+      if (document.hidden || active) return;
+      active = true;
+      try { setShops(await api.shops()); }
+      catch { /* Keep the last visible status; manual refresh exposes errors. */ }
+      finally { active = false; }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [busyId, loading, refreshing]);
+
+  useEffect(() => {
     (async () => {
       try {
         await load();

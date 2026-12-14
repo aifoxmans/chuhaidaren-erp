@@ -613,24 +613,28 @@ pub async fn run_job(state: &AppState, job_id: Uuid, shop_id: Uuid, kind: &str) 
     }}).await.unwrap_or_else(|_| Err(anyhow!("shop sync timed out; incremental cursor retained")));
     match result {
         Ok((fetched, upserted)) => {
+            let mut tx = state.pool.begin().await?;
             sqlx::query("UPDATE sync_jobs SET status = 'succeeded', fetched_count = $1, upserted_count = $2, finished_at = now() WHERE id = $3")
                 .bind(fetched)
                 .bind(upserted)
                 .bind(job_id)
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await?;
+            sqlx::query("UPDATE webhook_events SET processed=true,processing_error=NULL WHERE sync_job_id=$1")
+                .bind(job_id).execute(&mut *tx).await?;
             let col = match kind {
                 "products" => "last_product_sync_at",
                 "orders" => "last_order_sync_at",
                 _ => "",
             };
             if !col.is_empty() {
-                let _ = sqlx::query(&format!("UPDATE shops SET {col} = (SELECT started_at FROM sync_jobs WHERE id=$2), updated_at = now() WHERE id = $1"))
+                sqlx::query(&format!("UPDATE shops SET {col} = (SELECT started_at FROM sync_jobs WHERE id=$2), updated_at = now() WHERE id = $1"))
                     .bind(shop_id)
                     .bind(job_id)
-                    .execute(&state.pool)
-                    .await;
+                    .execute(&mut *tx)
+                    .await?;
             }
+            tx.commit().await?;
             Ok(())
         }
         Err(e) => {
