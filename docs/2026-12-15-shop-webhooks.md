@@ -19,7 +19,9 @@ CI 使用本地模拟上游与隔离 PostgreSQL 验证签名、重复投递、�
 
 ## 验证记录
 
-- [生产只读检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49390408590)：1 个有效授权店铺；近 48 小时没有 webhook；商品任务从 2026-11-23、订单任务从 2026-12-03 起遗留 running，阻塞后续定时入队。周期配置仍为订单 15 分钟、商品 60 分钟。
+- [生产只读检查](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49390408590)：1 个有效授权店铺；近 48 小时没有 webhook；商品任务从 2026-11-23、订单任务从 2026-12-03（UTC）起遗留 running，阻塞后续定时入队。周期配置仍为订单 15 分钟、商品 60 分钟。
 - [最终 CI](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49390735871)：65 项 Rust 测试、13 项前端测试、数据库流程与浏览器状态刷新检查全部通过，包含遗留全店任务回收的回归检查。
 - [修复镜像](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49390062703)：`c3575119b6ddeb234d420df113302555357ce109`，已构建并通过资源限制验证。最终测试提交 `98bb626` 与此镜像的应用源码、迁移、依赖和 Dockerfile 完全一致，差异仅为 runner 依赖设置与补充测试。
 - [回滚镜像](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49388495809)：`8651c543faa665b187a54e20e6118336854db442`，使用之前应用代码及完全相同的 0038 迁移，已在 runner 构建验证。
+- [正式部署](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49392033956)成功：生产仅载入预构建镜像。直连与既有代理均已测速，直连在 180 秒上限后切换代理续传，产物 SHA256 和镜像身份验证通过；API 与独立参考素材 worker 健康，资源限制保持原值。
+- [上线验收](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49394150012)：唯一授权店铺订阅状态 ready，9 类事件 PUT 配置全部返回成功；旧 running 任务已回收，无 pending/running 同步任务；商品与订单各完成一轮 scheduled 同步，199/199 件商品详情成功刷新，公网 `/health` 返回 200。此时还没有新的真实业务通知，真实 webhook 投递需由下一次上游变更触发，不能将模拟验签与重试测试等同于真实回调验收。
