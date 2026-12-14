@@ -33,3 +33,7 @@
 用户明确允许使用现有代理出口后，素材下载复用已保存的代理或部署代理配置。每次连接和跳转先校验 HTTPS 公网来源，并向代理提交经过校验的数值 IP；源站 TLS 仍校验原始主机名，代理认证只发给代理。临时隧道随请求结束销毁，不增加常驻服务。资源限额不变。
 
 部署核验发现 SSH 脚本中的容器检查命令可消耗后续脚本输入，导致流程成功但未切换镜像；改为先接收完整脚本再执行，并关闭子命令标准输入。部署前检查活动任务，部署后核验实际 worker 镜像与资源限额。
+
+13:51 已实际部署 `1ac996074180d804c634912bf6280a3716b51811`。[CI](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49221667830) 通过 60 个 Rust 测试、13 个前端测试及实际 FFmpeg/S3 流程；[部署](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49222154464) 比较直连与现有代理后使用更快的代理下载，校验 artifact、镜像包与镜像身份后启动。线上 `/health` 返回 200，前端新资源包含 `download_retry`，worker 镜像与资源限额匹配，现有业务代理 TLS 连通检查通过。
+
+13:52 [只读核验](https://github.com/aifoxmans/chuhaidaren-erp/actions/runs/49222625899) 显示 worker 正常、无容器 OOM、活动任务为 0；原 120 秒规格失败记录保持不变。该原片经新下载链路的实际成功情况仍需手动重试验证，未自动重放用户任务。
